@@ -34,7 +34,7 @@ import {
   readCredentialsFileStamp,
   type GetFreshCredentialsOptions,
 } from "../auth/claude-oauth.js";
-import type { Clock } from "../util/clock.js";
+import { sleep, type Clock } from "../util/clock.js";
 import {
   AuthError,
   ConfigError,
@@ -564,6 +564,7 @@ export type AnthropicLLMClientOptions = {
   unaryCallTimeoutMs?: number;
   streamingCallTimeoutMs?: number;
   transportStallMaxRetries?: number;
+  transportGatewayRetryDelayMs?: number;
   attachmentResolver?: (attachmentId: AttachmentId) => {
     mediaType: string;
     bytes: Buffer | Uint8Array;
@@ -910,6 +911,10 @@ const ANTHROPIC_STALL_MAX_RETRIES = 1;
 // allowance is per logical call, so the loops a call re-enters (credential
 // refresh, tool reminder) cannot each spend it again.
 const ANTHROPIC_STATUS_MAX_RETRIES = 1;
+// After 502, 503 or 504 the fresh attempt waits first. Those come from a
+// gateway whose upstream is away, mostly because it is restarting, which takes
+// a few seconds: an attempt made at once meets the same restart.
+const ANTHROPIC_GATEWAY_RETRY_DELAY_MS = 5_000;
 
 type OAuthFetchOptions = {
   sseInactivityTimeoutMs?: number;
@@ -998,6 +1003,11 @@ export function isRetryableLlmTransportError(error: unknown): error is LLMError 
 /** 408 and 5xx say the transport failed this once. 429 is a limit verdict and is not in this set. */
 function isTransientHttpStatus(status: number | undefined): status is number {
   return status === 408 || (status !== undefined && status >= 500 && status < 600);
+}
+
+/** What a gateway answers while the server behind it is away. */
+function isGatewayUnavailableStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
 }
 
 /** Provider/transport failures only; malformed model output and request defects stay distinct. */
@@ -1104,6 +1114,7 @@ type AnthropicTransportRetryOptions = {
   callState: AnthropicCallState;
   connectionMaxRetries?: number;
   stallMaxRetries?: number;
+  gatewayRetryDelayMs?: number;
   signal?: AbortSignal;
   onRetry?: (event: Omit<LLMTransportRetryEvent, "retry_transport">) => void;
 };
@@ -1114,6 +1125,7 @@ async function runWithAnthropicTransportRetries(
 ): Promise<Message> {
   const connectionMaxRetries = options.connectionMaxRetries ?? ANTHROPIC_CONNECTION_MAX_RETRIES;
   const stallMaxRetries = options.stallMaxRetries ?? ANTHROPIC_STALL_MAX_RETRIES;
+  const gatewayRetryDelayMs = options.gatewayRetryDelayMs ?? ANTHROPIC_GATEWAY_RETRY_DELAY_MS;
   let attempt = 0;
   let connectionFailures = 0;
   let stallFailures = 0;
@@ -1188,6 +1200,15 @@ async function runWithAnthropicTransportRetries(
           options.signal?.aborted === true
         ) {
           throw error;
+        }
+
+        if (isGatewayUnavailableStatus(transientStatus) && gatewayRetryDelayMs > 0) {
+          try {
+            await sleep(gatewayRetryDelayMs, options.signal);
+          } catch {
+            // The caller's deadline fired during the wait: the status stands.
+            throw error;
+          }
         }
 
         options.callState.statusRetries += 1;
@@ -2319,6 +2340,7 @@ export class AnthropicLLMClient implements LLMClient {
             {
               callState,
               stallMaxRetries: this.transportStallMaxRetries(),
+              gatewayRetryDelayMs: this.options.transportGatewayRetryDelayMs,
               signal,
               onRetry: (event) =>
                 options.onTransportRetry?.({ ...event, retry_transport: "unary" }),
@@ -2528,6 +2550,7 @@ export class AnthropicLLMClient implements LLMClient {
             {
               callState,
               stallMaxRetries: this.transportStallMaxRetries(),
+              gatewayRetryDelayMs: this.options.transportGatewayRetryDelayMs,
               signal,
               // Every retry of a streaming call runs unary (see the attempt > 1
               // branch above).

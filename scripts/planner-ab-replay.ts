@@ -87,6 +87,7 @@ export function createLiveLlmClient(
     unaryCallTimeoutMs: config.anthropic.unaryCallTimeoutMs,
     streamingCallTimeoutMs: config.anthropic.streamingCallTimeoutMs,
     transportStallMaxRetries: config.anthropic.transportStallMaxRetries,
+    transportGatewayRetryDelayMs: config.anthropic.transportGatewayRetryDelayMs,
     ...(attachmentResolver === undefined ? {} : { attachmentResolver }),
   });
 }

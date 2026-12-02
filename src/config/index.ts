@@ -418,6 +418,7 @@ const anthropicConfigSchema = z
     unaryCallTimeoutMs: z.number().int().positive().default(360_000),
     streamingCallTimeoutMs: z.number().int().positive().default(720_000),
     transportStallMaxRetries: z.number().int().min(0).default(1),
+    transportGatewayRetryDelayMs: z.number().int().min(0).optional(),
   })
   .prefault({});
 
@@ -1424,6 +1425,11 @@ function loadEnvOverrides(env: NodeJS.ProcessEnv): ConfigOverrides {
     overrides,
     ["anthropic", "transportStallMaxRetries"],
     readOptionalEnvNumber(env, "BORG_ANTHROPIC_TRANSPORT_STALL_MAX_RETRIES"),
+  );
+  setConfigOverride(
+    overrides,
+    ["anthropic", "transportGatewayRetryDelayMs"],
+    readOptionalEnvNumber(env, "BORG_ANTHROPIC_TRANSPORT_GATEWAY_RETRY_DELAY_MS"),
   );
   setConfigOverride(
     overrides,

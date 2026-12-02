@@ -47,6 +47,9 @@ const STATUS_RETRY_REQUEST = {
   budget: "test",
 };
 
+// The wait before the fresh attempt after a gateway status has its own tests. The others skip it.
+const NO_GATEWAY_RETRY_WAIT = { transportGatewayRetryDelayMs: 0 };
+
 function createMessageBody(overrides: Partial<Message> = {}): Message {
   return {
     id: "msg_1",
@@ -950,7 +953,10 @@ describe("llm", () => {
         .mockResolvedValueOnce(noToolResponse)
         .mockRejectedValueOnce(statusOnlyError(503));
       const retryEvents: unknown[] = [];
-      const client = new AnthropicLLMClient({ client: { messages: { create } } });
+      const client = new AnthropicLLMClient({
+        ...NO_GATEWAY_RETRY_WAIT,
+        client: { messages: { create } },
+      });
 
       await expect(
         client.streamComplete({
@@ -2785,6 +2791,7 @@ describe("llm", () => {
       .mockResolvedValueOnce(createMessageBody());
     const retryEvents: unknown[] = [];
     const client = new AnthropicLLMClient({
+      ...NO_GATEWAY_RETRY_WAIT,
       client: { messages: { create, stream: vi.fn() } },
     });
 
@@ -2807,6 +2814,7 @@ describe("llm", () => {
         throw statusOnlyError(status);
       });
       const client = new AnthropicLLMClient({
+        ...NO_GATEWAY_RETRY_WAIT,
         client: { messages: { create, stream: vi.fn() } },
       });
 
@@ -2857,6 +2865,133 @@ describe("llm", () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
+  it.each([502, 503, 504])(
+    "holds the fresh attempt back while a gateway may be restarting, after HTTP %s",
+    async (status) => {
+      vi.useFakeTimers();
+      const gatewayRetryWaitMs = 5_000;
+      const create = vi
+        .fn()
+        .mockRejectedValueOnce(statusOnlyError(status))
+        .mockResolvedValueOnce(createMessageBody());
+      const retryEvents: unknown[] = [];
+      const client = new AnthropicLLMClient({
+        client: { messages: { create, stream: vi.fn() } },
+      });
+
+      const completed = client.complete({
+        ...STATUS_RETRY_REQUEST,
+        onTransportRetry: (event) => retryEvents.push(event),
+      });
+      await vi.advanceTimersByTimeAsync(gatewayRetryWaitMs - 1);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(retryEvents).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(completed).resolves.toMatchObject({ text: "Hello" });
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(retryEvents).toEqual([
+        { attempt: 2, kind: "status", status, retry_transport: "unary" },
+      ]);
+    },
+  );
+
+  it.each([408, 500, 529])(
+    "makes the fresh attempt at once after HTTP %s, which is not a gateway's",
+    async (status) => {
+      vi.useFakeTimers();
+      const create = vi
+        .fn()
+        .mockRejectedValueOnce(statusOnlyError(status))
+        .mockResolvedValueOnce(createMessageBody());
+      const client = new AnthropicLLMClient({
+        client: { messages: { create, stream: vi.fn() } },
+      });
+
+      const completed = client.complete(STATUS_RETRY_REQUEST);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(create).toHaveBeenCalledTimes(2);
+      await expect(completed).resolves.toMatchObject({ text: "Hello" });
+    },
+  );
+
+  it.each(["unary", "streaming"] as const)(
+    "waits the configured time before the fresh attempt of a %s call",
+    async (transport) => {
+      vi.useFakeTimers();
+      const waitMs = 250;
+      const refusedStream = {
+        [Symbol.asyncIterator]: () => ({
+          next: async (): Promise<IteratorResult<MessageStreamEvent>> => {
+            throw statusOnlyError(503);
+          },
+        }),
+        finalMessage: vi.fn(),
+      };
+      const create =
+        transport === "unary"
+          ? vi
+              .fn()
+              .mockRejectedValueOnce(statusOnlyError(503))
+              .mockResolvedValueOnce(createMessageBody())
+          : vi.fn(async () => createMessageBody());
+      const attemptsBeforeTheWaitEnds = transport === "unary" ? 1 : 0;
+      const client = new AnthropicLLMClient({
+        transportGatewayRetryDelayMs: waitMs,
+        client: {
+          messages: { create, stream: vi.fn().mockReturnValueOnce(refusedStream as never) },
+        },
+      });
+
+      const completed =
+        transport === "unary"
+          ? client.complete(STATUS_RETRY_REQUEST)
+          : client.streamComplete(STATUS_RETRY_REQUEST);
+      await vi.advanceTimersByTimeAsync(waitMs - 1);
+      expect(create).toHaveBeenCalledTimes(attemptsBeforeTheWaitEnds);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(completed).resolves.toMatchObject({ text: "Hello" });
+      expect(create).toHaveBeenCalledTimes(attemptsBeforeTheWaitEnds + 1);
+    },
+  );
+
+  it("makes no fresh attempt when the caller's signal aborts during the wait", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const create = vi.fn(async () => {
+      throw statusOnlyError(502);
+    });
+    const retryEvents: unknown[] = [];
+    const client = new AnthropicLLMClient({
+      client: { messages: { create, stream: vi.fn() } },
+    });
+    let settled = false;
+
+    const failed = expect(
+      client
+        .complete({
+          ...STATUS_RETRY_REQUEST,
+          signal: controller.signal,
+          onTransportRetry: (event) => retryEvents.push(event),
+        })
+        .finally(() => {
+          settled = true;
+        }),
+    ).rejects.toMatchObject({
+      message: "Failed to complete Anthropic request: Error: 502 status code (no body)",
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The call is still in its wait: the abort is what ends it.
+    expect(settled).toBe(false);
+
+    controller.abort();
+    await failed;
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(retryEvents).toEqual([]);
+  });
+
   it("retries a streaming call unary when a gateway status arrives before any event", async () => {
     const refusedStream = {
       [Symbol.asyncIterator]: () => ({
@@ -2871,6 +3006,7 @@ describe("llm", () => {
     const deltas: string[] = [];
     const retryEvents: unknown[] = [];
     const client = new AnthropicLLMClient({
+      ...NO_GATEWAY_RETRY_WAIT,
       client: { messages: { create, stream: streamFactory } },
     });
 
@@ -2981,7 +3117,10 @@ describe("llm", () => {
       );
       vi.stubGlobal("fetch", fetchMock);
       const retryEvents: unknown[] = [];
-      const client = new AnthropicLLMClient({ env: { ANTHROPIC_AUTH_TOKEN: "oauth-token" } });
+      const client = new AnthropicLLMClient({
+        ...NO_GATEWAY_RETRY_WAIT,
+        env: { ANTHROPIC_AUTH_TOKEN: "oauth-token" },
+      });
       const request = {
         ...STATUS_RETRY_REQUEST,
         onTransportRetry: (event: unknown) => retryEvents.push(event),
