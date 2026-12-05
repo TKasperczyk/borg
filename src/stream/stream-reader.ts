@@ -181,6 +181,21 @@ export class StreamReader {
     const filterOptions =
       options.sinceCursor === undefined ? options : { ...options, sinceTs: undefined };
     const cursor = options.sinceCursor;
+    if (cursor !== undefined) {
+      let head: StreamEntry | undefined;
+      try {
+        [head] = this.tail(1);
+      } catch {
+        // Let the forward scan apply its bounds and surface any read errors it encounters.
+      }
+
+      // The physical head wins even if timestamp disorder or an earlier copy
+      // of the cursor entry would make the forward scan replay entries.
+      if (head !== undefined && head.id === cursor.entryId && head.timestamp === cursor.ts) {
+        return;
+      }
+    }
+
     const cursorTs = cursor?.ts;
     const untilCursor = options.untilCursor;
     let reachedUntilCursor = false;

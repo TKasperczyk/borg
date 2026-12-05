@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../storage/sqlite/index.js";
 import { relationshipPrivateMemoryDisclosureLabel } from "../memory/common/disclosure-label.js";
@@ -14,7 +14,7 @@ import {
   readStreamEntryAtOffset,
   streamEntryIndexMigrations,
 } from "./index.js";
-import type { StreamEntryInput } from "./types.js";
+import type { StreamEntry, StreamEntryInput } from "./types.js";
 import { FRAME_ANOMALY_ANNOTATION_EVENT } from "./frame-anomaly.js";
 
 const cleanups: Array<() => void> = [];
@@ -38,6 +38,107 @@ function harness() {
     path: getSessionStreamPath(dataDir, sessionId),
   };
 }
+
+async function entryIdsAfter(reader: StreamReader, cursor: Pick<StreamEntry, "id" | "timestamp">) {
+  const ids = [];
+  for await (const entry of reader.iterate({
+    sinceCursor: { ts: cursor.timestamp, entryId: cursor.id },
+  })) {
+    ids.push(entry.id);
+  }
+  return ids;
+}
+
+describe("cursor at the stream head", () => {
+  it("only parses the tail on an indexed poll at the head", async () => {
+    const h = harness();
+    const prefixBytes = 256 * 1024;
+    await h.writer.append({ kind: "user_msg", content: "x".repeat(prefixBytes) });
+    const head = await h.writer.append({ kind: "agent_msg", content: "Latest reply" });
+    const db = openDatabase(":memory:", { migrations: streamEntryIndexMigrations });
+    cleanups.push(() => db.close());
+    const entryIndex = new StreamEntryIndexRepository({ db, dataDir: h.dataDir });
+    const annotate = vi.spyOn(entryIndex, "annotateFrameAnomalies");
+    const reader = new StreamReader({ dataDir: h.dataDir, sessionId: h.sessionId, entryIndex });
+
+    expect(await entryIdsAfter(reader, head)).toEqual([]);
+    expect(annotate.mock.calls.map(([entry]) => entry.id)).toEqual([head.id]);
+  });
+
+  it("returns nothing when earlier entries have higher timestamps than the head", async () => {
+    const h = harness();
+    const earlier = await h.writer.append({ kind: "user_msg", content: "Earlier in file" });
+    const reply = await h.writer.append({ kind: "agent_msg", content: "Latest reply" });
+    const head = { ...reply, timestamp: earlier.timestamp - 1 };
+    writeFileSync(h.path, [earlier, head].map((entry) => JSON.stringify(entry) + "\n").join(""));
+
+    expect(await entryIdsAfter(h.reader, head)).toEqual([]);
+  });
+
+  it("returns nothing when the head duplicates an earlier cursor entry", async () => {
+    const h = harness();
+    const head = await h.writer.append({ kind: "agent_msg", content: "Duplicated reply" });
+    appendFileSync(h.path, JSON.stringify(head) + "\n");
+
+    expect(await entryIdsAfter(h.reader, head)).toEqual([]);
+  });
+
+  it("uses the forward scan when the head ID matches with a different timestamp", async () => {
+    const h = harness();
+    const head = await h.writer.append({ kind: "agent_msg", content: "Latest reply" });
+
+    expect(await entryIdsAfter(h.reader, { id: head.id, timestamp: head.timestamp - 1 })).toEqual([
+      head.id,
+    ]);
+  });
+
+  it("uses the last accepted entry when the final line is partial", async () => {
+    const h = harness();
+    const head = await h.writer.append({ kind: "agent_msg", content: "Complete reply" });
+    appendFileSync(h.path, '{"truncated"');
+    const logger = { error: vi.fn() };
+    const reader = new StreamReader({ dataDir: h.dataDir, sessionId: h.sessionId, logger });
+
+    expect(await entryIdsAfter(reader, head)).toEqual([]);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  it.each(["missing", "empty"])("returns nothing when the file is %s", async (fileState) => {
+    const h = harness();
+    if (fileState === "empty") {
+      mkdirSync(dirname(h.path), { recursive: true });
+      writeFileSync(h.path, "");
+    }
+
+    expect(await entryIdsAfter(h.reader, { timestamp: 1, id: createStreamEntryId() })).toEqual([]);
+  });
+
+  it("uses the forward scan when the tail probe fails past the limit", async () => {
+    const h = harness();
+    const first = await h.writer.append({ kind: "agent_msg", content: "First reply" });
+    const last = await h.writer.append({ kind: "agent_msg", content: "Later reply" });
+    const reader = new StreamReader({
+      dataDir: h.dataDir,
+      sessionId: h.sessionId,
+      entryIndex: {
+        lookup: vi.fn(),
+        annotateFrameAnomalies: (entry) => {
+          if (entry.id === last.id) throw new Error("Unreadable projection");
+          return entry;
+        },
+      },
+    });
+
+    const ids = [];
+    for await (const entry of reader.iterate({
+      sinceCursor: { ts: first.timestamp - 1, entryId: first.id },
+      limit: 1,
+    })) {
+      ids.push(entry.id);
+    }
+    expect(ids).toEqual([first.id]);
+  });
+});
 
 describe("response stamp reader compatibility", () => {
   it.each([false, true])(
