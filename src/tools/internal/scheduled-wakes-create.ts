@@ -47,6 +47,7 @@ export function createScheduledWakesCreateTool(
     writeScope: "write",
     inputSchema: scheduledWakesCreateInputSchema,
     outputSchema: scheduledWakesCreateOutputSchema,
+    writeRecordIds: ({ scheduledWake }) => [scheduledWake.id],
     async invoke(input, context) {
       const scheduledWake = options.scheduleWake({
         delaySeconds: input.delay_seconds,

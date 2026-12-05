@@ -153,6 +153,7 @@ function projectEvidenceMetadata(metadata: Record<string, unknown> | undefined) 
   for (const key of [
     "occurred_at",
     "lived_experience_kind",
+    "decision_acts",
     "source_kind",
     "status",
     "state",

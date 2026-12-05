@@ -65,7 +65,7 @@ describe("buildHostCapabilitiesSection", () => {
       "the cross-session activity record for a post is written only when the connector accepted it",
     );
     // The withholding gate is one reader among several, and the one that matters most to a wake is
-    // the classifier: `turnEmittedHeadway` reads the same delivery state (pinned in
+    // the classifier: `deriveAutonomousDecision` reads the same delivery state (pinned in
     // src/autonomy/scheduler.test.ts), so headway-versus-silence can turn on the connector rather
     // than on the emission. Both halves are asserted here because the line claims both.
     expect(section).toContain("that outcome has several readers and only one of them withholds");
@@ -78,7 +78,8 @@ describe("buildHostCapabilitiesSection", () => {
     // A hand-counted census of readers, written into prose that is never recomputed, goes false
     // silently the next time one is added -- which is how this line came to tell the entity that
     // the classifier it is describing could not exist. The block states the shape and no count.
-    expect(section).not.toContain("read in exactly one place");
+    expect(section).not.toContain("in one place only");
+    expect(section).toContain("an autonomous wake's self-decision row records the delivery state");
     expect(section).toContain(
       "autobiographical recall re-reads that result into an outbound_attempt row bearing the delivery outcome",
     );

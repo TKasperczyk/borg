@@ -13,9 +13,10 @@ import {
 } from "../../util/utc-day.js";
 import type { EntityId, StreamEntryId } from "../../util/ids.js";
 import type { AutobiographicalPeriod } from "../self/index.js";
-import type {
-  SelfDecisionDailyDensityRow,
-  SelfDecisionIntrospectionRow,
+import {
+  formatSelfDecisionActs,
+  type SelfDecisionDailyDensityRow,
+  type SelfDecisionIntrospectionRow,
 } from "../self-decisions/index.js";
 import type { LivedExperienceDaySummary } from "./lived-experience-day-summary.js";
 import type { ActivityDailyDensityRow, ActivityEventKindCounts } from "./repository.js";
@@ -333,6 +334,7 @@ export function selectRecentLivedExperienceRows(
       metadata: {
         trigger_name: row.triggerName,
         trigger_type: row.triggerType,
+        decision_acts: formatSelfDecisionActs(row.decisionActs),
         occurred_at: row.occurredAt,
         relative_age: row.relativeAge,
         disclosure_class: "self_private",

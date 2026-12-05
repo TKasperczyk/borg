@@ -12,9 +12,9 @@ import {
   renderEvidencePromptLines,
 } from "../memory/common/episode-evidence.js";
 
-// Frozen complete outputs were rendered with 87254783 source, including its compactor.
-// The inputs were generated synthetically. Neither side is stripped or normalized.
-describe("ordinary live surfaces versus dev 87254783", () => {
+// The synthetic baseline comes from 87254783. The ledger fixtures include the current
+// self-decision framing and its token counts. Comparisons cover the complete outputs.
+describe("ordinary live surfaces against the record-evidence fixtures", () => {
   let actual: Record<string, string>;
   beforeAll(async () => {
     actual = await renderOrdinaryRecordSurfaces(
@@ -23,7 +23,7 @@ describe("ordinary live surfaces versus dev 87254783", () => {
     );
   });
   for (const [name, expected] of Object.entries(fixture.outputs))
-    it(`${name} is byte-identical to dev`, () => {
+    it(`${name} matches the fixture byte for byte`, () => {
       expect(Buffer.from(actual[name]!)).toEqual(Buffer.from(expected));
     });
 });
@@ -52,10 +52,10 @@ it("preserves operator-only record payload bytes from eaf0c3e8", async () => {
         ? annotations
         : [],
   );
-  // Hash the complete dev outputs, including the legacy annotation clipping and counts.
+  // Hash the complete outputs, including the annotation clipping, counts, and ledger framing.
   expect(Object.keys(live)).toHaveLength(19);
   expect(createHash("sha256").update(JSON.stringify(live)).digest("hex")).toBe(
-    "7a9e93aa83743c44659f6901c4bb0707d65067827928d233bab27c0b44236e89",
+    "de90bfa75fbc5c00f537f91dac4576359a63ff5536bb58f71b6b73b6da9fe724",
   );
   const row = {
     id: input.node.id,

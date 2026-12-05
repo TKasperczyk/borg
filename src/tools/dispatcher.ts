@@ -54,6 +54,8 @@ export type ToolDefinition<Input = unknown, Output = unknown> = {
   inputSchema: z.ZodType<Input>;
   outputSchema: z.ZodType<Output>;
   recordIdInputs?: readonly RecordIdInput[];
+  /** IDs of the records the write result names, excluding citations and other references. */
+  writeRecordIds?(output: Output): readonly (string | number)[];
   // Per-tool ceiling for tools whose backing store legitimately needs longer
   // than the dispatcher default (vector search over a fragmented index).
   // Structural capacity, not a judgment knob; call-level timeoutMs still wins.

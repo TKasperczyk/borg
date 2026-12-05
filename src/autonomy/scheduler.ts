@@ -14,13 +14,19 @@ import {
   findInErrorCauseChain,
 } from "../util/errors.js";
 import { DEFAULT_SESSION_ID, goalIdHelpers, type GoalId, type SessionId } from "../util/ids.js";
-import type { ToolDispatcher } from "../tools/dispatcher.js";
+import type { ToolDefinition, ToolDispatcher } from "../tools/dispatcher.js";
 import { classifySuppressionReason } from "../cognition/generation/suppression-outcome.js";
 import { isLlmProviderTransportError } from "../llm/index.js";
 import type { TurnOrchestrator, TurnResult } from "../cognition/index.js";
 import { turnExecutionMetricsFromError } from "../cognition/turn-execution-metrics.js";
 import { memoryDisclosurePayloadFields } from "../memory/common/disclosure-serializers.js";
-import type { SelfDecisionRepository } from "../memory/self-decisions/index.js";
+import {
+  outboundPostUndeliveredStateSchema,
+  selfDecisionActRecordIdSchema,
+  type SelfDecisionAct,
+  type SelfDecisionOutboundAct,
+  type SelfDecisionRepository,
+} from "../memory/self-decisions/index.js";
 import type { TrainOfThoughtRepository } from "../memory/train-of-thought/index.js";
 import {
   goalStatusSchema,
@@ -30,6 +36,7 @@ import {
 } from "../memory/self/index.js";
 import { selfPrivateMemoryDisclosureLabel } from "../memory/common/disclosure-label.js";
 import { OUTBOUND_POST_TOOL_NAME } from "../tools/internal/outbound-post-name.js";
+import { dedupePreservingOrder } from "../util/collections.js";
 
 import type {
   AutonomyConditionName,
@@ -85,7 +92,6 @@ type GoalWakeSnapshot = {
   status: GoalStatus | null;
 };
 type GoalWakeOutcome = {
-  goalAttributedHeadway: boolean;
   bases: string[];
   backoffConcern: GoalWakeSnapshot | null;
 };
@@ -195,19 +201,16 @@ function summarizeOutcome(text: string): string {
   return collapsed.length <= 240 ? collapsed : `${collapsed.slice(0, 239)}…`;
 }
 
-// Phase 1.1 (B): when an autonomous wake produces no user-facing output, the
-// decision WAS to stay silent. Record the structural suppression reason (a
-// finalizer/suppression enum -- never user-content words, so multilingual-safe)
-// so the operator-introspection lane isn't empty for no-output reflections.
-// We store structure only; the model phrases it naturally at read time.
-function summarizeAutonomousDecision(turnResult: TurnResult): string {
+function summarizeAutonomousEmission(
+  turnResult: Pick<TurnResult, "response" | "emission">,
+): string {
   const emitted = summarizeOutcome(turnResult.response);
 
   if (emitted.length > 0) {
     return emitted;
   }
 
-  if (turnResult.emission.kind === "suppressed") {
+  if (turnResult.emission?.kind === "suppressed") {
     const outcomeClass = classifySuppressionReason(turnResult.emission.reason).replaceAll("-", " ");
     const detail = (
       turnResult.emission.primary_no_output_reason ?? turnResult.emission.reason
@@ -216,17 +219,11 @@ function summarizeAutonomousDecision(turnResult: TurnResult): string {
     return summarizeOutcome(`Stayed silent (${outcomeClass}): ${detail}`);
   }
 
-  if (turnResult.emission.kind === "continue_thought") {
+  if (turnResult.emission?.kind === "continue_thought") {
     return "Continued private train of thought.";
   }
 
   return "";
-}
-
-function autonomousDecisionRationale(turnResult: TurnResult): string | null {
-  return turnResult.emission?.kind === "suppressed"
-    ? (turnResult.emission.decision_rationale ?? null)
-    : null;
 }
 
 /**
@@ -435,86 +432,39 @@ function selectedGoalIdForWake(event: DueEvent): GoalId | null {
     : null;
 }
 
-function outboundPostEmitted(call: TurnResult["toolCalls"][number]): boolean {
-  if (call.name !== OUTBOUND_POST_TOOL_NAME || !call.ok || !isRecord(call.output)) {
-    return false;
-  }
-
-  const outbound = call.output.outbound;
-
-  if (!isRecord(outbound)) {
-    return false;
-  }
-
-  const deliveryOutcome = outbound.delivery_outcome;
-
-  if (isRecord(deliveryOutcome)) {
-    return deliveryOutcome.state === "delivered";
-  }
-
-  return outbound.emitted === true;
-}
-
-function deliveredOutboundPost(turnResult: TurnResult): boolean {
-  return turnResult.toolCalls.some(outboundPostEmitted);
-}
-
-/**
- * The states `tool.outbound.post` reports other than `delivered`. Held as an
- * explicit set rather than echoed from the field so an unrecognised value
- * widens the silent-reason tally by one bucket instead of one per value.
- */
-const OUTBOUND_POST_UNDELIVERED_STATES: ReadonlySet<string> = new Set([
-  "suppressed",
-  "not_emitted",
-  "not_transportable",
-  "transport_failed",
-  "target_busy",
-]);
-
-function undeliveredOutboundPostState(call: TurnResult["toolCalls"][number]): string | null {
-  if (call.name !== OUTBOUND_POST_TOOL_NAME) {
-    return null;
-  }
-
+function outboundPostAct(call: TurnResult["toolCalls"][number]): SelfDecisionOutboundAct {
   if (!call.ok) {
-    return "call_failed";
+    return { kind: "outbound_attempt", delivery_state: "call_failed", record_ids: [] };
   }
 
-  if (!isRecord(call.output) || !isRecord(call.output.outbound)) {
-    return "unknown_state";
+  const outbound =
+    isRecord(call.output) && isRecord(call.output.outbound) ? call.output.outbound : undefined;
+  const outcome = isRecord(outbound?.delivery_outcome) ? outbound.delivery_outcome : undefined;
+  const delivered = outcome?.state === "delivered";
+  const namedIds = [outcome?.agent_message_id, outbound?.target_session_id];
+  if (!delivered) {
+    const reportedDelivery = isRecord(outbound?.delivery) ? outbound.delivery : undefined;
+    namedIds.push(
+      outcome?.stream_entry_id,
+      outcome?.marker_entry_id,
+      outbound?.agent_message_id,
+      reportedDelivery?.stream_entry_id,
+      outbound?.turn_id,
+      outcome?.external_message_id,
+      reportedDelivery?.external_message_id,
+    );
   }
+  const recordIds = dedupePreservingOrder(
+    namedIds.filter((id): id is string => typeof id === "string" && id.length > 0),
+  );
+  if (delivered) return { kind: "outbound_post", record_ids: recordIds };
 
-  const outbound = call.output.outbound;
-  const deliveryOutcome = outbound.delivery_outcome;
-
-  if (!isRecord(deliveryOutcome)) {
-    // Results written before `delivery_outcome` existed carry only `emitted`,
-    // which says the target turn produced a message and nothing about carriage.
-    return outbound.emitted === true ? null : "unknown_state";
-  }
-
-  const state = deliveryOutcome.state;
-
-  if (state === "delivered") {
-    return null;
-  }
-
-  return typeof state === "string" && OUTBOUND_POST_UNDELIVERED_STATES.has(state)
-    ? state
-    : "unknown_state";
-}
-
-function firstUndeliveredOutboundPostState(turnResult: TurnResult): string | null {
-  for (const call of turnResult.toolCalls) {
-    const state = undeliveredOutboundPostState(call);
-
-    if (state !== null) {
-      return state;
-    }
-  }
-
-  return null;
+  const state = outboundPostUndeliveredStateSchema.safeParse(outcome?.state);
+  return {
+    kind: "outbound_attempt",
+    delivery_state: state.success ? state.data : "unknown_state",
+    record_ids: recordIds,
+  };
 }
 
 const HEADWAY_EMISSION_DETAIL_BY_KIND = {
@@ -522,24 +472,68 @@ const HEADWAY_EMISSION_DETAIL_BY_KIND = {
   continue_thought: "continue_thought",
 } as const satisfies Record<(typeof HEADWAY_EMISSION_KINDS)[number], string>;
 
-export function turnEmissionHeadwayBases(turnResult: TurnResult): string[] {
-  const bases: string[] = [];
-  const emissionKind = turnResult.emission?.kind;
-  const headwayEmissionKind = HEADWAY_EMISSION_KINDS.find((kind) => kind === emissionKind);
-
-  if (headwayEmissionKind !== undefined) {
-    bases.push(HEADWAY_EMISSION_DETAIL_BY_KIND[headwayEmissionKind]);
+function writeReceiptRecordIds(tool: ToolDefinition, output: unknown): (string | number)[] {
+  try {
+    const ids = tool.writeRecordIds?.(output);
+    if (!Array.isArray(ids)) return [];
+    return Array.from(ids).filter(
+      (id: unknown): id is string | number => selfDecisionActRecordIdSchema.safeParse(id).success,
+    );
+  } catch {
+    // The successful call remains a receipt when its optional IDs cannot be extracted.
+    return [];
   }
-
-  if (deliveredOutboundPost(turnResult)) {
-    bases.push("delivered outbound post");
-  }
-
-  return bases;
 }
 
-export function turnEmittedHeadway(turnResult: TurnResult): boolean {
-  return turnEmissionHeadwayBases(turnResult).length > 0;
+function headwayBasisForAct(act: SelfDecisionAct): string | null {
+  switch (act.kind) {
+    case "tool_write":
+      return `ok write: ${act.tool_name}`;
+    case "outbound_post":
+      return "delivered outbound post";
+    case "outbound_attempt":
+      return null;
+  }
+}
+
+export function deriveAutonomousDecision(
+  turn: Pick<TurnResult, "response" | "emission" | "toolCalls">,
+  tools: Pick<ToolDispatcher, "getDefinition">,
+  goalHeadwayBases: readonly string[] = [],
+) {
+  const outboundActs: SelfDecisionOutboundAct[] = [];
+  const writeActs: SelfDecisionAct[] = [];
+  for (const call of turn.toolCalls) {
+    if (call.name === OUTBOUND_POST_TOOL_NAME) {
+      outboundActs.push(outboundPostAct(call));
+      continue;
+    }
+    if (!call.ok) continue;
+    const tool = tools.getDefinition(call.name);
+    if (tool?.writeScope !== "write") continue;
+    writeActs.push({
+      kind: "tool_write",
+      tool_name: call.name,
+      record_ids: writeReceiptRecordIds(tool, call.output),
+    });
+  }
+  const decisionActs = [...outboundActs, ...writeActs];
+  const emissionKind = HEADWAY_EMISSION_KINDS.find((kind) => kind === turn.emission?.kind);
+  const headwayBases = [
+    ...(emissionKind === undefined ? [] : [HEADWAY_EMISSION_DETAIL_BY_KIND[emissionKind]]),
+    ...new Set(decisionActs.map(headwayBasisForAct).filter((basis) => basis !== null)),
+    ...goalHeadwayBases,
+  ];
+
+  return {
+    decisionSummary: summarizeAutonomousEmission(turn),
+    decisionRationale:
+      turn.emission?.kind === "suppressed" ? (turn.emission.decision_rationale ?? null) : null,
+    decisionActs,
+    headwayBases,
+    silentOutcome:
+      headwayBases.length === 0 ? silentWakeOutcome(turn.emission, outboundActs) : null,
+  };
 }
 
 function goalRetiredByTurnTool(turnResult: TurnResult, goalId: string): boolean {
@@ -577,7 +571,7 @@ type SilentWakeOutcome = {
 
 /**
  * What ended a wake the scheduler is about to record as `silent`. The complement
- * of `turnEmittedHeadway` is a union rather than a behaviour -- a closure the
+ * of headway includes several outcomes: a closure the
  * entity chose, an emission that failed on its way out, and a guard that blocked
  * one all land in it. The first two advance the fleet brake's `empty_streak`; a
  * guard block leaves it unchanged. The class is already computed for the wake's
@@ -589,28 +583,26 @@ type SilentWakeOutcome = {
  * and groups exactly.
  *
  * An outbound post that did not come back `delivered` takes precedence over the
- * emission label. `turnEmittedHeadway` already reads that state, and then the
- * wake's own reason discarded it: a turn that reached and did not land usually
- * closes with `finalizer_no_output`, so the recorded ending said the entity
- * chose the silence when carriage refused it. This branch only runs on the
- * silent path, where by construction no post was delivered.
+ * emission label. An unsuccessful post can coexist with `finalizer_no_output`.
+ * This branch runs on the silent path, which has no delivered post.
  *
  * Reads the emission defensively even though the type declares it present: this
  * runs inside the block that persists the wake's outcome, so a throw here would
  * turn a wake that completed fine into a bookkeeping error. An absent emission
  * is a missing label, not a failed wake, and says so.
  */
-function silentWakeOutcome(turnResult: TurnResult): SilentWakeOutcome {
-  const undelivered = firstUndeliveredOutboundPostState(turnResult);
+function silentWakeOutcome(
+  emission: TurnResult["emission"] | undefined,
+  outboundActs: readonly SelfDecisionOutboundAct[],
+): SilentWakeOutcome {
+  const undelivered = outboundActs.find((act) => act.kind === "outbound_attempt");
 
-  if (undelivered !== null) {
+  if (undelivered !== undefined) {
     return {
-      detail: `outbound-undelivered: ${undelivered}`,
+      detail: `outbound-undelivered: ${undelivered.delivery_state}`,
       fleetBrakeDisposition: "advance",
     };
   }
-
-  const emission = turnResult.emission as TurnResult["emission"] | undefined;
 
   if (emission === undefined || emission === null) {
     return { detail: "no emission recorded", fleetBrakeDisposition: "advance" };
@@ -626,10 +618,6 @@ function silentWakeOutcome(turnResult: TurnResult): SilentWakeOutcome {
     detail: `${outcomeClass}: ${emission.reason}`,
     fleetBrakeDisposition: outcomeClass === "guard-blocked" ? "hold" : "advance",
   };
-}
-
-export function silentWakeOutcomeDetail(turnResult: TurnResult): string {
-  return silentWakeOutcome(turnResult).detail;
 }
 
 function goalProgressAdvanced(input: { before: number | null; after: number | null }): boolean {
@@ -1685,10 +1673,8 @@ export class AutonomyScheduler {
           }
 
           const outcomeSummary = summarizeOutcome(turnResult.response);
-          const decisionSummary = summarizeAutonomousDecision(turnResult);
           let perGoalOutcomes: Array<{ event: DueEvent; outcome: GoalWakeOutcome }>;
-          let wakeHeadway: boolean;
-          let wakeHeadwayBases: string[];
+          let decision: ReturnType<typeof deriveAutonomousDecision>;
 
           try {
             perGoalOutcomes = (
@@ -1696,29 +1682,20 @@ export class AutonomyScheduler {
                 ? [preparedEvent.event]
                 : wakeBatch.goalGroups.map((group) => this.goalOutcomeEvent(group))
             ).map((event) => ({ event, outcome: this.evaluateGoalWakeOutcome(event, turnResult) }));
-            wakeHeadwayBases = [
-              ...turnEmissionHeadwayBases(turnResult),
-              ...new Set(
-                turnResult.toolCalls
-                  .filter(
-                    (call) =>
-                      call.ok &&
-                      call.name !== OUTBOUND_POST_TOOL_NAME &&
-                      this.options.toolDispatcher.getDefinition(call.name)?.writeScope === "write",
-                  )
-                  .map((call) => `ok write: ${call.name}`),
-              ),
-              ...perGoalOutcomes.flatMap(({ outcome }) => outcome.bases),
-            ];
-            wakeHeadway = wakeHeadwayBases.length > 0;
-            const silentOutcome = wakeHeadway ? null : silentWakeOutcome(turnResult);
+            decision = deriveAutonomousDecision(
+              turnResult,
+              this.options.toolDispatcher,
+              perGoalOutcomes.flatMap(({ outcome }) => outcome.bases),
+            );
+            const wakeHeadway = decision.headwayBases.length > 0;
+            const silentOutcome = decision.silentOutcome;
             // A completed turn's structural outcome is authoritative. Persist
             // fleet headway before any stream/latch/introspection bookkeeping
             // can fail and accidentally preserve an empty streak.
             this.updateFleetBrakeAfterSuccess({
               event: dueEvent,
               sourceCategory,
-              turnResult,
+              deliveredOutbound: decision.decisionActs.some((act) => act.kind === "outbound_post"),
               operationalDisposition:
                 silentOutcome === null ? "reset" : silentOutcome.fleetBrakeDisposition,
               bypassKind: fleetAdmission.bypassKind,
@@ -1728,7 +1705,7 @@ export class AutonomyScheduler {
               wakeRecord.id,
               wakeHeadway ? "headway" : "silent",
               wakeHeadway ? null : (silentOutcome?.detail ?? null),
-              wakeHeadway ? wakeHeadwayBases : null,
+              wakeHeadway ? decision.headwayBases : null,
               executionCountsForTurnResult(turnResult),
             );
           } catch (error) {
@@ -1832,8 +1809,9 @@ export class AutonomyScheduler {
               triggerType: dueEvent.sourceType,
               sourceEventId: dueEvent.id,
               fireEventId: autonomousActionEntry.id,
-              decisionSummary,
-              decisionRationale: autonomousDecisionRationale(turnResult),
+              decisionSummary: decision.decisionSummary,
+              decisionActs: decision.decisionActs,
+              decisionRationale: decision.decisionRationale,
               turnResultId: turnResult.agentMessageId ?? null,
               sourceStreamEntryIds: [autonomousWakeEntry.id, autonomousActionEntry.id],
             });
@@ -1915,7 +1893,6 @@ export class AutonomyScheduler {
         : parsedBackoffConcern;
     if (attributionSnapshot === null) {
       return {
-        goalAttributedHeadway: false,
         bases: [],
         backoffConcern,
       };
@@ -1940,13 +1917,13 @@ export class AutonomyScheduler {
       statusChangedToClosed &&
       (goalRetiredByTurnTool(turnResult, attributionSnapshot.goalId) ||
         goalRetiredByTurnReflection(turnResult, attributionSnapshot.goalId));
+    const goalId = attributionSnapshot.goalId;
     const bases = [
-      ...(progressedDuringTurn ? [`progress recorded on ${attributionSnapshot.goalId}`] : []),
-      ...(closedByTurn ? [`goal ${attributionSnapshot.goalId} retired by this turn`] : []),
+      ...(progressedDuringTurn ? [`progress recorded on ${goalId}`] : []),
+      ...(closedByTurn ? [`goal ${goalId} retired by this turn`] : []),
     ];
 
     return {
-      goalAttributedHeadway: bases.length > 0,
       bases,
       backoffConcern,
     };
@@ -1974,7 +1951,7 @@ export class AutonomyScheduler {
 
     const processName = getExecutiveFocusGoalStaleBackoffProcessName(concern.goalId);
 
-    if (outcome.goalAttributedHeadway) {
+    if (outcome.bases.length > 0) {
       this.options.watermarkRepository.reset(processName, this.sessionId);
       return;
     }
@@ -2118,7 +2095,7 @@ export class AutonomyScheduler {
   private updateFleetBrakeAfterSuccess(input: {
     event: DueEvent;
     sourceCategory: AutonomyWakeSourceCategory;
-    turnResult: TurnResult;
+    deliveredOutbound: boolean;
     operationalDisposition: FleetBrakeOperationalWakeDisposition;
     bypassKind: FleetAdmissionDecision["bypassKind"];
     admissionMetadata: FleetBrakeMetadata | null;
@@ -2144,7 +2121,7 @@ export class AutonomyScheduler {
         last_error_ts: 0,
       };
 
-      if (deliveredOutboundPost(input.turnResult)) {
+      if (input.deliveredOutbound) {
         next.empty_streak = 0;
         next.streak_anchor_ts = 0;
         next.bypass_count = 0;

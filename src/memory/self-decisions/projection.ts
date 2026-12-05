@@ -1,10 +1,13 @@
 import { formatRelativeAge } from "../../util/relative-time.js";
 import type { StreamEntryId } from "../../util/ids.js";
 import type { SelfDecisionProjectionSourceEvent, SelfDecisionRepository } from "./repository.js";
-import type { SelfDecisionTriggerType } from "./types.js";
+import type { SelfDecisionAct, SelfDecisionTriggerType } from "./types.js";
 
 export const DEFAULT_SELF_DECISION_INTROSPECTION_RECENCY_WINDOW_MS = 3 * 24 * 60 * 60_000;
 export const DEFAULT_SELF_DECISION_INTROSPECTION_CAP = 8;
+export const UNRECORDED_SELF_DECISION_ACTS = "unrecorded";
+export const SELF_DECISION_LABEL_SCOPE_FRAMING =
+  "decision_acts lists OK write calls and outbound attempts with their delivery states. A write call can return a no-op or a review outcome. unrecorded marks older emission-only rows. none means the wake had no acts of these kinds.";
 
 export type SelfDecisionIntrospectionRow = {
   occurredAt: number;
@@ -14,6 +17,7 @@ export type SelfDecisionIntrospectionRow = {
   triggerType: SelfDecisionTriggerType;
   decisionSummary: string;
   decisionRationale: string | null;
+  decisionActs?: readonly SelfDecisionAct[];
   sourceStreamEntryIds: readonly StreamEntryId[];
   text: string;
 };
@@ -38,6 +42,29 @@ function rowText(event: SelfDecisionProjectionSourceEvent, relativeAge: string):
       : `${event.decisionSummary} because ${event.decisionRationale}`;
 
   return `Autonomous ${event.triggerType} ${promptSafeTriggerName(event.triggerName)} completed ${relativeAge}: ${decisionText}`;
+}
+
+export function formatSelfDecisionActs(acts: readonly SelfDecisionAct[] | undefined): string {
+  if (acts === undefined) return UNRECORDED_SELF_DECISION_ACTS;
+  if (acts.length === 0) return "none";
+
+  return acts
+    .map((act) => {
+      let label: string;
+      switch (act.kind) {
+        case "tool_write":
+          label = act.tool_name;
+          break;
+        case "outbound_post":
+          label = "delivered outbound post";
+          break;
+        case "outbound_attempt":
+          label = `outbound attempt ${act.delivery_state}`;
+          break;
+      }
+      return act.record_ids.length === 0 ? label : `${label}(${act.record_ids.join(", ")})`;
+    })
+    .join(" | ");
 }
 
 export function selectSelfDecisionIntrospection(
@@ -67,6 +94,7 @@ export function selectSelfDecisionIntrospection(
       triggerType: event.triggerType,
       decisionSummary: event.decisionSummary,
       decisionRationale: event.decisionRationale,
+      ...(event.decisionActs === undefined ? {} : { decisionActs: event.decisionActs }),
       sourceStreamEntryIds: event.sourceStreamEntryIds,
       text: rowText(event, relativeAge),
     };

@@ -952,6 +952,8 @@ describe("planner context capture", () => {
               trust_rank: 1,
               text: "visible lived text",
               state_metadata: {
+                lived_experience_kind: "self_decision_introspection",
+                decision_acts: "tool.journal.append(42)",
                 disclosure_label: disclosure,
                 unused_sensitive_payload: "UNUSED_LEDGER_METADATA",
               },
@@ -989,6 +991,7 @@ describe("planner context capture", () => {
     expect(serialized).not.toContain("UNUSED_PERCEPTION_ENTITY");
     expect(serialized).not.toContain("UNUSED_ENTITY_MENTION");
     expect(serialized).not.toContain("UNUSED_TEMPORAL_PAYLOAD");
+    expect(serialized).toContain('"decision_acts":"tool.journal.append(42)"');
     expect(serialized).toContain("VISIBLE_PENDING_ACTION");
     expect(serialized).not.toContain("UNUSED_PENDING_ACTION_DETAIL");
     expect(serialized).not.toContain("UNUSED_PROCEDURAL_ATTEMPT");

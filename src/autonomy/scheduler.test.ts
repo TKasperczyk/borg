@@ -8,10 +8,12 @@ import { StreamReader, StreamWatermarkRepository, StreamWriter } from "../stream
 import {
   ToolDispatcher,
   createCommitmentsListTool,
+  createGoalsRetireTool,
   createIdentityEventsListForCognitionTool,
 } from "../tools/index.js";
+import { OUTBOUND_POST_TOOL_NAME } from "../tools/internal/outbound-post-name.js";
 import { ManualClock } from "../util/clock.js";
-import { DEFAULT_SESSION_ID, createStreamEntryId } from "../util/ids.js";
+import { DEFAULT_SESSION_ID, createSessionId, createStreamEntryId } from "../util/ids.js";
 import { createOfflineTestHarness } from "../offline/test-support.js";
 import { openDatabase, type SqliteDatabase } from "../storage/sqlite/index.js";
 import { CognitionError, LLMError, SessionBusyError } from "../util/errors.js";
@@ -33,9 +35,8 @@ import {
 import { ScheduledWakesRepository } from "./scheduled-wakes-repository.js";
 import {
   AutonomyScheduler,
+  deriveAutonomousDecision,
   goalConcernPayload,
-  silentWakeOutcomeDetail,
-  turnEmittedHeadway,
   type AutonomySchedulerOptions,
 } from "./scheduler.js";
 import type { AutonomyWakeSource, TickResult } from "./types.js";
@@ -158,6 +159,11 @@ const TEST_FLEET_BRAKE: FleetBrakeOptions = {
   errorMaxPauseMs: 300,
   freshnessBypassCap: 3,
 };
+const EMPTY_TOOL_REGISTRY = { getDefinition: () => null };
+
+function silentWakeOutcomeDetail(turn: TurnResult): string | undefined {
+  return deriveAutonomousDecision(turn, EMPTY_TOOL_REGISTRY).silentOutcome?.detail;
+}
 
 function createStructuralTurnResult(input: {
   emissionKind: "message" | "continue_thought" | "suppressed";
@@ -203,7 +209,7 @@ function createStructuralTurnResult(input: {
         ? [
             {
               callId: "toolu_outbound",
-              name: "tool.outbound.post",
+              name: OUTBOUND_POST_TOOL_NAME,
               input: {},
               output: {
                 outbound: {
@@ -750,7 +756,7 @@ describe("AutonomyScheduler", () => {
     { name: "tool.goals.retire", scope: "write", ok: true, status: "no_op", headway: true },
     { name: "tool.journal.append", scope: "write", ok: false, status: "error", headway: false },
     { name: "tool.episodic.search", scope: "read", ok: true, status: "ok", headway: false },
-    { name: "tool.outbound.post", scope: "write", ok: true, status: "refused", headway: false },
+    { name: OUTBOUND_POST_TOOL_NAME, scope: "write", ok: true, status: "refused", headway: false },
   ] as const)(
     "counts registered write headway: $name $status",
     async ({ name, scope, ok, status, headway }) => {
@@ -761,21 +767,42 @@ describe("AutonomyScheduler", () => {
       const writer = (sessionId: typeof DEFAULT_SESSION_ID) =>
         new StreamWriter({ dataDir: harness.tempDir, sessionId, clock });
       const dispatcher = new ToolDispatcher({ createStreamWriter: writer, clock });
+      const selfDecisionRepository = new SelfDecisionRepository({ db: harness.db, clock });
+      const recordIds = ["record_first", "record_second"];
+      const rejectedRecordId = 0;
+      const receipts = [
+        ...recordIds.map((id) => {
+          const ids = [id];
+          return { output: { status, ids }, expectedIds: ids };
+        }),
+        { output: undefined, expectedIds: [] },
+        { output: { status, ids: [rejectedRecordId] }, expectedIds: [] },
+        { output: { status, ids: [rejectedRecordId, ...recordIds] }, expectedIds: recordIds },
+      ];
       dispatcher.register({
         name,
         writeScope: scope,
         description: "test",
         allowedOrigins: ["autonomous"],
         inputSchema: z.unknown(),
-        outputSchema: z.unknown(),
+        outputSchema: z.object({
+          status: z.string(),
+          ids: z.array(z.union([z.string(), z.number()])),
+        }),
+        writeRecordIds: ({ ids }: { ids: (string | number)[] }) => ids,
         async invoke() {
-          return {};
+          return { status, ids: recordIds };
         },
       });
       const result = createStructuralTurnResult({ emissionKind: "suppressed" });
-      result.toolCalls = [
-        { callId: "write", name, ok, input: {}, output: { status }, durationMs: 1 },
-      ];
+      result.toolCalls = receipts.map(({ output }, index) => ({
+        callId: `call-${index}`,
+        name,
+        ok,
+        input: {},
+        output,
+        durationMs: 1,
+      }));
       const scheduler = createScheduler({
         db: harness.db,
         enabled: true,
@@ -784,16 +811,40 @@ describe("AutonomyScheduler", () => {
         clock,
         createStreamWriter: writer,
         watermarkRepository,
+        selfDecisionRepository,
         toolDispatcher: dispatcher,
         turnOrchestrator: { run: vi.fn().mockResolvedValue(result) },
         fleetBrake: TEST_FLEET_BRAKE,
         sources: [createTestDueSource()],
       });
-      expect((await scheduler.tick()).firedEvents).toBe(1);
+      expect(await scheduler.tick()).toMatchObject({ firedEvents: 1, bookkeepingErrorCount: 0 });
       const description = await scheduler.describe();
       expect(description.fleet_brake.empty_streak).toBe(headway ? 0 : 1);
       expect(description.window_wakes[0]?.headway_bases).toEqual(
         headway ? [`ok write: ${name}`] : null,
+      );
+      const [decision] = selfDecisionRepository.listRecentAutonomousSelfPrivate({
+        sinceMs: 0,
+        limit: 1,
+      });
+      if (name === OUTBOUND_POST_TOOL_NAME) {
+        expect(decision?.decisionActs).toEqual(
+          receipts.map(() => ({
+            kind: "outbound_attempt",
+            delivery_state: "unknown_state",
+            record_ids: [],
+          })),
+        );
+        return;
+      }
+      expect(decision?.decisionActs).toEqual(
+        headway
+          ? receipts.map(({ expectedIds }) => ({
+              kind: "tool_write",
+              tool_name: name,
+              record_ids: expectedIds,
+            }))
+          : [],
       );
     },
   );
@@ -855,19 +906,36 @@ describe("AutonomyScheduler", () => {
     ).toBeNull();
   });
 
-  it("uses one structural headway predicate for messages, private carry, and delivery", () => {
-    expect(turnEmittedHeadway(createStructuralTurnResult({ emissionKind: "message" }))).toBe(true);
-    expect(
-      turnEmittedHeadway(createStructuralTurnResult({ emissionKind: "continue_thought" })),
-    ).toBe(true);
-    expect(
-      turnEmittedHeadway(
-        createStructuralTurnResult({ emissionKind: "suppressed", deliveredOutbound: true }),
-      ),
-    ).toBe(true);
-    expect(turnEmittedHeadway(createStructuralTurnResult({ emissionKind: "suppressed" }))).toBe(
-      false,
-    );
+  it("derives emission headway and delivery acts from the same structural decision", () => {
+    const message = createStructuralTurnResult({ emissionKind: "message" });
+    const continued = createStructuralTurnResult({ emissionKind: "continue_thought" });
+    const outbound = createStructuralTurnResult({
+      emissionKind: "suppressed",
+      deliveredOutbound: true,
+    });
+    const unconfirmed = {
+      ...outbound,
+      toolCalls: outbound.toolCalls.map((call) => ({
+        ...call,
+        output: { outbound: { emitted: true } },
+      })),
+    };
+    expect(deriveAutonomousDecision(message, EMPTY_TOOL_REGISTRY).headwayBases).toEqual([
+      "emitted message",
+    ]);
+    expect(deriveAutonomousDecision(continued, EMPTY_TOOL_REGISTRY)).toMatchObject({
+      headwayBases: ["continue_thought"],
+      decisionActs: [],
+    });
+    expect(deriveAutonomousDecision(outbound, EMPTY_TOOL_REGISTRY)).toMatchObject({
+      headwayBases: ["delivered outbound post"],
+      decisionActs: [{ kind: "outbound_post", record_ids: ["strm_delivered"] }],
+      silentOutcome: null,
+    });
+    expect(deriveAutonomousDecision(unconfirmed, EMPTY_TOOL_REGISTRY)).toMatchObject({
+      headwayBases: [],
+      decisionActs: [{ kind: "outbound_attempt", delivery_state: "unknown_state", record_ids: [] }],
+    });
   });
 
   it("labels the complement of headway with the class that produced it", () => {
@@ -914,9 +982,8 @@ describe("AutonomyScheduler", () => {
 
   it("names a reach that did not land rather than the closure its emission looks like", () => {
     // A wake whose only act was an outbound post closes with
-    // `finalizer_no_output` whatever the post did, so the emission label reads
-    // as a silence the entity chose. `turnEmittedHeadway` already reads the
-    // delivery state to decide headway; these keep it as far as the reason.
+    // `finalizer_no_output` whatever the post did. The diagnostic uses the
+    // actual delivery state on the silent path.
     for (const state of [
       "target_busy",
       "transport_failed",
@@ -924,14 +991,15 @@ describe("AutonomyScheduler", () => {
       "not_emitted",
       "suppressed",
     ]) {
-      expect(
-        silentWakeOutcomeDetail(
-          createStructuralTurnResult({
-            emissionKind: "suppressed",
-            undeliveredOutboundState: state,
-          }),
-        ),
-      ).toBe(`outbound-undelivered: ${state}`);
+      const turn = createStructuralTurnResult({
+        emissionKind: "suppressed",
+        undeliveredOutboundState: state,
+      });
+      expect(deriveAutonomousDecision(turn, EMPTY_TOOL_REGISTRY)).toMatchObject({
+        headwayBases: [],
+        decisionActs: [{ kind: "outbound_attempt", delivery_state: state }],
+        silentOutcome: { detail: `outbound-undelivered: ${state}` },
+      });
     }
 
     // An unrecognised state widens the tally by one bucket, not one per value,
@@ -946,23 +1014,16 @@ describe("AutonomyScheduler", () => {
     ).toBe("outbound-undelivered: unknown_state");
 
     // A call the dispatcher failed is still a reach that did not land.
-    expect(
-      silentWakeOutcomeDetail(
-        createStructuralTurnResult({
-          emissionKind: "suppressed",
-          undeliveredOutboundState: "transport_failed",
-          outboundCallOk: false,
-        }),
-      ),
-    ).toBe("outbound-undelivered: call_failed");
-
-    // A delivered post is headway, so it never reaches this label, and a turn
-    // that posted nothing keeps the emission-derived reason unchanged.
-    expect(
-      silentWakeOutcomeDetail(
-        createStructuralTurnResult({ emissionKind: "suppressed", deliveredOutbound: true }),
-      ),
-    ).toBe("deliberate-silence: finalizer_no_output");
+    const failed = createStructuralTurnResult({
+      emissionKind: "suppressed",
+      undeliveredOutboundState: "transport_failed",
+      outboundCallOk: false,
+    });
+    expect(deriveAutonomousDecision(failed, EMPTY_TOOL_REGISTRY)).toMatchObject({
+      headwayBases: [],
+      decisionActs: [{ kind: "outbound_attempt", delivery_state: "call_failed", record_ids: [] }],
+      silentOutcome: { detail: "outbound-undelivered: call_failed" },
+    });
   });
 
   it("batches due goals into one budgeted wake while firing every per-goal event", async () => {
@@ -1719,9 +1780,14 @@ describe("AutonomyScheduler", () => {
     }
   });
 
-  it("records ordered headway bases and credits only structurally attributable closure", async () => {
+  it("records ordered goal headway bases and limits self-decision acts to receipts", async () => {
     const runCase = async (input: {
-      mutation: "progress_and_tool_retire" | "reflection_retire" | "external_retire" | "none";
+      mutation:
+        | "progress_and_tool_retire"
+        | "reflection_retire"
+        | "external_retire"
+        | "external_progress"
+        | "none";
       emissionKind: "message" | "continue_thought" | "suppressed";
       deliveredOutbound?: boolean;
     }) => {
@@ -1729,6 +1795,7 @@ describe("AutonomyScheduler", () => {
       const harness = await createOfflineTestHarness({ clock });
       const watermarkRepository = new StreamWatermarkRepository({ db: harness.db, clock });
       const wakeRepository = new AutonomyWakesRepository({ db: harness.db, clock });
+      const selfDecisionRepository = new SelfDecisionRepository({ db: harness.db, clock });
       const goal = harness.goalsRepository.add({
         description: "Attribution target",
         priority: 8,
@@ -1758,10 +1825,15 @@ describe("AutonomyScheduler", () => {
       });
       const turnRunner = {
         run: vi.fn(async () => {
-          if (input.mutation === "progress_and_tool_retire") {
+          if (
+            input.mutation === "progress_and_tool_retire" ||
+            input.mutation === "external_progress"
+          ) {
             harness.goalsRepository.updateProgress(goal.id, "Concrete result produced", {
               kind: "manual",
             });
+          }
+          if (input.mutation === "progress_and_tool_retire") {
             harness.goalsRepository.retire(goal.id, "Goal superseded", { kind: "manual" });
           } else if (input.mutation === "reflection_retire") {
             harness.goalsRepository.updateStatus(goal.id, "abandoned", { kind: "manual" });
@@ -1781,6 +1853,10 @@ describe("AutonomyScheduler", () => {
           });
         }),
       };
+      const createStreamWriter = (sessionId: typeof DEFAULT_SESSION_ID) =>
+        new StreamWriter({ dataDir: harness.tempDir, sessionId, clock });
+      const toolDispatcher = new ToolDispatcher({ createStreamWriter, clock });
+      toolDispatcher.register(createGoalsRetireTool({ goalsRepository: harness.goalsRepository }));
       const scheduler = createScheduler({
         db: harness.db,
         wakeRepository,
@@ -1788,16 +1864,12 @@ describe("AutonomyScheduler", () => {
         intervalMs: 1_000,
         maxWakesPerWindow: 6,
         clock,
-        createStreamWriter: (sessionId) =>
-          new StreamWriter({ dataDir: harness.tempDir, sessionId, clock }),
+        createStreamWriter,
         watermarkRepository,
         goalsRepository: harness.goalsRepository,
+        selfDecisionRepository,
         turnOrchestrator: turnRunner,
-        toolDispatcher: new ToolDispatcher({
-          createStreamWriter: (sessionId) =>
-            new StreamWriter({ dataDir: harness.tempDir, sessionId, clock }),
-          clock,
-        }),
+        toolDispatcher,
         sources: [source],
       });
 
@@ -1806,6 +1878,10 @@ describe("AutonomyScheduler", () => {
         return {
           goalId: goal.id,
           wake: wakeRepository.listSince(0, 1)[0],
+          decision: selfDecisionRepository.listRecentAutonomousSelfPrivate({
+            sinceMs: 0,
+            limit: 1,
+          })[0],
           backoff: watermarkRepository.get(backoffProcessName, DEFAULT_SESSION_ID),
         };
       } finally {
@@ -1821,8 +1897,12 @@ describe("AutonomyScheduler", () => {
     expect(toolClosure.wake).toMatchObject({
       selected_goal_id: toolClosure.goalId,
       outcome: "headway",
-      outcome_detail: `emitted message; delivered outbound post; progress recorded on ${toolClosure.goalId}; goal ${toolClosure.goalId} retired by this turn`,
+      outcome_detail: `emitted message; delivered outbound post; ok write: tool.goals.retire; progress recorded on ${toolClosure.goalId}; goal ${toolClosure.goalId} retired by this turn`,
     });
+    expect(toolClosure.decision?.decisionActs).toEqual([
+      { kind: "outbound_post", record_ids: ["strm_delivered"] },
+      { kind: "tool_write", tool_name: "tool.goals.retire", record_ids: [toolClosure.goalId] },
+    ]);
     expect(toolClosure.backoff).toBeNull();
 
     const reflectionClosure = await runCase({
@@ -1834,6 +1914,17 @@ describe("AutonomyScheduler", () => {
       outcome_detail: `goal ${reflectionClosure.goalId} retired by this turn`,
     });
     expect(reflectionClosure.backoff).toBeNull();
+    expect(reflectionClosure.decision?.decisionActs).toEqual([]);
+
+    const externalProgress = await runCase({
+      mutation: "external_progress",
+      emissionKind: "suppressed",
+    });
+    expect(externalProgress.wake).toMatchObject({
+      outcome: "headway",
+      headway_bases: [`progress recorded on ${externalProgress.goalId}`],
+    });
+    expect(externalProgress.decision?.decisionActs).toEqual([]);
 
     const externalClosure = await runCase({
       mutation: "external_retire",
@@ -2969,7 +3060,7 @@ describe("AutonomyScheduler", () => {
             toolCalls: [
               {
                 callId: "toolu_outbound",
-                name: "tool.outbound.post",
+                name: OUTBOUND_POST_TOOL_NAME,
                 input: {},
                 output: {
                   outbound: {
@@ -6204,6 +6295,7 @@ describe("AutonomyScheduler", () => {
     cleanup = harness.cleanup;
     const watermarkRepository = new StreamWatermarkRepository({ db: harness.db, clock });
     const wakeRepository = new AutonomyWakesRepository({ db: harness.db, clock });
+    const selfDecisionRepository = new SelfDecisionRepository({ db: harness.db, clock });
     setFleetBrakeState(watermarkRepository, clock, {
       empty_streak: 2,
       streak_anchor_ts: clock.now() - 1_000,
@@ -6220,9 +6312,30 @@ describe("AutonomyScheduler", () => {
 
       return result;
     });
+    const failedEventId = "transport-failure";
+    const deliveryState = "transport_failed";
+    const agentMessageId = createStreamEntryId();
+    const targetSessionId = createSessionId();
+    const targetTurnId = "turn_outbound_target";
+    const failedTurn = createStructuralTurnResult({
+      emissionKind: "suppressed",
+      undeliveredOutboundState: deliveryState,
+    });
+    failedTurn.toolCalls[0]!.output = {
+      outbound: {
+        agent_message_id: agentMessageId,
+        target_session_id: targetSessionId,
+        turn_id: targetTurnId,
+        delivery_outcome: {
+          state: deliveryState,
+          agent_message_id: agentMessageId,
+          stream_entry_id: agentMessageId,
+        },
+      },
+    };
     const source = createPersistentDueSource({
       watermarkRepository,
-      eventIds: ["guard-blocked", "chosen-silence", "transport-failure", "headway"],
+      eventIds: ["guard-blocked", "chosen-silence", failedEventId, "headway"],
     });
     const turnRunner = {
       run: vi
@@ -6234,12 +6347,7 @@ describe("AutonomyScheduler", () => {
           }),
         )
         .mockResolvedValueOnce(createStructuralTurnResult({ emissionKind: "suppressed" }))
-        .mockResolvedValueOnce(
-          createStructuralTurnResult({
-            emissionKind: "suppressed",
-            undeliveredOutboundState: "transport_failed",
-          }),
-        )
+        .mockResolvedValueOnce(failedTurn)
         .mockResolvedValueOnce(createStructuralTurnResult({ emissionKind: "message" })),
     };
     const scheduler = createScheduler({
@@ -6254,6 +6362,7 @@ describe("AutonomyScheduler", () => {
       createStreamWriter: (sessionId) =>
         new StreamWriter({ dataDir: harness.tempDir, sessionId, clock }),
       watermarkRepository,
+      selfDecisionRepository,
       turnOrchestrator: turnRunner,
       toolDispatcher: new ToolDispatcher({
         createStreamWriter: (sessionId) =>
@@ -6265,6 +6374,16 @@ describe("AutonomyScheduler", () => {
 
     expect((await scheduler.tick()).firedEvents).toBe(4);
     expect(fleetUpdates.map((metadata) => metadata.empty_streak)).toEqual([2, 3, 4, 0]);
+    const failedDecision = selfDecisionRepository
+      .listRecentAutonomousSelfPrivate({ sinceMs: 0, limit: 4 })
+      .find((decision) => decision.sourceEventId === failedEventId);
+    expect(failedDecision?.decisionActs).toEqual([
+      {
+        kind: "outbound_attempt",
+        delivery_state: deliveryState,
+        record_ids: [agentMessageId, targetSessionId, targetTurnId],
+      },
+    ]);
     await expect(scheduler.describe()).resolves.toMatchObject({
       fleet_brake: {
         empty_streak: 0,
@@ -6274,7 +6393,7 @@ describe("AutonomyScheduler", () => {
           reasons: [
             { detail: "deliberate-silence: finalizer_no_output", count: 1 },
             { detail: "guard-blocked: commitment_violation_after_regenerate", count: 1 },
-            { detail: "outbound-undelivered: transport_failed", count: 1 },
+            { detail: `outbound-undelivered: ${deliveryState}`, count: 1 },
           ],
         },
       },
@@ -6325,7 +6444,7 @@ describe("AutonomyScheduler", () => {
     });
   });
 
-  it("resets operational silence on headway while contemplative thought does not reset it", async () => {
+  it("resets fleet silence on operational headway and on delivered contemplative posts", async () => {
     const clock = new ManualClock(2_100_000);
     const harness = await createOfflineTestHarness({ clock });
     cleanup = harness.cleanup;
@@ -6397,7 +6516,12 @@ describe("AutonomyScheduler", () => {
         run: vi
           .fn()
           .mockResolvedValueOnce(createStructuralTurnResult({ emissionKind: "suppressed" }))
-          .mockResolvedValueOnce(createStructuralTurnResult({ emissionKind: "continue_thought" }))
+          .mockResolvedValueOnce(
+            createStructuralTurnResult({
+              emissionKind: "continue_thought",
+              undeliveredOutboundState: "transport_failed",
+            }),
+          )
           .mockResolvedValueOnce(createStructuralTurnResult({ emissionKind: "message" })),
       },
       toolDispatcher: dispatcher,

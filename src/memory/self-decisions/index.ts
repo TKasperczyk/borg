@@ -9,15 +9,22 @@ export {
 export {
   DEFAULT_SELF_DECISION_INTROSPECTION_CAP,
   DEFAULT_SELF_DECISION_INTROSPECTION_RECENCY_WINDOW_MS,
+  SELF_DECISION_LABEL_SCOPE_FRAMING,
+  UNRECORDED_SELF_DECISION_ACTS,
+  formatSelfDecisionActs,
   selectSelfDecisionIntrospection,
   type SelfDecisionIntrospectionProjectionInput,
   type SelfDecisionIntrospectionRow,
 } from "./projection.js";
 export {
+  outboundPostUndeliveredStateSchema,
+  selfDecisionActRecordIdSchema,
   selfDecisionDisclosureClassSchema,
   selfDecisionEventSchema,
   selfDecisionOriginSchema,
   selfDecisionTriggerTypeSchema,
+  type SelfDecisionAct,
+  type SelfDecisionOutboundAct,
   type SelfDecisionDisclosureClass,
   type SelfDecisionEvent,
   type SelfDecisionOrigin,

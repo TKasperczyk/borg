@@ -26,6 +26,10 @@ const outputSchema = z.object({
     disclosure_label: memoryDisclosureLabelMetadataSchema,
   }),
 });
+const goalWriteResult = {
+  outputSchema,
+  writeRecordIds: ({ goal }: z.infer<typeof outputSchema>) => [goal.id],
+};
 
 type Options = {
   goalsRepository: Pick<GoalsRepository, "block" | "unblock">;
@@ -75,7 +79,7 @@ export function createGoalsBlockTool(
         kinds: ["open_question", "scheduled_wake", "executive_step", "stream_entry"],
       },
     ],
-    outputSchema,
+    ...goalWriteResult,
     async invoke(input) {
       const { goal_id, ...block } = input;
       return result(
@@ -106,7 +110,7 @@ export function createGoalsUnblockTool(
         kinds: ["goal"],
       },
     ],
-    outputSchema,
+    ...goalWriteResult,
     async invoke(input) {
       return result(
         options.goalsRepository.unblock(input.goal_id, input.reason, {

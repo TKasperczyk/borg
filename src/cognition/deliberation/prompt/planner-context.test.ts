@@ -46,6 +46,7 @@ import {
   COMPACT_PLANNER_TARGET_TOKENS,
   headTailPlannerExcerpt,
   PLANNER_GOAL_TARGET_TOKENS,
+  PLANNER_LIVED_EXPERIENCE_TARGET_TOKENS,
   renderGoalDigest,
 } from "./planner-context.js";
 
@@ -280,6 +281,7 @@ function livedEntry(input: {
   occurredAt: number;
   text: string;
   outcomeReference?: string;
+  decisionActs?: string;
   disclosureClass?: "public" | "self_private" | "sensitive";
   originAudienceEntityIds?: readonly EntityId[];
   stance?: string;
@@ -300,6 +302,7 @@ function livedEntry(input: {
       occurred_at: input.occurredAt,
       ...(input.stance === undefined ? {} : { stance: input.stance }),
       ...(input.beliefEffect === undefined ? {} : { belief_effect: input.beliefEffect }),
+      ...(input.decisionActs === undefined ? {} : { decision_acts: input.decisionActs }),
       disclosure_label: {
         disclosure_class: disclosureClass,
         origin_audience_entity_ids: [...(input.originAudienceEntityIds ?? [])],
@@ -801,6 +804,7 @@ describe("compact planner context", () => {
   });
 
   it("aggregates repeated decision derivations structurally and keeps firings separate", () => {
+    const acts = "tool.openQuestions.resolve(oq_aaaaaaaaaaaaaaaa)";
     const unlabeledDerivation = livedEntry({
       id: "decision_unlabeled",
       kind: "self_decision_introspection",
@@ -820,6 +824,7 @@ describe("compact planner context", () => {
         disclosureClass: "public",
         stance: "claim",
         beliefEffect: "introduced",
+        decisionActs: acts,
       }),
       livedEntry({
         id: "decision_new",
@@ -830,6 +835,7 @@ describe("compact planner context", () => {
         disclosureClass: "sensitive",
         stance: "correction",
         beliefEffect: "revised",
+        decisionActs: "none",
       }),
       livedEntry({
         id: "density",
@@ -847,6 +853,9 @@ describe("compact planner context", () => {
     expect(text).not.toContain("First wording for the settled outcome.");
     expect(text).toContain('disclosure="disclosure_class=unknown');
     expect(text).toContain('category="firing_volume" kind="self_decision_density"');
+    expect(text).toContain('<decision_acts derivation="1">unrecorded</decision_acts>');
+    expect(text).toContain(`<decision_acts derivation="2">${acts}</decision_acts>`);
+    expect(text).toContain('<decision_acts derivation="3">none</decision_acts>');
     expect(text).toContain(
       'derivation_order="1:decision_unlabeled:2026-08-12T23:59:57.000Z:none:stance=none:belief_effect=none|2:decision_old:2026-08-12T23:59:58.000Z:none:stance=claim:belief_effect=introduced|3:decision_new:2026-08-12T23:59:59.000Z:none:stance=correction:belief_effect=revised"',
     );
@@ -2519,7 +2528,7 @@ describe("compact planner context", () => {
     expect(planner.traceSummary.overallOverflow).toBe(false);
   });
 
-  it("keeps a representative bounded high-water surface inside the 20-25K estimated envelope", () => {
+  it("bounds the conversational high-water surface with the measured decision acts allowance", () => {
     const freeText = `FIELD_HEAD_${"x".repeat(20_000)}_FIELD_TAIL`;
     const goals = Array.from({ length: 8 }, (_, index) =>
       goal(freeText, {
@@ -2565,6 +2574,7 @@ describe("compact planner context", () => {
           occurredAt: NOW_MS - index,
           text: freeText,
           outcomeReference: `high_water_outcome_${index}`,
+          decisionActs: "tool.openQuestions.resolve(oq_aaaaaaaaaaaaaaaa)",
         }),
       ),
       ...Array.from({ length: 10 }, (_, index) =>
@@ -2642,7 +2652,7 @@ describe("compact planner context", () => {
     );
     expect(planner.traceSummary.sections.commitments?.estimatedTokens).toBeLessThanOrEqual(8_000);
     expect(planner.traceSummary.sections.lived_experience?.estimatedTokens).toBeLessThanOrEqual(
-      4_000,
+      PLANNER_LIVED_EXPERIENCE_TARGET_TOKENS,
     );
     expect(planner.traceSummary.totalEstimatedTokens).toBeGreaterThanOrEqual(20_000);
     expect(planner.traceSummary.totalEstimatedTokens).toBeLessThanOrEqual(

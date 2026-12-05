@@ -1,3 +1,4 @@
+import { SELF_DECISION_LABEL_SCOPE_FRAMING } from "../../../memory/self-decisions/index.js";
 import type { AutobiographicalRecallEvidenceItem } from "../../autobiographical-recall.js";
 import { autobiographicalRecallCapStateMetadata } from "../autobiographical-recall-cap-metadata.js";
 import type { BuilderSectionContext } from "../builder-context.js";
@@ -11,11 +12,11 @@ import {
   AUTOBIOGRAPHICAL_RECALL_TRUST_RANK,
   setSectionFraming,
 } from "../section-buckets.js";
-import { SELF_DECISION_LABEL_SCOPE_FRAMING, type EvidenceLedgerSourceType } from "../types.js";
+import type { EvidenceLedgerSourceType } from "../types.js";
 
 const AUTOBIOGRAPHICAL_RECALL_FRAMING =
   "Autobiographical recall entries are past evidence for me to re-examine during this turn. I treat recalled self_decision rows as historical decisions and rationales, not standing verdicts; I revise them when current evidence warrants. " +
-  `${SELF_DECISION_LABEL_SCOPE_FRAMING} This section does carry reaches, separately, as outbound_attempt rows, so a label and an attempt from one turn appear here as two different rows. Those rows compete for recency-ordered slots shared with my thoughts and silence decisions rather than holding a reserved budget of their own, so an attempt missing from this section may simply have been outranked by later stream entries, and its absence here is not evidence that no reach was made. My recent seven-day default is always recalled when this section runs. A perception_temporal_cue adds an earlier time band within the same cap, after the recent default; it never replaces my recent record or fills a gap between the bands. Each row carries its own band's window_start_ms/window_end_ms. A quoted, cited, restated or reported window is not a cue under the extractor's instruction; a spurious cue may add irrelevant older evidence but cannot remove recent evidence. That same reference also decides whether this section runs at all: with none in the inbound text I recall autobiographically only when the audience is myself, when the session role is operator, or when perception read this turn as reflective, so on any other turn the section's presence is itself evidence that the inbound text named a time, and its absence there is that reference missing rather than the store being empty. Apart from the reduction figures, the framing counts here are the source kinds present in the assembly, one key per kind, so they sum to rows_assembled exactly and a kind this object does not name contributed no rows to it.`;
+  "This section does carry reaches, separately, as outbound_attempt rows, so a label and an attempt from one turn appear here as two different rows. Those rows compete for recency-ordered slots shared with my thoughts and silence decisions rather than holding a reserved budget of their own, so an attempt missing from this section may simply have been outranked by later stream entries, and its absence here is not evidence that no reach was made. My recent seven-day default is always recalled when this section runs. A perception_temporal_cue adds an earlier time band within the same cap, after the recent default; it never replaces my recent record or fills a gap between the bands. Each row carries its own band's window_start_ms/window_end_ms. A quoted, cited, restated or reported window is not a cue under the extractor's instruction; a spurious cue may add irrelevant older evidence but cannot remove recent evidence. That same reference also decides whether this section runs at all: with none in the inbound text I recall autobiographically only when the audience is myself, when the session role is operator, or when perception read this turn as reflective, so on any other turn the section's presence is itself evidence that the inbound text named a time, and its absence there is that reference missing rather than the store being empty. Apart from the reduction figures, the framing counts here are the source kinds present in the assembly, one key per kind, so they sum to rows_assembled exactly and a kind this object does not name contributed no rows to it.";
 
 function sourceTypeForAutobiographicalItem(
   item: AutobiographicalRecallEvidenceItem,
@@ -65,6 +66,7 @@ export function addAutobiographicalRecallSection(context: BuilderSectionContext)
 
   setSectionFraming(context.buckets, "autobiographical_recall", {
     text: AUTOBIOGRAPHICAL_RECALL_FRAMING,
+    row_key_notes: { decision_acts: SELF_DECISION_LABEL_SCOPE_FRAMING },
     counts: {
       rows_assembled: recall.evidence.length,
       ...kindCounts,

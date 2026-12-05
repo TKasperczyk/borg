@@ -81,6 +81,7 @@ export function createGoalsRetireTool(
       },
     ],
     outputSchema: goalsRetireOutputSchema,
+    writeRecordIds: ({ goal }) => [goal.id],
     async invoke(input) {
       const result = options.goalsRepository.retire(
         input.goal_id,

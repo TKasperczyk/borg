@@ -41,4 +41,12 @@ export const selfDecisionMigrations = [
       `);
     },
   },
+  {
+    id: 3,
+    name: "self_decision_events_decision_acts",
+    up: (db) => {
+      // NULL denotes a legacy emission-only row. New wakes with no acts store [].
+      db.exec(`ALTER TABLE self_decision_events ADD COLUMN decision_acts_json TEXT NULL`);
+    },
+  },
 ] as const satisfies readonly Migration[];

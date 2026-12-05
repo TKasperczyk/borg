@@ -19,6 +19,10 @@ import {
 } from "../../../memory/common/disclosure-serializers.js";
 import { ACTIVE_ACTION_STATES, type ActionState } from "../../../memory/actions/index.js";
 import {
+  SELF_DECISION_LABEL_SCOPE_FRAMING,
+  UNRECORDED_SELF_DECISION_ACTS,
+} from "../../../memory/self-decisions/index.js";
+import {
   combineMemoryDisclosureLabels,
   MEMORY_DISCLOSURE_CLASSES,
   MEMORY_DISCLOSURE_GUIDANCE_FOR_MODEL,
@@ -161,7 +165,12 @@ const PLANNER_COMMITMENT_KIND_REMAINDER_MARKER = "membership_not_enumerated_by_k
 // all three trusted-guidance boundaries remain necessary because untrusted data
 // is rendered between each consecutive pair. The goal-counterparty legend lifts
 // the representative bounded high-water surface just under this ceiling.
-export const COMPACT_PLANNER_TARGET_TOKENS = 25_200;
+// The decision-acts rows and their note (eight rows in the conversational high-water fixture) add
+// 269 estimated tokens to that same surface, so the envelope and the lived-experience section
+// target both grow by exactly that much.
+const PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS = 269;
+export const COMPACT_PLANNER_TARGET_TOKENS =
+  25_200 + PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS;
 const PLANNER_LABEL_EXCERPT_CHARS = 320;
 const PLANNER_ATTRIBUTE_EXCERPT_CHARS = 240;
 export const PLANNER_GOAL_TARGET_TOKENS = 12_000;
@@ -172,7 +181,8 @@ const PLANNER_GOAL_MEMBERSHIP_ORDER =
 const PLANNER_GOAL_MEMBERSHIP_BUDGET_MARKER = "goal_index_not_enumerated_budget";
 const PLANNER_GOAL_EXPANDED_FIELD_CHARS = 240;
 const PLANNER_RECENT_GROWTH_LIMIT = 5;
-const PLANNER_LIVED_EXPERIENCE_TARGET_TOKENS = 4_000;
+export const PLANNER_LIVED_EXPERIENCE_TARGET_TOKENS =
+  4_000 + PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS;
 const PLANNER_AUTONOMOUS_LIVED_EXPERIENCE_TARGET_TOKENS = 8_000;
 const PLANNER_LIVED_EXPERIENCE_FIELD_CHARS = 240;
 const PLANNER_LIVED_DECISION_LIMIT = 8;
@@ -1135,8 +1145,7 @@ function compareLivedEntriesChronologically(
 }
 
 function livedDerivationOrder(entries: readonly EvidenceLedgerEntry[]): string {
-  return [...entries]
-    .sort(compareLivedEntriesChronologically)
+  return entries
     .map((entry, index) =>
       [
         index + 1,
@@ -1404,6 +1413,7 @@ export function renderLivedExperienceDigest(context: DeliberationContext): Rende
   let truncationCount = 0;
   const decisionRows = renderedDecisionGroups.map((group) => {
     const representative = group.representative;
+    const derivations = [...group.entries].sort(compareLivedEntriesChronologically);
     const summary =
       plannerMetadataString(representative, "decision_summary") ?? representative.text ?? "";
     const rationale = plannerMetadataString(representative, "decision_rationale");
@@ -1419,7 +1429,12 @@ export function renderLivedExperienceDigest(context: DeliberationContext): Rende
     const lastOccurredAt = occurredTimes.length === 0 ? null : Math.max(...occurredTimes);
 
     return [
-      `<decision_row outcome_ref="${escapeXmlAttribute(group.reference)}" derivation_count="${group.entries.length}" derivation_order="${escapeXmlAttribute(livedDerivationOrder(group.entries))}" first_occurred_at="${firstOccurredAt === null ? "unknown" : new Date(firstOccurredAt).toISOString()}" last_occurred_at="${lastOccurredAt === null ? "unknown" : new Date(lastOccurredAt).toISOString()}" disclosure="${escapeXmlAttribute(renderedDisclosure(group.disclosure))}">`,
+      `<decision_row outcome_ref="${escapeXmlAttribute(group.reference)}" derivation_count="${derivations.length}" derivation_order="${escapeXmlAttribute(livedDerivationOrder(derivations))}" first_occurred_at="${firstOccurredAt === null ? "unknown" : new Date(firstOccurredAt).toISOString()}" last_occurred_at="${lastOccurredAt === null ? "unknown" : new Date(lastOccurredAt).toISOString()}" disclosure="${escapeXmlAttribute(renderedDisclosure(group.disclosure))}">`,
+      ...derivations.map((entry, index) => {
+        const acts = metadataString(entry, "decision_acts") ?? UNRECORDED_SELF_DECISION_ACTS;
+        const attribution = derivations.length === 1 ? "" : ` derivation="${index + 1}"`;
+        return `  <decision_acts${attribution}>${escapeXmlText(acts)}</decision_acts>`;
+      }),
       `  <representative_decision selection="latest_for_structural_outcome_ref">${escapeXmlText(summaryExcerpt.text)}</representative_decision>`,
       ...(rationaleExcerpt === null
         ? []
@@ -1483,6 +1498,11 @@ export function renderLivedExperienceDigest(context: DeliberationContext): Rende
           ]
         : []),
       `  <decisions cap="${PLANNER_LIVED_DECISION_LIMIT}" omitted="${decisionOmitted}">`,
+      ...(decisionRows.length === 0
+        ? []
+        : [
+            `    <interpretation>${SELF_DECISION_LABEL_SCOPE_FRAMING} The derivation number follows derivation_order. The representative decision reports the latest emission.</interpretation>`,
+          ]),
       ...decisionRows.map((row) =>
         row
           .split("\n")

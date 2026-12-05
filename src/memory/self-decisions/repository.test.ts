@@ -14,6 +14,7 @@ import {
 } from "../../util/ids.js";
 import { selfDecisionMigrations } from "./migrations.js";
 import { SelfDecisionRepository } from "./repository.js";
+import type { SelfDecisionAct } from "./types.js";
 
 const tempDirs: string[] = [];
 
@@ -24,6 +25,35 @@ afterEach(() => {
 });
 
 describe("SelfDecisionRepository", () => {
+  it("rejects invalid acts before inserting a decision row", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-self-decisions-invalid-acts-"));
+    tempDirs.push(tempDir);
+    const db = openDatabase(join(tempDir, "self-decisions.db"), {
+      migrations: selfDecisionMigrations,
+    });
+    const repository = new SelfDecisionRepository({ db });
+    const fireEventId = createStreamEntryId();
+
+    try {
+      expect(() =>
+        repository.record({
+          occurredAt: 1_000,
+          sessionId: DEFAULT_SESSION_ID,
+          triggerName: "scheduled_reflection",
+          triggerType: "trigger",
+          sourceEventId: "scheduled-reflection:1000",
+          fireEventId,
+          decisionSummary: "Stayed silent.",
+          decisionActs: [{ kind: "tool_write", tool_name: "tool.journal.append", record_ids: [0] }],
+          sourceStreamEntryIds: [createStreamEntryId(), fireEventId],
+        }),
+      ).toThrow("Self decision acts failed validation");
+      expect(repository.getByFireEvent(fireEventId)).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
   it("round-trips self decision events and keeps fire-event writes idempotent", () => {
     const tempDir = mkdtempSync(join(tmpdir(), "borg-self-decisions-"));
     tempDirs.push(tempDir);
@@ -38,6 +68,13 @@ describe("SelfDecisionRepository", () => {
     const wakeEntryId = createStreamEntryId();
     const actionEntryId = createStreamEntryId();
     const retryWakeEntryId = createStreamEntryId();
+    const decisionActs: SelfDecisionAct[] = [
+      {
+        kind: "tool_write",
+        tool_name: "tool.journal.append",
+        record_ids: [42],
+      },
+    ];
 
     const created = repository.record({
       occurredAt: 1_000,
@@ -48,6 +85,7 @@ describe("SelfDecisionRepository", () => {
       fireEventId: actionEntryId,
       decisionSummary: "Sol reflected on recent changes.",
       decisionRationale: "Reflection found enough pending state to review.",
+      decisionActs,
       turnResultId: "strm_agent_first",
       sourceStreamEntryIds: [wakeEntryId, actionEntryId, wakeEntryId],
     });
@@ -59,6 +97,7 @@ describe("SelfDecisionRepository", () => {
       sourceEventId: "scheduled-reflection:1000",
       fireEventId: actionEntryId,
       decisionSummary: "This retry should not overwrite the original.",
+      decisionActs: [],
       turnResultId: "strm_agent_second",
       sourceStreamEntryIds: [retryWakeEntryId, actionEntryId],
       now: 3_000,
@@ -76,6 +115,7 @@ describe("SelfDecisionRepository", () => {
       origin: "autonomous",
       decision_summary: "Sol reflected on recent changes.",
       decision_rationale: "Reflection found enough pending state to review.",
+      decision_acts: decisionActs,
       turn_result_id: "strm_agent_first",
       source_stream_entry_ids: [wakeEntryId, actionEntryId],
       disclosure_class: "self_private",

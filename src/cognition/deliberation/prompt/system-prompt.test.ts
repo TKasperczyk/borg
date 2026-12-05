@@ -1582,6 +1582,7 @@ describe("buildBaseSystemPrompt", () => {
 
   it("renders self-decision introspection entries returned by projection", () => {
     const decisionSummary = "Decidí revisar objetivos pendientes sin contactar a nadie.";
+    const decisionActs = "tool.journal.append(42)";
     const evidenceLedger = {
       sections: [],
       audienceStanding: {
@@ -1602,6 +1603,7 @@ describe("buildBaseSystemPrompt", () => {
               lived_experience_kind: "self_decision_introspection",
               trigger_name: "goal_followup_due",
               trigger_type: "trigger",
+              decision_acts: decisionActs,
               occurred_at: NOW_MS - 2 * 60 * 60_000,
               relative_age: "2h ago",
               disclosure_class: "self_private",
@@ -1666,10 +1668,11 @@ describe("buildBaseSystemPrompt", () => {
     expect(extractBlock(operatorPrompt, "borg_standing_with_audience")).toContain(
       "<recent_lived_experience>",
     );
-    expect(extractBlock(selfPrompt, "borg_standing_with_audience")).toContain(decisionSummary);
-    expect(extractBlock(selfPrompt, "borg_standing_with_audience")).toContain(
-      "<recent_lived_experience>",
-    );
+    const selfStanding = extractBlock(selfPrompt, "borg_standing_with_audience");
+    expect(selfStanding).toContain(decisionSummary);
+    expect(selfStanding).toContain("<recent_lived_experience>");
+    expect(selfStanding).toContain(decisionActs);
+    expect(selfStanding).toContain("unrecorded marks older emission-only rows");
     expect(selfPrompt).toBe(baselineSelfPrompt);
   });
 

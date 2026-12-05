@@ -38,6 +38,38 @@ export const selfDecisionOriginSchema = z.enum(SELF_DECISION_ORIGINS);
 export const selfDecisionDisclosureClassSchema = z.enum(SELF_DECISION_DISCLOSURE_CLASSES);
 export const selfDecisionTriggerTypeSchema = z.enum(["trigger", "condition"]);
 
+export const selfDecisionActRecordIdSchema = z.union([
+  z.string().min(1),
+  z.number().int().positive(),
+]);
+const recordIdsSchema = z.array(selfDecisionActRecordIdSchema);
+export const outboundPostUndeliveredStateSchema = z.enum([
+  "suppressed",
+  "not_emitted",
+  "not_transportable",
+  "transport_failed",
+  "target_busy",
+]);
+export const selfDecisionActsSchema = z.array(
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("tool_write"),
+      tool_name: z.string().min(1),
+      record_ids: recordIdsSchema,
+    }),
+    z.object({ kind: z.literal("outbound_post"), record_ids: recordIdsSchema }),
+    z.object({
+      kind: z.literal("outbound_attempt"),
+      delivery_state: z.enum([
+        ...outboundPostUndeliveredStateSchema.options,
+        "call_failed",
+        "unknown_state",
+      ]),
+      record_ids: recordIdsSchema,
+    }),
+  ]),
+);
+
 export const selfDecisionEventSchema = z
   .object({
     id: selfDecisionEventIdSchema,
@@ -50,6 +82,7 @@ export const selfDecisionEventSchema = z
     origin: selfDecisionOriginSchema,
     decision_summary: z.string(),
     decision_rationale: z.string().nullable(),
+    decision_acts: selfDecisionActsSchema.nullable(),
     turn_result_id: z.string().min(1).nullable(),
     source_stream_entry_ids: z.array(selfDecisionStreamEntryIdSchema).min(1),
     disclosure_class: selfDecisionDisclosureClassSchema,
@@ -60,5 +93,10 @@ export const selfDecisionEventSchema = z
 
 export type SelfDecisionOrigin = z.infer<typeof selfDecisionOriginSchema>;
 export type SelfDecisionDisclosureClass = z.infer<typeof selfDecisionDisclosureClassSchema>;
+export type SelfDecisionAct = z.infer<typeof selfDecisionActsSchema>[number];
+export type SelfDecisionOutboundAct = Extract<
+  SelfDecisionAct,
+  { kind: "outbound_post" | "outbound_attempt" }
+>;
 export type SelfDecisionEvent = z.infer<typeof selfDecisionEventSchema>;
 export type SelfDecisionTriggerType = AutonomyWakeSourceType;

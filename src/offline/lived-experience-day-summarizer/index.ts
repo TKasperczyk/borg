@@ -29,9 +29,11 @@ import {
   type LivedExperienceDaySummary,
 } from "../../memory/activity/index.js";
 import { episodeIdSchema, type Episode } from "../../memory/episodic/index.js";
-import type {
-  SelfDecisionDailyDensityRow,
-  SelfDecisionProjectionSourceEvent,
+import {
+  formatSelfDecisionActs,
+  SELF_DECISION_LABEL_SCOPE_FRAMING,
+  type SelfDecisionDailyDensityRow,
+  type SelfDecisionProjectionSourceEvent,
 } from "../../memory/self-decisions/index.js";
 import { BudgetExceededError, StorageError } from "../../util/errors.js";
 import {
@@ -319,6 +321,7 @@ function buildDayPrompt(input: {
     "Counts snapshot:",
     JSON.stringify(input.countsSnapshot),
     `Self-private autonomous decision summaries, capped at ${input.maxSelfDecisionEvents}:`,
+    ...(input.selfDecisionEvents.length === 0 ? [] : [SELF_DECISION_LABEL_SCOPE_FRAMING]),
     ...input.selfDecisionEvents.map((event) =>
       JSON.stringify({
         occurred_at: event.occurredAt,
@@ -326,6 +329,7 @@ function buildDayPrompt(input: {
         trigger_type: event.triggerType,
         decision_summary: event.decisionSummary,
         decision_rationale: event.decisionRationale,
+        decision_acts: formatSelfDecisionActs(event.decisionActs),
         source_stream_entry_ids: event.sourceStreamEntryIds,
         ...memoryDisclosurePayloadFields(selfPrivateMemoryDisclosureLabel()),
       }),

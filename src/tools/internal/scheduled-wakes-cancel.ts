@@ -53,6 +53,7 @@ export function createScheduledWakesCancelTool(
       },
     ],
     outputSchema: scheduledWakesCancelOutputSchema,
+    writeRecordIds: ({ scheduledWake }) => (scheduledWake === null ? [] : [scheduledWake.id]),
     async invoke(input) {
       const scheduledWake = options.cancelScheduledWake(
         parseScheduledWakeId(input.scheduled_wake_id),

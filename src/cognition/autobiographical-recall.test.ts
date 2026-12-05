@@ -352,6 +352,7 @@ describe("AutobiographicalRecallService", () => {
   it("preserves self-decision and observed-event source stream anchors", async () => {
     const selfDecisionSourceEntryId = createStreamEntryId();
     const observedEventSourceEntryId = createStreamEntryId();
+    const outboundMessageId = createStreamEntryId();
     const selfDecisionRepository: Pick<SelfDecisionRepository, "listRecentAutonomousSelfPrivate"> =
       {
         listRecentAutonomousSelfPrivate: () => [
@@ -362,6 +363,13 @@ describe("AutobiographicalRecallService", () => {
             triggerType: "trigger",
             decisionSummary: "Sol reviewed the last arena exchange.",
             decisionRationale: "The recent exchange left an unresolved calibration question.",
+            decisionActs: [
+              {
+                kind: "outbound_attempt",
+                delivery_state: "transport_failed",
+                record_ids: [outboundMessageId],
+              },
+            ],
             sourceStreamEntryIds: [selfDecisionSourceEntryId],
           },
         ],
@@ -437,6 +445,7 @@ describe("AutobiographicalRecallService", () => {
 
     expect(section?.framing).toEqual({
       text: expect.stringContaining("past evidence"),
+      row_key_notes: { decision_acts: expect.stringContaining("older emission-only rows") },
       counts: {
         rows_assembled: 2,
         self_decision: 1,
@@ -444,7 +453,10 @@ describe("AutobiographicalRecallService", () => {
       },
     });
     expect(section?.framing?.text).toContain(
-      "compete for recency-ordered slots shared with my thoughts and silence decisions",
+      "compete for recency-ordered slots shared with my thoughts and silence decisions rather than holding a reserved budget of their own",
+    );
+    expect(section?.framing?.text).toContain(
+      "its absence here is not evidence that no reach was made",
     );
     expect(section?.entries).toHaveLength(2);
     expect(section?.entries).toEqual(
@@ -453,6 +465,7 @@ describe("AutobiographicalRecallService", () => {
           value: "self_decisions/self_decision",
           state_metadata: expect.objectContaining({
             source_stream_ids: [selfDecisionSourceEntryId],
+            decision_acts: `outbound attempt transport_failed(${outboundMessageId})`,
           }),
         }),
         expect.objectContaining({
@@ -466,6 +479,7 @@ describe("AutobiographicalRecallService", () => {
     expect(renderSection(section!)).toContain('framing_counts: {"rows_assembled":2,');
     expect(renderSection(section!)).toContain('"self_decision":1');
     expect(renderSection(section!)).toContain('"observed_social_event":1');
+    expect(renderSection(section!)).toContain("unrecorded marks older emission-only rows");
   });
 
   it("renders goal terminal conditions on the autobiographical surface", async () => {

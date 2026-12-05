@@ -133,6 +133,7 @@ export function createOpenQuestionsResolveTool(
       },
     ],
     outputSchema: openQuestionsResolveOutputSchema,
+    writeRecordIds: ({ openQuestion }) => [openQuestion.id],
     async invoke(input, context) {
       const evidenceEpisodeIds = input.resolution_evidence_episode_ids ?? [];
       const evidenceStreamEntryIds = input.resolution_evidence_stream_entry_ids ?? [];

@@ -51,6 +51,7 @@ export function createOpenQuestionsCorrectResolutionTool(
       },
     ],
     outputSchema,
+    writeRecordIds: ({ openQuestion }) => [openQuestion.id],
     async invoke(input, context) {
       const question = await correctOpenQuestionResolutionThroughIdentityService({
         ...options,

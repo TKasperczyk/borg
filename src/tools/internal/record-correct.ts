@@ -29,6 +29,10 @@ export function createRecordCorrectTool(options: {
     writeScope: "write",
     inputSchema: recordCorrectionInputSchema,
     outputSchema: recordCorrectionResultSchema,
+    writeRecordIds: ({ correction }) => [
+      correction.original_record.record_id,
+      correction.stream_entry_id,
+    ],
     recordIdInputs: RECORD_CORRECTION_ID_INPUTS,
     async invoke(input, context) {
       const streamWriter = options.createStreamWriter(context.sessionId);

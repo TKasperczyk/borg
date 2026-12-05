@@ -50,6 +50,7 @@ import {
   openQuestionMemoryDisclosureLabel,
   relationalSlotMemoryDisclosureLabel,
 } from "../../../memory/common/disclosure-serializers.js";
+import { SELF_DECISION_LABEL_SCOPE_FRAMING } from "../../../memory/self-decisions/index.js";
 import {
   formatRelativeAge,
   formatRelativeDuration,
@@ -1020,9 +1021,12 @@ function renderRecentLivedExperienceLines(input: {
 
     return left.id.localeCompare(right.id);
   });
+  const decisionFraming = entries.some((entry) => entry.state_metadata?.decision_acts !== undefined)
+    ? ` ${SELF_DECISION_LABEL_SCOPE_FRAMING}`
+    : "";
   const lines = [
     `${input.indent}<recent_lived_experience>`,
-    `${input.indent}  <interpretation>Session-agnostic recent lived experience since I last engaged this current session. Rows are disclosure-labeled density or introspection metadata; other-audience message text is not rendered here.</interpretation>`,
+    `${input.indent}  <interpretation>Session-agnostic recent lived experience since I last engaged this current session. Rows are disclosure-labeled density or introspection metadata; other-audience message text is not rendered here.${decisionFraming}</interpretation>`,
   ];
   let currentDayKey: string | null = null;
 

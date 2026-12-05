@@ -13,7 +13,9 @@ import {
 } from "../../util/ids.js";
 import { timestampFromUtcDayKey } from "../../util/utc-day.js";
 import {
+  selfDecisionActsSchema,
   selfDecisionEventSchema,
+  type SelfDecisionAct,
   type SelfDecisionEvent,
   type SelfDecisionTriggerType,
 } from "./types.js";
@@ -33,6 +35,7 @@ export type SelfDecisionEventRecordInput = {
   fireEventId: StreamEntryId;
   decisionSummary: string;
   decisionRationale?: string | null;
+  decisionActs?: readonly SelfDecisionAct[];
   turnResultId?: string | null;
   sourceStreamEntryIds: readonly StreamEntryId[];
   now?: number;
@@ -45,6 +48,7 @@ export type SelfDecisionProjectionSourceEvent = {
   triggerType: SelfDecisionTriggerType;
   decisionSummary: string;
   decisionRationale: string | null;
+  decisionActs?: readonly SelfDecisionAct[];
   sourceStreamEntryIds: readonly StreamEntryId[];
 };
 
@@ -70,6 +74,23 @@ function uniqueStreamEntryIds(values: readonly StreamEntryId[]): StreamEntryId[]
   return dedupePreservingOrder(values);
 }
 
+function validateDecisionActs(value: unknown): SelfDecisionAct[] {
+  const parsed = selfDecisionActsSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new StorageError("Self decision acts failed validation", {
+      cause: parsed.error,
+      code: SELF_DECISION_JSON_ARRAY_CODEC.errorCode,
+    });
+  }
+  return parsed.data;
+}
+
+function parseDecisionActs(value: string | null): SelfDecisionAct[] | null {
+  return value === null
+    ? null
+    : validateDecisionActs(parseJsonArray(value, "decision acts", SELF_DECISION_JSON_ARRAY_CODEC));
+}
+
 function mapSelfDecisionRow(row: Record<string, unknown>): SelfDecisionEvent {
   const parsed = selfDecisionEventSchema.safeParse({
     id: row.id,
@@ -85,6 +106,7 @@ function mapSelfDecisionRow(row: Record<string, unknown>): SelfDecisionEvent {
       row.decision_rationale === null || row.decision_rationale === undefined
         ? null
         : row.decision_rationale,
+    decision_acts: parseDecisionActs(row.decision_acts_json as string | null),
     turn_result_id:
       row.turn_result_id === null || row.turn_result_id === undefined ? null : row.turn_result_id,
     source_stream_entry_ids: parseStreamEntryIds(
@@ -107,6 +129,7 @@ function mapSelfDecisionRow(row: Record<string, unknown>): SelfDecisionEvent {
 }
 
 function mapProjectionRow(row: Record<string, unknown>): SelfDecisionProjectionSourceEvent {
+  const decisionActs = parseDecisionActs(row.decision_acts_json as string | null);
   return {
     occurredAt: Number(row.occurred_at),
     sourceEventId: String(row.source_event_id),
@@ -117,6 +140,7 @@ function mapProjectionRow(row: Record<string, unknown>): SelfDecisionProjectionS
       row.decision_rationale === null || row.decision_rationale === undefined
         ? null
         : String(row.decision_rationale),
+    ...(decisionActs === null ? {} : { decisionActs }),
     sourceStreamEntryIds: parseStreamEntryIds(
       String(row.source_stream_entry_ids ?? "[]"),
       "source_stream_entry_ids",
@@ -159,6 +183,10 @@ export class SelfDecisionRepository {
 
     const now = input.now ?? this.clock.now();
     const id = input.id ?? createSelfDecisionEventId();
+    const decisionActsJson =
+      input.decisionActs === undefined
+        ? null
+        : serializeJsonValue(validateDecisionActs(input.decisionActs));
 
     this.db
       .prepare(
@@ -166,8 +194,8 @@ export class SelfDecisionRepository {
           INSERT INTO self_decision_events (
             id, occurred_at, session_id, trigger_name, trigger_type, source_event_id,
             fire_event_id, origin, decision_summary, decision_rationale, turn_result_id,
-            source_stream_entry_ids, disclosure_class, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'autonomous', ?, ?, ?, ?, 'self_private', ?, ?)
+            source_stream_entry_ids, disclosure_class, created_at, updated_at, decision_acts_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'autonomous', ?, ?, ?, ?, 'self_private', ?, ?, ?)
           ON CONFLICT(fire_event_id) DO NOTHING
         `,
       )
@@ -185,6 +213,7 @@ export class SelfDecisionRepository {
         serializeJsonValue(sourceStreamEntryIds),
         now,
         now,
+        decisionActsJson,
       );
 
     const stored = this.getByFireEvent(input.fireEventId);
@@ -206,7 +235,7 @@ export class SelfDecisionRepository {
             id, occurred_at, session_id, trigger_name, trigger_type, source_event_id, origin,
             fire_event_id, decision_summary, decision_rationale, turn_result_id,
             source_stream_entry_ids,
-            disclosure_class, created_at, updated_at
+            disclosure_class, created_at, updated_at, decision_acts_json
           FROM self_decision_events
           WHERE id = ?
         `,
@@ -224,7 +253,7 @@ export class SelfDecisionRepository {
             id, occurred_at, session_id, trigger_name, trigger_type, source_event_id,
             fire_event_id, origin, decision_summary, decision_rationale, turn_result_id,
             source_stream_entry_ids,
-            disclosure_class, created_at, updated_at
+            disclosure_class, created_at, updated_at, decision_acts_json
           FROM self_decision_events
           WHERE fire_event_id = ?
         `,
@@ -243,7 +272,7 @@ export class SelfDecisionRepository {
         `
           SELECT
             occurred_at, source_event_id, trigger_name, trigger_type,
-            decision_summary, decision_rationale,
+            decision_summary, decision_rationale, decision_acts_json,
             source_stream_entry_ids
           FROM self_decision_events
           WHERE
@@ -269,7 +298,7 @@ export class SelfDecisionRepository {
         `
           SELECT
             occurred_at, source_event_id, trigger_name, trigger_type,
-            decision_summary, decision_rationale,
+            decision_summary, decision_rationale, decision_acts_json,
             source_stream_entry_ids
           FROM self_decision_events
           WHERE

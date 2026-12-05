@@ -1055,6 +1055,7 @@ describe("EvidenceLedgerBuilder", () => {
       currentSessionTranscriptTokenBudget: 50_000,
     });
 
+    const decisionActs = "tool.journal.append(42)";
     const ledger = await builder.build({
       sessionId: DEFAULT_SESSION_ID,
       turnId: "turn-lived-experience",
@@ -1082,6 +1083,15 @@ describe("EvidenceLedgerBuilder", () => {
             disclosure_class: "self_private",
           },
         },
+        {
+          kind: "self_decision_introspection",
+          occurredAt: NOW_MS,
+          relativeAge: "just now",
+          text: "Stayed silent (deliberate silence): other",
+          sourceStreamEntryIds: [],
+          originAudienceEntityIds: [],
+          metadata: { decision_acts: decisionActs },
+        },
       ],
       renderRecentLivedExperience: true,
     });
@@ -1102,7 +1112,12 @@ describe("EvidenceLedgerBuilder", () => {
           }),
         }),
       }),
+      expect.objectContaining({
+        value: "self_decision_introspection",
+        state_metadata: expect.objectContaining({ decision_acts: decisionActs }),
+      }),
     ]);
+    expect(renderEvidenceLedger(ledger)).toContain("unrecorded marks older emission-only rows");
   });
 
   it("builds observed-event introspection entries with speaker and origin provenance", async () => {

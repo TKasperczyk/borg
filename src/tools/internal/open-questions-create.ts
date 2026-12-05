@@ -74,6 +74,7 @@ export function createOpenQuestionsCreateTool(
       },
     ],
     outputSchema: openQuestionsCreateOutputSchema,
+    writeRecordIds: ({ openQuestion }) => [openQuestion.id],
     async invoke(input, context) {
       const openQuestion = options.createOpenQuestion({
         question: input.question,

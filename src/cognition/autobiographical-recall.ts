@@ -15,7 +15,10 @@ import type { ActionRecord, ActionRepository } from "../memory/actions/index.js"
 import type { EpisodicRepository } from "../memory/episodic/index.js";
 import type { ObservedEventRepository } from "../memory/observed-events/index.js";
 import { OBSERVED_EVENT_DISCLOSURE_CLASSES } from "../memory/observed-events/types.js";
-import type { SelfDecisionRepository } from "../memory/self-decisions/index.js";
+import {
+  formatSelfDecisionActs,
+  type SelfDecisionRepository,
+} from "../memory/self-decisions/index.js";
 import type {
   AutobiographicalPeriod,
   AutobiographicalRepository,
@@ -842,6 +845,7 @@ export class AutobiographicalRecallService {
         metadata: {
           trigger_name: event.triggerName,
           trigger_type: event.triggerType,
+          decision_acts: formatSelfDecisionActs(event.decisionActs),
         },
       });
     }

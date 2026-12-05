@@ -47,6 +47,7 @@ export function createJournalAppendTool(
     writeScope: "write",
     inputSchema: journalAppendInputSchema,
     outputSchema: journalAppendOutputSchema,
+    writeRecordIds: ({ journalEntry }) => [journalEntry.id],
     async invoke(input, context) {
       const journalEntry = options.appendJournalEntry({
         text: input.text,

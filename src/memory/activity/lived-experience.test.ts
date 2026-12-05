@@ -16,18 +16,21 @@ import {
 describe("selectRecentLivedExperienceRows", () => {
   it("carries the machine-generated decision outcome reference into lived-experience metadata", () => {
     const nowMs = Date.UTC(2026, 5, 17, 12, 0, 0);
+    const goalId = "goal_aaaaaaaaaaaaaaaa";
+    const toolName = "tool.goals.retire";
     const rows = selectRecentLivedExperienceRows({
       nowMs,
       crossSessionSelfActivity: [],
       selfDecisionIntrospection: [
         {
           occurredAt: nowMs - 60_000,
-          decisionOutcomeReference: "goal_aaaaaaaaaaaaaaaa:no-target:900",
+          decisionOutcomeReference: `${goalId}:no-target:900`,
           relativeAge: "1m ago",
           triggerName: "goal_followup_due",
           triggerType: "trigger",
           decisionSummary: "Reviewed the due goal.",
           decisionRationale: "The global executive state made it due.",
+          decisionActs: [{ kind: "tool_write", tool_name: toolName, record_ids: [goalId] }],
           sourceStreamEntryIds: [createStreamEntryId()],
           text: "Reviewed the due goal one minute ago.",
         },
@@ -40,7 +43,7 @@ describe("selectRecentLivedExperienceRows", () => {
       expect.objectContaining({
         kind: "self_decision_introspection",
         plannerDecision: {
-          outcomeReference: "goal_aaaaaaaaaaaaaaaa:no-target:900",
+          outcomeReference: `${goalId}:no-target:900`,
           summary: "Reviewed the due goal.",
           rationale: "The global executive state made it due.",
         },
@@ -49,6 +52,7 @@ describe("selectRecentLivedExperienceRows", () => {
         }),
       }),
     ]);
+    expect(rows[0]?.metadata.decision_acts).toBe(`${toolName}(${goalId})`);
   });
 
   it("keeps recent individual rows and collapses older days into density rows", () => {

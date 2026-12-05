@@ -9,7 +9,7 @@
  *   - decision_summary = the response summary if any, else the structural
  *     suppression reason from the turn's `agent_suppressed` entry (Phase 1.1:
  *     "stayed silent (deliberate silence): low value echo" etc.)
- * Delete-then-reinsert per fire_event_id so re-runs CORRECT existing rows.
+ * Replace each fire_event_id atomically and carry forward any recorded acts.
  *
  * Usage: node --import tsx scripts/backfill-self-decisions.ts <data-dir>
  */
@@ -18,7 +18,10 @@ import { join, resolve } from "node:path";
 
 import { classifySuppressionReason } from "../src/cognition/index.js";
 import { openDatabase } from "../src/storage/sqlite/index.js";
-import { SelfDecisionRepository } from "../src/memory/self-decisions/index.js";
+import {
+  SelfDecisionRepository,
+  type SelfDecisionEventRecordInput,
+} from "../src/memory/self-decisions/index.js";
 import type { SessionId, StreamEntryId } from "../src/util/ids.js";
 
 const dataArg = process.argv[2]?.trim();
@@ -62,6 +65,11 @@ function decisionSummaryFor(outcomeSummary: string, sup: Suppression | null): st
 const db = openDatabase(join(dataDir, "borg.db"));
 const repo = new SelfDecisionRepository({ db });
 const deleteByFire = db.prepare(`DELETE FROM self_decision_events WHERE fire_event_id = ?`);
+const replaceByFire = db.transaction((input: SelfDecisionEventRecordInput) => {
+  const recordedActs = repo.getByFireEvent(input.fireEventId)?.decision_acts;
+  deleteByFire.run(input.fireEventId);
+  repo.record({ ...input, decisionActs: recordedActs ?? undefined });
+});
 
 let recorded = 0;
 let scanned = 0;
@@ -118,19 +126,18 @@ for (const file of readdirSync(streamDir).filter((f) => f.endsWith(".jsonl"))) {
       continue;
     }
 
-    const fireEventId = entry.id;
-    deleteByFire.run(fireEventId);
-    repo.record({
+    const fireEventId = entry.id as StreamEntryId;
+    replaceByFire.immediate({
       occurredAt: Number(entry.timestamp ?? 0),
       sessionId: entry.session_id as SessionId,
       triggerName: String(content.trigger ?? lastWake.sourceName),
       triggerType: lastWake.triggerType,
       sourceEventId: lastWake.wakeEntryId,
-      fireEventId: fireEventId as StreamEntryId,
+      fireEventId,
       decisionSummary: decisionSummaryFor(String(content.outcome_summary ?? ""), lastSup),
       turnResultId:
         content.turn_result_id === undefined ? null : (content.turn_result_id as string | null),
-      sourceStreamEntryIds: [lastWake.wakeEntryId as StreamEntryId, fireEventId as StreamEntryId],
+      sourceStreamEntryIds: [lastWake.wakeEntryId as StreamEntryId, fireEventId],
     });
     recorded += 1;
     lastSup = null;
