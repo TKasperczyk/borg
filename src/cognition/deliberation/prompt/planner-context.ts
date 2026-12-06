@@ -69,6 +69,7 @@ import type {
 import { summarizeVoiceAnchors } from "./voice-anchors.js";
 import {
   buildAutonomousOutboundAuthorizationSection,
+  reflectionIntervalForPrompt,
   INTERIM_CREATOR_DIRECTIVE_BOUNDARY_PROMPT,
   renderCreatorIdentity,
   renderCurrentTimeSection,
@@ -176,11 +177,15 @@ const PLANNER_LIVED_EXPERIENCE_DERIVED_ACTS_TOKENS = 180;
 // The counterpart last-contact section at its cap, with every name at its excerpt limit, adds
 // 2,151 estimated tokens to that fixture, so the envelope grows by exactly that much.
 const PLANNER_COUNTERPART_LAST_CONTACT_TOKENS = 2_151;
+// Replaying the 2026-12-06 16:28 UTC reflection page added 57 estimated tokens
+// at the default cadence and 63 with the operator-bound adjustment shown.
+const PLANNER_REFLECTION_INTERVAL_TOKENS = 63;
 export const COMPACT_PLANNER_TARGET_TOKENS =
   25_200 +
   PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS +
   PLANNER_LIVED_EXPERIENCE_DERIVED_ACTS_TOKENS +
-  PLANNER_COUNTERPART_LAST_CONTACT_TOKENS;
+  PLANNER_COUNTERPART_LAST_CONTACT_TOKENS +
+  PLANNER_REFLECTION_INTERVAL_TOKENS;
 const PLANNER_LABEL_EXCERPT_CHARS = 320;
 const PLANNER_ATTRIBUTE_EXCERPT_CHARS = 240;
 export const PLANNER_GOAL_TARGET_TOKENS = 12_000;
@@ -2558,6 +2563,7 @@ function renderPlannerTail(input: BuildCompactPlannerSystemPromptInput): Rendere
     input.context.autonomousOutbound ?? null,
     input.context.turnOrigin,
     input.context.autonomousFinalizerToolMenu,
+    reflectionIntervalForPrompt(input.context),
   );
   const autonomousOutboundAction = renderAutonomousOutboundActionAvailabilitySection(
     input.context.autonomousOutbound ?? null,

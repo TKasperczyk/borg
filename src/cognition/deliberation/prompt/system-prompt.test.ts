@@ -6063,6 +6063,25 @@ describe("buildAutonomousOutboundAuthorizationSection", () => {
     expect(buildAutonomousOutboundAuthorizationSection(baseContext, "user")).toBeNull();
   });
 
+  it("renders fractional-hour reflection settings and bounds in hours and minutes", () => {
+    const maxIntervalMs = 85_500_000;
+    const intervalMs = 5_400_000;
+    const section = buildAutonomousOutboundAuthorizationSection(null, "autonomous", [], {
+      interval_ms: intervalMs,
+      source: "self",
+      stored_interval_ms: intervalMs,
+      operator_default_ms: 14_400_000,
+      min_interval_ms: 3_600_000,
+      max_interval_ms: maxIntervalMs,
+      bounds_adjusted: false,
+      next_due_at: 1_700_000_000_000,
+    });
+
+    expect(section).toContain(
+      "Reflection interval 1h 30m (my setting), bounds 1h-23h 45m, next due 2023-11-14T22:13:20.000Z.",
+    );
+  });
+
   it("renders open-interval framing for autonomous turns without reachable targets", () => {
     const section = buildAutonomousOutboundAuthorizationSection(null, "autonomous", toolMenu) ?? "";
 

@@ -4,6 +4,10 @@ import type { Clock } from "../util/clock.js";
 import type { SqliteDatabase } from "../storage/sqlite/index.js";
 import { createRecordIdResolver, type RecordIdResolver } from "../tools/record-id-resolver.js";
 import { createRecordCorrectTool } from "../tools/internal/record-correct.js";
+import {
+  createReflectionIntervalTools,
+  type ReflectionIntervalToolOptions,
+} from "../tools/internal/reflection-interval.js";
 import type { RecordCorrectionService } from "../memory/lifecycle-ops/correct-record.js";
 import type { Config } from "../config/index.js";
 import type { ToolDispatchCall } from "../tools/dispatcher.js";
@@ -99,6 +103,7 @@ export type BuildToolDispatcherOptions = {
   skillRepository: SkillRepository;
   trainOfThoughtRepository: TrainOfThoughtRepository;
   scheduledWakesRepository: ScheduledWakesRepository;
+  reflectionInterval?: ReflectionIntervalToolOptions;
   promptSurfaceHistoryRepository: PromptSurfaceHistoryRepository;
   createStreamWriter: BorgStreamWriterFactory;
   clock: Clock;
@@ -446,6 +451,11 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
           options.skillRepository.listContextStatsForSkill(skillId),
       }),
     );
+
+  if (options.reflectionInterval !== undefined) {
+    const { get, set, clear } = createReflectionIntervalTools(options.reflectionInterval);
+    toolDispatcher.register(get).register(set).register(clear);
+  }
 
   if (options.recordCorrections !== undefined) {
     toolDispatcher.register(

@@ -59,6 +59,13 @@ import {
 import { utf16SafePrefixEnd } from "../../../util/utf16-boundary.js";
 import { formatUtcDayBoundary, utcDayKey } from "../../../util/utc-day.js";
 import { DEFAULT_SESSION_ID } from "../../../util/ids.js";
+import { epochMsToIso } from "../../../util/iso-instant.js";
+import {
+  formatReflectionDuration,
+  reflectionIntervalStatusSchema,
+  type ReflectionIntervalStatus,
+} from "../../../autonomy/reflection-interval.js";
+import { REFLECTION_INTERVAL_TOOL_NAMES } from "../../../tools/internal/reflection-interval.js";
 import type { OperatorSessionSnapshot } from "../../lifecycle/turn-phase/session-snapshot.js";
 import {
   AUTONOMY_CONDITION_NAMES,
@@ -471,16 +478,53 @@ function renderAutonomousReflectionActionMenu(
     return "No autonomous finalizer tools were listed by the host for this prompt.";
   }
 
+  const reflectionTools = items
+    .map((item) => item.name)
+    .filter((name) => REFLECTION_INTERVAL_TOOL_NAMES.some((toolName) => toolName === name));
+
   return [
     "This unstructured time belongs to me. I may choose any listed action when it fits the moment, or choose no outward action when that is the true outcome.",
-    ...items.map((item) => `- ${item.name}: ${item.menuSummary}`),
+    ...items
+      .filter((item) => !reflectionTools.includes(item.name))
+      .map((item) => `- ${item.name}: ${item.menuSummary}`),
+    ...(reflectionTools.length === 0
+      ? []
+      : [`- Read or change my reflection interval with ${reflectionTools.join(", ")}.`]),
   ].join("\n");
+}
+
+export function reflectionIntervalForPrompt(context: DeliberationContext) {
+  const source = context.turnMechanismEvidence?.autonomySchedulerState?.sources.find(
+    (item) => item.type === "trigger" && item.name === "scheduled_reflection",
+  );
+  if (source?.type === "trigger" && source.reflection_interval !== undefined) {
+    return source.reflection_interval;
+  }
+  if (context.autonomyTrigger?.source_name === "scheduled_reflection") {
+    return reflectionIntervalStatusSchema.safeParse(
+      context.autonomyTrigger.payload.reflection_interval,
+    ).data;
+  }
+  return undefined;
+}
+
+function renderReflectionInterval(status: ReflectionIntervalStatus): string {
+  const source =
+    status.stored_interval_ms === null
+      ? "operator default"
+      : status.bounds_adjusted
+        ? `my ${formatReflectionDuration(status.stored_interval_ms)} setting limited by operator bounds`
+        : "my setting";
+  const bounds = `${formatReflectionDuration(status.min_interval_ms)}-${formatReflectionDuration(status.max_interval_ms)}`;
+  const due = epochMsToIso(status.next_due_at);
+  return `Reflection interval ${formatReflectionDuration(status.interval_ms)} (${source}), bounds ${bounds}, ${status.next_due_at === null ? "schedule off" : `next due ${due ?? "unavailable"}`}.`;
 }
 
 export function buildAutonomousOutboundAuthorizationSection(
   context: DeliberationContext["autonomousOutbound"],
   turnOrigin: DeliberationContext["turnOrigin"] = undefined,
   toolMenu: DeliberationContext["autonomousFinalizerToolMenu"] = [],
+  reflectionInterval?: ReflectionIntervalStatus,
 ): string | null {
   if (turnOrigin !== "autonomous") {
     return null;
@@ -488,6 +532,9 @@ export function buildAutonomousOutboundAuthorizationSection(
 
   const lines = [
     "<borg_autonomous_reflection>",
+    ...(reflectionInterval === undefined
+      ? []
+      : [`  ${renderReflectionInterval(reflectionInterval)}`]),
     `  <reflection_posture>${escapeXmlText(AUTONOMOUS_OUTBOUND_REFLECTION_POSTURE)}</reflection_posture>`,
     `  <belief_revision>${escapeXmlText(AUTONOMOUS_REFLECTION_BELIEF_REVISION)}</belief_revision>`,
     `  <action_menu>${escapeXmlText(renderAutonomousReflectionActionMenu(toolMenu))}</action_menu>`,
@@ -1369,6 +1416,7 @@ function buildAudienceBasePromptSections(
     context.autonomousOutbound ?? null,
     context.turnOrigin,
     context.autonomousFinalizerToolMenu,
+    reflectionIntervalForPrompt(context),
   );
   return {
     standingWithAudience: standingWithAudienceSection,

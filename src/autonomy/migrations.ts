@@ -281,4 +281,18 @@ export const autonomyMigrations = [
       `);
     },
   },
+  {
+    id: 12,
+    name: "reflection_interval_changes",
+    up: `
+      CREATE TABLE reflection_interval_changes (
+        id INTEGER PRIMARY KEY,
+        interval_ms INTEGER CHECK (interval_ms IS NULL OR interval_ms > 0),
+        changed_at INTEGER NOT NULL,
+        turn_id TEXT,
+        session_id TEXT NOT NULL,
+        reason TEXT NOT NULL
+      ) STRICT;
+    `,
+  },
 ] as const satisfies readonly Migration[];

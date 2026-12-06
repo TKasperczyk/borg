@@ -1,3 +1,17 @@
+export const MINUTE_MS = 60_000;
+
+export function formatHoursAndMinutes(
+  durationMs: number,
+  { showZeroMinutes = false }: { showZeroMinutes?: boolean } = {},
+): string {
+  const totalMinutes = Math.floor(durationMs / MINUTE_MS);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+
+  if (hours <= 0) return `${minutes}m`;
+  return minutes === 0 && !showZeroMinutes ? `${hours}h` : `${hours}h ${minutes}m`;
+}
+
 export function formatRelativeAge(timestampMs: number, nowMs: number): string {
   const elapsedMs = Math.max(0, nowMs - timestampMs);
   const duration = formatRelativeDuration(elapsedMs);

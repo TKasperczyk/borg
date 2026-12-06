@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vitest";
 
-import { formatRelativeAge, formatRelativeDuration, formatRelativeUntil } from "./relative-time.js";
+import {
+  formatHoursAndMinutes,
+  formatRelativeAge,
+  formatRelativeDuration,
+  formatRelativeUntil,
+  MINUTE_MS,
+} from "./relative-time.js";
+
+describe("formatHoursAndMinutes", () => {
+  it("preserves minutes and lets the CLI include zero minutes", () => {
+    const twoHours = 120 * MINUTE_MS;
+    expect(formatHoursAndMinutes(12 * MINUTE_MS)).toBe("12m");
+    expect(formatHoursAndMinutes(twoHours + 5 * MINUTE_MS)).toBe("2h 5m");
+    expect(formatHoursAndMinutes(twoHours)).toBe("2h");
+    expect(formatHoursAndMinutes(twoHours, { showZeroMinutes: true })).toBe("2h 0m");
+  });
+});
 
 describe("formatRelativeDuration", () => {
   it("formats second, minute, hour, and day buckets without an age suffix", () => {

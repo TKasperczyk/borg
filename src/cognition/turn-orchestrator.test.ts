@@ -24,6 +24,7 @@ import type {
 import type { BorgDependencies } from "../borg/types.js";
 import type { ExecutiveStepsRepository } from "../executive/index.js";
 import { LIVE_TURN_READ_FINALIZER_TOOL_NAMES } from "./deliberation/autonomous-finalizer-tools.js";
+import { REFLECTION_INTERVAL_TOOL_NAMES } from "../tools/internal/reflection-interval.js";
 import { Deliberator, type SelfSnapshot } from "./deliberation/deliberator.js";
 import { ActionStateExtractor } from "./actions/action-state-extractor.js";
 import { CREATOR_DIRECTIVE_TOOL_NAME } from "./creator-directives/extractor.js";
@@ -3633,6 +3634,7 @@ describe("TurnOrchestrator evidence ledger", () => {
         "EmitNoOutput",
         "EmitSelfReport",
         ...LIVE_TURN_READ_FINALIZER_TOOL_NAMES,
+        ...REFLECTION_INTERVAL_TOOL_NAMES,
         // User-origin finalizer schemas are cache-stable; live availability is
         // carried by the overlay and enforced by the tool loop.
         "tool.outbound.post",

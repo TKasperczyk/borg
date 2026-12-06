@@ -15,8 +15,12 @@ import { createTestConfig, TestEmbeddingClient } from "../offline/test-support.j
 import { StreamWatermarkRepository } from "../stream/index.js";
 import { DEFAULT_SESSION_ID } from "../util/ids.js";
 import { LLMError } from "../util/errors.js";
+import { REFLECTION_INTERVAL_TOOL_NAMES } from "../tools/internal/reflection-interval.js";
+import type { ToolDispatcher } from "../tools/dispatcher.js";
 import { getExecutiveFocusGoalStaleBackoffProcessName } from "./executive-focus-stale-backoff.js";
 import { FLEET_BRAKE_PROCESS_NAME } from "./fleet-brake.js";
+import { REFLECTION_HOUR_MS } from "./reflection-interval.js";
+import { DEFAULT_CONFIG } from "../config/index.js";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -164,6 +168,128 @@ describe("autonomy integration", () => {
     vi.restoreAllMocks();
     while (tempDirs.length > 0) {
       rmSync(tempDirs.pop() as string, { recursive: true, force: true });
+    }
+  });
+
+  it("reschedules reflections from their watermark after set and clear", async () => {
+    const [get, set, clear] = REFLECTION_INTERVAL_TOOL_NAMES;
+    const shorter = 2 * REFLECTION_HOUR_MS;
+    const longer = 12 * REFLECTION_HOUR_MS;
+    const budgetWindowMs = 18 * REFLECTION_HOUR_MS;
+    const maxWakesPerWindow = 17;
+    const reflectionSourceCap = 4;
+    const operatorDefault = DEFAULT_CONFIG.autonomy.triggers.scheduledReflection.intervalMs;
+    const lastReflection = 1_800_000_000_000;
+    const clock = new ManualClock(lastReflection + 3 * REFLECTION_HOUR_MS);
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-reflection-interval-"));
+    tempDirs.push(tempDir);
+    const borg = await Borg.open({
+      config: createTestConfig({
+        dataDir: tempDir,
+        autonomy: {
+          executiveFocus: { enabled: false },
+          triggers: { scheduledReflection: { enabled: true } },
+          budgetWindowMs,
+          maxWakesPerWindow,
+          maxWakesPerWindowBySource: { scheduled_reflection: reflectionSourceCap },
+        },
+      }),
+      clock,
+      embeddingClient: new TestEmbeddingClient(),
+      llmClient: new FakeLLMClient(),
+      liveExtraction: false,
+    });
+
+    try {
+      const { scheduler } = borg.autonomy;
+      const nextReflectionDueAt = async () => {
+        const source = (await scheduler.describe()).sources.find(
+          (item) => item.name === "scheduled_reflection",
+        );
+        return source?.type === "trigger" ? source.next_due_at : null;
+      };
+      const { toolDispatcher } = (
+        scheduler as unknown as {
+          options: { toolDispatcher: ToolDispatcher };
+        }
+      ).options;
+      const { scheduledWakesRepository, turnOrchestrator } = simulationDependencies(borg);
+      simulationWatermarks(borg).set("autonomy:scheduled-reflection", DEFAULT_SESSION_ID, {
+        lastTs: lastReflection,
+        lastEntryId: "previous-reflection",
+      });
+      const reason = "I want to change the rhythm.";
+      const conversation = {
+        origin: "deliberator",
+        turnId: "turn_reflection_conversation",
+      } as const;
+      const wake = { origin: "autonomous", turnId: "turn_reflection_wake" } as const;
+      const lengthen = { toolName: set, input: { interval_ms: longer, reason }, ...wake };
+      const shorten = { toolName: set, input: { interval_ms: shorter, reason }, ...conversation };
+      const readInterval = { toolName: get, input: {}, ...wake };
+      const clearInterval = { toolName: clear, input: { reason }, ...conversation };
+      const runner = vi.spyOn(turnOrchestrator, "run");
+      runner.mockImplementationOnce(async () => {
+        expect(await toolDispatcher.dispatch(lengthen)).toMatchObject({
+          ok: true,
+          output: { state: { next_due_at: lastReflection + longer } },
+        });
+        return structuralAutonomyResult();
+      });
+      runner.mockImplementationOnce(async (input) => {
+        const nextDueAt = clock.now() + shorter;
+        expect(input.autonomyTrigger?.payload).toMatchObject({
+          interval_ms: shorter,
+          reflection_interval: { source: "self", next_due_at: nextDueAt },
+        });
+        expect(await toolDispatcher.dispatch(readInterval)).toMatchObject({
+          ok: true,
+          output: { state: { next_due_at: nextDueAt } },
+        });
+        return structuralAutonomyResult();
+      });
+      runner.mockResolvedValue(structuralAutonomyResult());
+
+      expect(await nextReflectionDueAt()).toBe(lastReflection + operatorDefault);
+      expect(await toolDispatcher.dispatch(shorten)).toMatchObject({
+        ok: true,
+        output: {
+          state: {
+            next_due_at: clock.now(),
+            wake_budget: {
+              window_ms: budgetWindowMs,
+              max_wakes: maxWakesPerWindow,
+              estimated_reflections: reflectionSourceCap,
+              other_wake_slots: maxWakesPerWindow - reflectionSourceCap,
+            },
+          },
+        },
+      });
+      scheduledWakesRepository.schedule({ delaySeconds: 1, note: "Decide on my cadence." });
+      clock.advance(1_000);
+      // The one-time wake lengthens the interval after the reflection was already scanned.
+      expect(await scheduler.tick()).toMatchObject({ firedEvents: 1, errorCount: 0 });
+      expect(runner).toHaveBeenCalledTimes(1);
+      expect(await nextReflectionDueAt()).toBe(lastReflection + longer);
+
+      expect(await toolDispatcher.dispatch(shorten)).toMatchObject({ ok: true });
+      const admittedAt = clock.now();
+      expect(await scheduler.tick()).toMatchObject({ firedEvents: 1, errorCount: 0 });
+      expect(await nextReflectionDueAt()).toBe(admittedAt + shorter);
+      clock.advance(REFLECTION_HOUR_MS);
+      expect(await scheduler.tick()).toMatchObject({ firedEvents: 0 });
+      expect(await toolDispatcher.dispatch(clearInterval)).toMatchObject({
+        ok: true,
+        output: {
+          state: { source: "operator_default", next_due_at: admittedAt + operatorDefault },
+        },
+      });
+      clock.advance(operatorDefault - REFLECTION_HOUR_MS - 1);
+      expect(await scheduler.tick()).toMatchObject({ firedEvents: 0 });
+      clock.advance(1);
+      expect(await scheduler.tick()).toMatchObject({ firedEvents: 1, errorCount: 0 });
+    } finally {
+      await borg.close();
     }
   });
 

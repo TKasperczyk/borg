@@ -42,6 +42,7 @@ import {
 } from "./planner-context.js";
 import {
   buildAutonomousOutboundAuthorizationSection,
+  reflectionIntervalForPrompt,
   buildBaseSystemPromptSections,
   renderAuthorityContextLines,
   renderCreatorIdentity,
@@ -1463,6 +1464,7 @@ function renderTurnContext(
     input.context.autonomousOutbound ?? null,
     input.context.turnOrigin,
     input.context.autonomousFinalizerToolMenu,
+    reflectionIntervalForPrompt(input.context),
   );
   const autonomousOutboundAction = renderAutonomousOutboundActionAvailabilitySection(
     input.context.autonomousOutbound ?? null,

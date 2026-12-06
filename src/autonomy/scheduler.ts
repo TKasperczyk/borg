@@ -39,6 +39,7 @@ import {
 import { selfPrivateMemoryDisclosureLabel } from "../memory/common/disclosure-label.js";
 import { OUTBOUND_POST_TOOL_NAME } from "../tools/internal/outbound-post-name.js";
 import { dedupePreservingOrder } from "../util/collections.js";
+import type { ScheduledReflectionTrigger } from "./triggers/scheduled-reflection.js";
 
 import type {
   AutonomyConditionName,
@@ -194,6 +195,7 @@ export type AutonomySchedulerOptions = {
   turnOrchestrator: Pick<TurnOrchestrator, "run">;
   toolDispatcher: ToolDispatcher;
   sources: readonly AutonomyWakeSource[];
+  scheduledReflection?: Pick<ScheduledReflectionTrigger, "describeInterval">;
   setIntervalFn?: typeof setInterval;
   clearIntervalFn?: typeof clearInterval;
 };
@@ -693,6 +695,7 @@ export class AutonomyScheduler {
   private observer: AutonomySchedulerObserver | null = null;
   private intervalStartedTs: number | null = null;
   private lastTickTs: number | null = null;
+  private reflectionWakeStartedAt: number | null = null;
   // A refused fire re-arms the interval exactly as an admitted one does, so once
   // the refusing tick has ended the handle counts from this fire, not from that
   // tick's entry.
@@ -992,6 +995,10 @@ export class AutonomyScheduler {
     return this.runTrackedTick();
   }
 
+  describeReflectionInterval() {
+    return this.options.scheduledReflection?.describeInterval(this.reflectionWakeStartedAt);
+  }
+
   async describe(): Promise<AutonomySchedulerDescription> {
     const nowMs = this.clock.now();
     const answeredBySession = new Map<
@@ -1077,13 +1084,19 @@ export class AutonomyScheduler {
         continue;
       }
 
+      const reflectionInterval =
+        name === "scheduled_reflection" ? this.describeReflectionInterval() : undefined;
       sources.push({
         name: name as AutonomyTriggerName,
         type: "trigger",
         category: metadata.category,
         enabled: source !== undefined,
         runtime_holds: source === undefined ? [] : holdsBySource.get(name)!,
-        next_due_at: source?.nextDueAt === undefined ? null : await source.nextDueAt(),
+        next_due_at:
+          reflectionInterval !== undefined
+            ? reflectionInterval.next_due_at
+            : ((await source?.nextDueAt?.()) ?? null),
+        ...(reflectionInterval === undefined ? {} : { reflection_interval: reflectionInterval }),
       });
     }
 
@@ -1352,6 +1365,7 @@ export class AutonomyScheduler {
 
       try {
         while (!this.stopping) {
+          this.reflectionWakeStartedAt = null;
           const scannedEvent = dueEvents.find(
             ({ event }) =>
               !consumedEventKeys.has(backoffKey(event)) &&
@@ -1361,7 +1375,20 @@ export class AutonomyScheduler {
           if (scannedEvent === undefined) break;
 
           const wakeBatch = this.buildWakeBatch(scannedEvent, dueEvents, consumedEventKeys);
-          const dueEvent = wakeBatch.primary.event;
+          let dueEvent = wakeBatch.primary.event;
+          const reflectionInterval =
+            dueEvent.sourceName === "scheduled_reflection"
+              ? this.describeReflectionInterval()
+              : undefined;
+          // A prior wake in this tick may have changed the cadence after the scan.
+          // Let the next scan derive a fresh event and its due window from the new interval.
+          if (
+            reflectionInterval !== undefined &&
+            reflectionInterval.interval_ms !== dueEvent.payload.interval_ms
+          ) {
+            consumedEventKeys.add(backoffKey(dueEvent));
+            continue;
+          }
           const sourceCategory = wakeBatch.primary.source.sourceCategory;
           const budgetCutoff = this.clock.now() - this.options.budgetWindowMs;
           // Charge a mixed batch once to its stored primary. If that source is
@@ -1488,6 +1515,19 @@ export class AutonomyScheduler {
             source_category: sourceCategory,
             selected_goal_id: selectedGoalIdForWake(dueEvent),
           });
+          if (reflectionInterval !== undefined) {
+            this.reflectionWakeStartedAt = wakeRecord.ts;
+            dueEvent = {
+              ...dueEvent,
+              payload: {
+                ...dueEvent.payload,
+                reflection_interval: {
+                  ...reflectionInterval,
+                  next_due_at: wakeRecord.ts + reflectionInterval.interval_ms,
+                },
+              },
+            };
+          }
           let abandoned = false;
           const abandonForDrain = () => {
             if (abandoned) return;
@@ -1834,7 +1874,12 @@ export class AutonomyScheduler {
                 )
                   continue;
                 this.options.watermarkRepository.set(event.watermarkProcessName, this.sessionId, {
-                  lastTs: event.sortTs,
+                  // Anchor future reflections to the admitted wake so an overdue
+                  // interval can't be followed immediately by the next old slot.
+                  lastTs:
+                    event.sourceName === "scheduled_reflection"
+                      ? (this.reflectionWakeStartedAt ?? event.sortTs)
+                      : event.sortTs,
                   lastEntryId: event.id,
                 });
               }
@@ -1914,6 +1959,7 @@ export class AutonomyScheduler {
           events: eventResults,
         };
       } finally {
+        this.reflectionWakeStartedAt = null;
         this.abandonPreparingWake = null;
         writer.close();
       }

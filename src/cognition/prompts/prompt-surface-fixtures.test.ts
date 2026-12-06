@@ -31,6 +31,8 @@ import {
   LIVE_TURN_READ_FINALIZER_TOOL_NAMES,
 } from "../deliberation/autonomous-finalizer-tools.js";
 import { OUTBOUND_POST_TOOL_NAME } from "../../tools/internal/outbound-post-name.js";
+import { REFLECTION_INTERVAL_TOOL_NAMES } from "../../tools/internal/reflection-interval.js";
+import { REFLECTION_HOUR_MS } from "../../autonomy/reflection-interval.js";
 import { OWN_RECORDS_PAGE_END_CLAIM } from "../../tools/internal/own-records-page-end-claim.js";
 import {
   renderTaggedPromptBlock,
@@ -76,6 +78,7 @@ import { PROMPT_BLOCKS, type PromptKey } from "./registry.js";
 const UPDATE_FIXTURES = process.env.UPDATE_PROMPT_SURFACE_FIXTURES === "1";
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "prompt-surface");
 const NOW_MS = 1_700_000_000_000;
+const REFLECTION_FLOOR_MS = 3 * REFLECTION_HOUR_MS;
 const FIXTURE_ANSWERED_WINDOW: AnsweredWindowEvidence = {
   session_id: DEFAULT_SESSION_ID,
   observed_at: NOW_MS,
@@ -152,6 +155,16 @@ const FIXTURE_AUTONOMY_SCHEDULER_STATE: NonNullable<
       category: "contemplative",
       enabled: true,
       next_due_at: NOW_MS,
+      reflection_interval: {
+        interval_ms: REFLECTION_FLOOR_MS,
+        source: "self",
+        stored_interval_ms: 2 * REFLECTION_HOUR_MS,
+        operator_default_ms: 4 * REFLECTION_HOUR_MS,
+        min_interval_ms: REFLECTION_FLOOR_MS,
+        max_interval_ms: 24 * REFLECTION_HOUR_MS,
+        bounds_adjusted: true,
+        next_due_at: NOW_MS,
+      },
     },
     {
       name: "scheduled_wake",
@@ -1059,6 +1072,10 @@ function makeAutonomousRelationalContext(): DeliberationContext {
         name: "tool.scheduledWakes.cancel",
         menuSummary: "Cancel a pending scheduled self-wake.",
       },
+      ...REFLECTION_INTERVAL_TOOL_NAMES.map((name) => ({
+        name,
+        menuSummary: "Read or change my reflection interval.",
+      })),
       {
         name: "tool.outbound.post",
         menuSummary: "Post outbound only to a structurally authorized target session.",
@@ -1657,6 +1674,17 @@ describe("prompt surface fixtures", () => {
     });
 
     expectFixture("s2-planner-system-prompt-autonomous.txt", String(llm.requests[0]?.system));
+
+    const compact = buildCompactPlannerSystemPrompt({
+      context,
+      staticPrefix: buildCacheableBaseSystemPromptParts(context, PROMPT_OPTIONS).staticPrefix,
+      compactPlannerLedger: null,
+    });
+    const compactSystem = systemBlocksToFixture(compact.system);
+    expect(compactSystem).toContain(
+      "Reflection interval 3h (my 2h setting limited by operator bounds), bounds 3h-24h, next due 2023-11-14T22:13:20.000Z.",
+    );
+    expect(compactSystem).toContain(REFLECTION_INTERVAL_TOOL_NAMES.join(", "));
   });
 
   it("pins evidence ledger framing", () => {
@@ -1841,6 +1869,7 @@ describe("prompt surface fixtures", () => {
       ...new Set([
         ...LIVE_TURN_READ_FINALIZER_TOOL_NAMES,
         ...AUTONOMOUS_INTERIOR_FINALIZER_TOOL_NAMES,
+        ...REFLECTION_INTERVAL_TOOL_NAMES,
         OUTBOUND_POST_TOOL_NAME,
       ]),
     ].sort();

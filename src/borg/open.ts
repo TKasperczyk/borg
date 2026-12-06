@@ -1,4 +1,6 @@
 import { EntityRepository } from "../memory/commitments/repository.js";
+import { ReflectionIntervalRepository } from "../autonomy/reflection-interval.js";
+import { createScheduledReflectionTrigger } from "../autonomy/triggers/scheduled-reflection.js";
 import { FailureReportTracker } from "../util/failure-reports.js";
 import { logSimilarityProfile } from "../config/similarity.js";
 import {
@@ -207,6 +209,23 @@ export async function openBorgDependencies(
       db: sqlite,
       clock,
     });
+    const reflectionConfig = config.autonomy.triggers.scheduledReflection;
+    const reflectionIntervalRepository = new ReflectionIntervalRepository({ db: sqlite, clock });
+    const scheduledReflection = createScheduledReflectionTrigger({
+      watermarkRepository: streamWatermarkRepository,
+      intervalMs: reflectionConfig.intervalMs,
+      intervalControl: {
+        ...reflectionConfig,
+        enabled: config.autonomy.enabled && reflectionConfig.enabled,
+        repository: reflectionIntervalRepository,
+      },
+      clock,
+    });
+    // The scheduler runs the orchestrator, so the tools and orchestrator read
+    // its live snapshot through this ref after both have been composed.
+    const autonomySchedulerRef: {
+      current: ReturnType<typeof buildAutonomyScheduler> | null;
+    } = { current: null };
     const chatResponseWatermarkCoordinator = new ChatResponseWatermarkCoordinator({
       watermarkRepository: streamWatermarkRepository,
       entryIndex: repositories.entryIndex,
@@ -250,6 +269,15 @@ export async function openBorgDependencies(
       skillRepository: repositories.skillRepository,
       trainOfThoughtRepository: repositories.trainOfThoughtRepository,
       scheduledWakesRepository: repositories.scheduledWakesRepository,
+      reflectionInterval: {
+        repository: reflectionIntervalRepository,
+        minIntervalMs: reflectionConfig.minIntervalMs,
+        maxIntervalMs: reflectionConfig.maxIntervalMs,
+        wakeBudget: config.autonomy,
+        describeInterval: () =>
+          autonomySchedulerRef.current?.describeReflectionInterval() ??
+          scheduledReflection.describeInterval(),
+      },
       promptSurfaceHistoryRepository: repositories.promptSurfaceHistoryRepository,
       createStreamWriter: repositories.createStreamWriter,
       clock,
@@ -427,12 +455,6 @@ export async function openBorgDependencies(
       },
       clock,
     });
-    // The scheduler runs the turn orchestrator, so it is composed second. This
-    // read-only late-bound ref lets turn assembly ask that same scheduler for
-    // its authoritative budget snapshot after openBorgDependencies completes.
-    const autonomySchedulerRef: {
-      current: ReturnType<typeof buildAutonomyScheduler> | null;
-    } = { current: null };
     const turnOrchestrator = buildTurnOrchestrator({
       recordIdResolver,
       recordCorrections,
@@ -608,6 +630,7 @@ export async function openBorgDependencies(
       streamWatermarkRepository,
       autonomyWakesRepository: repositories.autonomyWakesRepository,
       scheduledWakesRepository: repositories.scheduledWakesRepository,
+      scheduledReflection,
       selfDecisionRepository: repositories.selfDecisionRepository,
       trainOfThoughtRepository: repositories.trainOfThoughtRepository,
       turnOrchestrator,

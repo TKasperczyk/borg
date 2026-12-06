@@ -11,9 +11,9 @@ import {
   createMoodValenceDropCondition,
   createOpenQuestionDormantTrigger,
   createOpenQuestionUrgencyBumpCondition,
-  createScheduledReflectionTrigger,
   createScheduledWakeTrigger,
 } from "../autonomy/index.js";
+import type { ScheduledReflectionTrigger } from "../autonomy/triggers/scheduled-reflection.js";
 import type { TurnOrchestrator } from "../cognition/index.js";
 import type { TurnTracer } from "../tracing/tracer.js";
 import type { Config } from "../config/index.js";
@@ -53,6 +53,7 @@ export type BuildAutonomySchedulerOptions = {
   streamWatermarkRepository: StreamWatermarkRepository;
   autonomyWakesRepository: AutonomyWakesRepository;
   scheduledWakesRepository: ScheduledWakesRepository;
+  scheduledReflection: ScheduledReflectionTrigger;
   selfDecisionRepository: SelfDecisionRepository;
   trainOfThoughtRepository: TrainOfThoughtRepository;
   turnOrchestrator: TurnOrchestrator;
@@ -172,13 +173,7 @@ export function buildAutonomyScheduler(options: BuildAutonomySchedulerOptions): 
         ]
       : []),
     ...(options.config.autonomy.triggers.scheduledReflection.enabled
-      ? [
-          createScheduledReflectionTrigger({
-            watermarkRepository: options.streamWatermarkRepository,
-            intervalMs: options.config.autonomy.triggers.scheduledReflection.intervalMs,
-            clock: options.clock,
-          }),
-        ]
+      ? [options.scheduledReflection]
       : []),
     ...(options.config.autonomy.triggers.scheduledWake.enabled
       ? [
@@ -225,6 +220,7 @@ export function buildAutonomyScheduler(options: BuildAutonomySchedulerOptions): 
   ];
 
   return new AutonomyScheduler({
+    scheduledReflection: options.scheduledReflection,
     describeAnsweredWindow:
       options.entryIndex === undefined
         ? undefined

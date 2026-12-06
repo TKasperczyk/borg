@@ -23,6 +23,7 @@ export type {
 import { join } from "node:path";
 import { z } from "zod";
 
+import { reflectionIntervalConfigSchema } from "../autonomy/reflection-interval.js";
 import { DEFAULT_HOST_CAPABILITIES_SECTION } from "../cognition/prompts/host-capability-contracts.js";
 import { DEFAULT_MAX_LOCKED_ENTRY_TEXT_CHARS } from "../cognition/shared-state/constants.js";
 import {
@@ -928,12 +929,7 @@ const configBaseSchema = z.object({
               dormantMs: z.number().int().positive().default(604_800_000),
             })
             .prefault({}),
-          scheduledReflection: z
-            .object({
-              enabled: z.boolean().default(false),
-              intervalMs: z.number().int().positive().default(14_400_000),
-            })
-            .prefault({}),
+          scheduledReflection: reflectionIntervalConfigSchema.prefault({}),
           scheduledWake: z
             .object({
               // On by default but inert unless Borg actually schedules a wake
@@ -2369,6 +2365,16 @@ function loadEnvOverrides(env: NodeJS.ProcessEnv): ConfigOverrides {
     overrides,
     ["autonomy", "triggers", "scheduledReflection", "intervalMs"],
     readOptionalEnvNumber(env, "BORG_AUTONOMY_TRIGGER_SCHEDULED_REFLECTION_INTERVAL_MS"),
+  );
+  setConfigOverride(
+    overrides,
+    ["autonomy", "triggers", "scheduledReflection", "minIntervalMs"],
+    readOptionalEnvNumber(env, "BORG_AUTONOMY_TRIGGER_SCHEDULED_REFLECTION_MIN_INTERVAL_MS"),
+  );
+  setConfigOverride(
+    overrides,
+    ["autonomy", "triggers", "scheduledReflection", "maxIntervalMs"],
+    readOptionalEnvNumber(env, "BORG_AUTONOMY_TRIGGER_SCHEDULED_REFLECTION_MAX_INTERVAL_MS"),
   );
   setConfigOverride(
     overrides,

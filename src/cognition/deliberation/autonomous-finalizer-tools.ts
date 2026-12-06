@@ -4,6 +4,7 @@ import { RECORD_CORRECTION_TOOL_NAME } from "../../memory/identity/annotations.j
 import type { ToolDefinition, ToolDispatcher } from "../../tools/dispatcher.js";
 import { OUTBOUND_POST_TOOL_NAME } from "../../tools/internal/outbound-post-name.js";
 import { OWN_RECORDS_PAGE_END_CLAIM } from "../../tools/internal/own-records-page-end-claim.js";
+import { REFLECTION_INTERVAL_TOOL_NAMES } from "../../tools/internal/reflection-interval.js";
 import { exposesOutboundTool, type TurnOrigin } from "../types.js";
 
 export const LIVE_TURN_READ_FINALIZER_TOOL_NAMES = [
@@ -76,14 +77,17 @@ export function resolveFinalizerNonTerminalTools(input: {
   const outboundTool = exposesOutboundTool(input.turnOrigin)
     ? availableToolsByName.get(OUTBOUND_POST_TOOL_NAME)
     : undefined;
-  const liveTurnReadTools = LIVE_TURN_READ_FINALIZER_TOOL_NAMES.flatMap((name) => {
+  const liveTurnTools = [
+    ...LIVE_TURN_READ_FINALIZER_TOOL_NAMES,
+    ...REFLECTION_INTERVAL_TOOL_NAMES,
+  ].flatMap((name) => {
     const tool = availableToolsByName.get(name);
 
     return tool === undefined ? [] : [tool];
   });
 
   if (input.turnOrigin !== "autonomous") {
-    return outboundTool === undefined ? liveTurnReadTools : [...liveTurnReadTools, outboundTool];
+    return outboundTool === undefined ? liveTurnTools : [...liveTurnTools, outboundTool];
   }
 
   const interiorTools = AUTONOMOUS_INTERIOR_FINALIZER_TOOL_NAMES.flatMap((name) => {
@@ -97,7 +101,7 @@ export function resolveFinalizerNonTerminalTools(input: {
   // unique, taking the whole turn with it. Dedupe on the name the wire will actually see:
   // the OAuth transport folds every non-alphanumeric to `_`, so two distinct source names can
   // still collide there even when they differ here.
-  const tools = dedupeToolsByWireName([...liveTurnReadTools, ...interiorTools]);
+  const tools = dedupeToolsByWireName([...liveTurnTools, ...interiorTools]);
 
   return outboundTool === undefined ? tools : dedupeToolsByWireName([...tools, outboundTool]);
 }

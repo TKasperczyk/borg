@@ -1,5 +1,6 @@
 import type { TurnInput } from "../cognition/index.js";
 import type { ExecutiveGoalScore } from "../executive/index.js";
+import type { ReflectionIntervalStatus } from "./reflection-interval.js";
 
 export const AUTONOMY_TRIGGER_NAMES = [
   "commitment_expiring",
@@ -230,6 +231,7 @@ export type AutonomySchedulerTriggerSourceDescription = {
   category: AutonomyWakeSourceCategory;
   enabled: boolean;
   next_due_at: number | null;
+  reflection_interval?: ReflectionIntervalStatus;
   /** Active at observed_at; absent only in historical captures. */
   runtime_holds?: AutonomySchedulerRuntimeHold[];
 };

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import solDemoConfigKeys from "./fixtures/sol-demo-config-keys.json";
 
+import { REFLECTION_HOUR_MS } from "../autonomy/reflection-interval.js";
 import { DEFAULT_PLAN_REQUESTED_VERIFICATION_MEMBERSHIP_TOKEN_BUDGET } from "../cognition/deliberation/constants.js";
 import { OFFLINE_PROCESS_NAMES } from "../contracts/offline-process.js";
 import { writeJsonFileAtomic } from "../util/atomic-write.js";
@@ -40,6 +41,38 @@ describe("config", () => {
     while (tempDirs.length > 0) {
       rmSync(tempDirs.pop() as string, { recursive: true, force: true });
     }
+  });
+
+  it("defaults the reflection cadence and validates operator bounds", () => {
+    expect(DEFAULT_CONFIG.autonomy.triggers.scheduledReflection).toEqual({
+      enabled: false,
+      intervalMs: 4 * REFLECTION_HOUR_MS,
+      minIntervalMs: REFLECTION_HOUR_MS,
+      maxIntervalMs: 24 * REFLECTION_HOUR_MS,
+    });
+
+    const dataDir = mkdtempSync(join(tmpdir(), "borg-reflection-config-"));
+    tempDirs.push(dataDir);
+    const env = {
+      BORG_AUTONOMY_TRIGGER_SCHEDULED_REFLECTION_MIN_INTERVAL_MS: String(2 * REFLECTION_HOUR_MS),
+      BORG_AUTONOMY_TRIGGER_SCHEDULED_REFLECTION_MAX_INTERVAL_MS: String(12 * REFLECTION_HOUR_MS),
+    };
+    expect(loadConfig({ dataDir, env }).autonomy.triggers.scheduledReflection).toMatchObject({
+      minIntervalMs: 2 * REFLECTION_HOUR_MS,
+      maxIntervalMs: 12 * REFLECTION_HOUR_MS,
+    });
+    expect(
+      configSchema.safeParse({
+        autonomy: {
+          triggers: {
+            scheduledReflection: {
+              minIntervalMs: 2 * REFLECTION_HOUR_MS,
+              maxIntervalMs: REFLECTION_HOUR_MS,
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
   });
 
   it("loads, validates and preserves the sprint retrieval and timing budgets when redacting", () => {
