@@ -208,6 +208,15 @@ function contactRow(
   };
 }
 
+// More rows than the section's cap, each with a name at the excerpt limit: the section's high-water cost.
+function highWaterContactRows(
+  displayName: string,
+): NonNullable<DeliberationContext["counterpartLastContacts"]> {
+  return Array.from({ length: 22 }, (_, index) =>
+    contactRow(createEntityId(), displayName, NOW_MS - index),
+  );
+}
+
 function taggedBlock(text: string, tag: string): string {
   return text.match(new RegExp(`<${tag}(?:\\s[^>]*)?>[\\s\\S]*?</${tag}>`))?.[0] ?? "";
 }
@@ -2736,9 +2745,7 @@ describe("compact planner context", () => {
         activeParticipants,
         participantProfiles,
         relationalSlots,
-        counterpartLastContacts: Array.from({ length: 22 }, (_, index) =>
-          contactRow(createEntityId(), freeText, NOW_MS - index),
-        ),
+        counterpartLastContacts: highWaterContactRows(freeText),
         evidenceLedger: ledger,
       }),
     );
@@ -2796,6 +2803,7 @@ describe("compact planner context", () => {
             creatorDirective(index, `${index}:${freeText}`),
           ),
         },
+        counterpartLastContacts: highWaterContactRows(freeText),
       }),
     );
 
