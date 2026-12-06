@@ -845,7 +845,7 @@ export class AutobiographicalRecallService {
         metadata: {
           trigger_name: event.triggerName,
           trigger_type: event.triggerType,
-          decision_acts: formatSelfDecisionActs(event.decisionActs),
+          decision_acts: formatSelfDecisionActs(event),
         },
       });
     }

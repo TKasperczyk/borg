@@ -17,7 +17,10 @@ import { DEFAULT_SESSION_ID, createSessionId, createStreamEntryId } from "../uti
 import { createOfflineTestHarness } from "../offline/test-support.js";
 import { openDatabase, type SqliteDatabase } from "../storage/sqlite/index.js";
 import { CognitionError, LLMError, SessionBusyError } from "../util/errors.js";
-import { SelfDecisionRepository } from "../memory/self-decisions/index.js";
+import {
+  OUTBOUND_POST_DELIVERY_UNKNOWN,
+  SelfDecisionRepository,
+} from "../memory/self-decisions/index.js";
 import { selectSelfDecisionIntrospection } from "../memory/self-decisions/projection.js";
 import { TrainOfThoughtRepository } from "../memory/train-of-thought/index.js";
 import type { TurnResult } from "../cognition/index.js";
@@ -36,6 +39,7 @@ import { ScheduledWakesRepository } from "./scheduled-wakes-repository.js";
 import {
   AutonomyScheduler,
   deriveAutonomousDecision,
+  deriveDecisionActs,
   goalConcernPayload,
   type AutonomySchedulerOptions,
 } from "./scheduler.js";
@@ -773,11 +777,15 @@ describe("AutonomyScheduler", () => {
       const receipts = [
         ...recordIds.map((id) => {
           const ids = [id];
-          return { output: { status, ids }, expectedIds: ids };
+          return { output: { status, ids }, expectedIds: ids, idsUnrecovered: false };
         }),
-        { output: undefined, expectedIds: [] },
-        { output: { status, ids: [rejectedRecordId] }, expectedIds: [] },
-        { output: { status, ids: [rejectedRecordId, ...recordIds] }, expectedIds: recordIds },
+        { output: undefined, expectedIds: [], idsUnrecovered: true },
+        { output: { status, ids: [rejectedRecordId] }, expectedIds: [], idsUnrecovered: true },
+        {
+          output: { status, ids: [rejectedRecordId, ...recordIds] },
+          expectedIds: recordIds,
+          idsUnrecovered: true,
+        },
       ];
       dispatcher.register({
         name,
@@ -831,7 +839,7 @@ describe("AutonomyScheduler", () => {
         expect(decision?.decisionActs).toEqual(
           receipts.map(() => ({
             kind: "outbound_attempt",
-            delivery_state: "unknown_state",
+            delivery_state: OUTBOUND_POST_DELIVERY_UNKNOWN,
             record_ids: [],
           })),
         );
@@ -839,10 +847,11 @@ describe("AutonomyScheduler", () => {
       }
       expect(decision?.decisionActs).toEqual(
         headway
-          ? receipts.map(({ expectedIds }) => ({
+          ? receipts.map(({ expectedIds, idsUnrecovered }) => ({
               kind: "tool_write",
               tool_name: name,
               record_ids: expectedIds,
+              ...(idsUnrecovered ? { ids_unrecovered: true } : {}),
             }))
           : [],
       );
@@ -934,8 +943,48 @@ describe("AutonomyScheduler", () => {
     });
     expect(deriveAutonomousDecision(unconfirmed, EMPTY_TOOL_REGISTRY)).toMatchObject({
       headwayBases: [],
-      decisionActs: [{ kind: "outbound_attempt", delivery_state: "unknown_state", record_ids: [] }],
+      decisionActs: [
+        {
+          kind: "outbound_attempt",
+          delivery_state: OUTBOUND_POST_DELIVERY_UNKNOWN,
+          record_ids: [],
+        },
+      ],
     });
+    const unrecognized = {
+      ...outbound,
+      toolCalls: outbound.toolCalls.map((call) => ({
+        ...call,
+        output: { outbound: { delivery_outcome: { state: "unrecognized" } } },
+      })),
+    };
+    expect(deriveAutonomousDecision(unrecognized, EMPTY_TOOL_REGISTRY).decisionActs).toEqual([
+      { kind: "outbound_attempt", delivery_state: "unknown_state", record_ids: [] },
+    ]);
+  });
+
+  it("marks a write's ids unrecovered only when its tool names ids the result lacks", () => {
+    const toolName = "tool.test.write";
+    const call = { name: toolName, ok: true, output: { status: "ok" } };
+    const registry = (writeRecordIds?: (output: never) => readonly (string | number)[]) => ({
+      getDefinition: () => ({ writeScope: "write" as const, writeRecordIds }) as never,
+    });
+
+    expect(deriveDecisionActs([call], registry()).decisionActs).toEqual([
+      { kind: "tool_write", tool_name: toolName, record_ids: [] },
+    ]);
+    expect(
+      deriveDecisionActs(
+        [call],
+        registry(() => []),
+      ).decisionActs,
+    ).toEqual([{ kind: "tool_write", tool_name: toolName, record_ids: [] }]);
+    expect(
+      deriveDecisionActs(
+        [call],
+        registry(({ record }: { record: { id: string } }) => [record.id]),
+      ).decisionActs,
+    ).toEqual([{ kind: "tool_write", tool_name: toolName, record_ids: [], ids_unrecovered: true }]);
   });
 
   it("labels the complement of headway with the class that produced it", () => {

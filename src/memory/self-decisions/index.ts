@@ -17,6 +17,8 @@ export {
   type SelfDecisionIntrospectionRow,
 } from "./projection.js";
 export {
+  OUTBOUND_POST_DELIVERY_UNKNOWN,
+  SELF_DECISION_ACTS_DERIVED_FROM_STREAM,
   outboundPostUndeliveredStateSchema,
   selfDecisionActRecordIdSchema,
   selfDecisionDisclosureClassSchema,
@@ -24,6 +26,7 @@ export {
   selfDecisionOriginSchema,
   selfDecisionTriggerTypeSchema,
   type SelfDecisionAct,
+  type SelfDecisionActsDerivation,
   type SelfDecisionOutboundAct,
   type SelfDecisionDisclosureClass,
   type SelfDecisionEvent,

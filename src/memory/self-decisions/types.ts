@@ -50,12 +50,19 @@ export const outboundPostUndeliveredStateSchema = z.enum([
   "transport_failed",
   "target_busy",
 ]);
+// A post whose result carries no delivery outcome: it was attempted, and whether it arrived is unknown.
+export const OUTBOUND_POST_DELIVERY_UNKNOWN = "delivery_unknown";
+// Acts reconstructed after the wake, from the tool calls and results its stream span holds.
+export const SELF_DECISION_ACTS_DERIVED_FROM_STREAM = "derived_later_from_stream";
+export const selfDecisionActsDerivationSchema = z.enum([SELF_DECISION_ACTS_DERIVED_FROM_STREAM]);
 export const selfDecisionActsSchema = z.array(
   z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("tool_write"),
       tool_name: z.string().min(1),
       record_ids: recordIdsSchema,
+      // The tool names its records' ids, but the stored result lacked the fields they are read from.
+      ids_unrecovered: z.literal(true).optional(),
     }),
     z.object({ kind: z.literal("outbound_post"), record_ids: recordIdsSchema }),
     z.object({
@@ -64,6 +71,7 @@ export const selfDecisionActsSchema = z.array(
         ...outboundPostUndeliveredStateSchema.options,
         "call_failed",
         "unknown_state",
+        OUTBOUND_POST_DELIVERY_UNKNOWN,
       ]),
       record_ids: recordIdsSchema,
     }),
@@ -83,6 +91,7 @@ export const selfDecisionEventSchema = z
     decision_summary: z.string(),
     decision_rationale: z.string().nullable(),
     decision_acts: selfDecisionActsSchema.nullable(),
+    decision_acts_derivation: selfDecisionActsDerivationSchema.nullable(),
     turn_result_id: z.string().min(1).nullable(),
     source_stream_entry_ids: z.array(selfDecisionStreamEntryIdSchema).min(1),
     disclosure_class: selfDecisionDisclosureClassSchema,
@@ -94,6 +103,7 @@ export const selfDecisionEventSchema = z
 export type SelfDecisionOrigin = z.infer<typeof selfDecisionOriginSchema>;
 export type SelfDecisionDisclosureClass = z.infer<typeof selfDecisionDisclosureClassSchema>;
 export type SelfDecisionAct = z.infer<typeof selfDecisionActsSchema>[number];
+export type SelfDecisionActsDerivation = z.infer<typeof selfDecisionActsDerivationSchema>;
 export type SelfDecisionOutboundAct = Extract<
   SelfDecisionAct,
   { kind: "outbound_post" | "outbound_attempt" }

@@ -169,8 +169,14 @@ const PLANNER_COMMITMENT_KIND_REMAINDER_MARKER = "membership_not_enumerated_by_k
 // 269 estimated tokens to that same surface, so the envelope and the lived-experience section
 // target both grow by exactly that much.
 const PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS = 269;
+// Rows whose acts were derived later carry a mark, and the note explains it and the two readings
+// such rows can hold. Re-rendering the captured live pages of 2026-12-05/06 with the backfilled
+// rows, the note and eight marked rows add at most 151 estimated tokens, so both grow by that.
+const PLANNER_LIVED_EXPERIENCE_DERIVED_ACTS_TOKENS = 151;
 export const COMPACT_PLANNER_TARGET_TOKENS =
-  25_200 + PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS;
+  25_200 +
+  PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS +
+  PLANNER_LIVED_EXPERIENCE_DERIVED_ACTS_TOKENS;
 const PLANNER_LABEL_EXCERPT_CHARS = 320;
 const PLANNER_ATTRIBUTE_EXCERPT_CHARS = 240;
 export const PLANNER_GOAL_TARGET_TOKENS = 12_000;
@@ -182,7 +188,9 @@ const PLANNER_GOAL_MEMBERSHIP_BUDGET_MARKER = "goal_index_not_enumerated_budget"
 const PLANNER_GOAL_EXPANDED_FIELD_CHARS = 240;
 const PLANNER_RECENT_GROWTH_LIMIT = 5;
 export const PLANNER_LIVED_EXPERIENCE_TARGET_TOKENS =
-  4_000 + PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS;
+  4_000 +
+  PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS +
+  PLANNER_LIVED_EXPERIENCE_DERIVED_ACTS_TOKENS;
 const PLANNER_AUTONOMOUS_LIVED_EXPERIENCE_TARGET_TOKENS = 8_000;
 const PLANNER_LIVED_EXPERIENCE_FIELD_CHARS = 240;
 const PLANNER_LIVED_DECISION_LIMIT = 8;

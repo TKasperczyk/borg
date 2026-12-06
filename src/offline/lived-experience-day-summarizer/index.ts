@@ -329,7 +329,7 @@ function buildDayPrompt(input: {
         trigger_type: event.triggerType,
         decision_summary: event.decisionSummary,
         decision_rationale: event.decisionRationale,
-        decision_acts: formatSelfDecisionActs(event.decisionActs),
+        decision_acts: formatSelfDecisionActs(event),
         source_stream_entry_ids: event.sourceStreamEntryIds,
         ...memoryDisclosurePayloadFields(selfPrivateMemoryDisclosureLabel()),
       }),

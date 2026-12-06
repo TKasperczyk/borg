@@ -40,6 +40,10 @@ import {
 import type { DeliberationContext, SelfSnapshotGoal } from "../types.js";
 import { formatAutonomyTriggerContext } from "../../autonomy-trigger.js";
 import { OUTBOUND_POST_TOOL_NAME } from "../../../tools/internal/outbound-post-name.js";
+import {
+  formatSelfDecisionActs,
+  SELF_DECISION_ACTS_DERIVED_FROM_STREAM,
+} from "../../../memory/self-decisions/index.js";
 import { buildBaseSystemPrompt } from "./system-prompt.js";
 import {
   buildCompactPlannerSystemPrompt,
@@ -2530,6 +2534,17 @@ describe("compact planner context", () => {
 
   it("bounds the conversational high-water surface with the measured decision acts allowance", () => {
     const freeText = `FIELD_HEAD_${"x".repeat(20_000)}_FIELD_TAIL`;
+    // Every row carries the mark of acts derived later, the costlier of the two forms.
+    const highWaterDecisionActs = formatSelfDecisionActs({
+      decisionActs: [
+        {
+          kind: "tool_write",
+          tool_name: "tool.openQuestions.resolve",
+          record_ids: ["oq_aaaaaaaaaaaaaaaa"],
+        },
+      ],
+      decisionActsDerivation: SELF_DECISION_ACTS_DERIVED_FROM_STREAM,
+    });
     const goals = Array.from({ length: 8 }, (_, index) =>
       goal(freeText, {
         priority: 10 - index,
@@ -2574,7 +2589,7 @@ describe("compact planner context", () => {
           occurredAt: NOW_MS - index,
           text: freeText,
           outcomeReference: `high_water_outcome_${index}`,
-          decisionActs: "tool.openQuestions.resolve(oq_aaaaaaaaaaaaaaaa)",
+          decisionActs: highWaterDecisionActs,
         }),
       ),
       ...Array.from({ length: 10 }, (_, index) =>

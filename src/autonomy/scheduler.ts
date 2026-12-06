@@ -21,6 +21,7 @@ import type { TurnOrchestrator, TurnResult } from "../cognition/index.js";
 import { turnExecutionMetricsFromError } from "../cognition/turn-execution-metrics.js";
 import { memoryDisclosurePayloadFields } from "../memory/common/disclosure-serializers.js";
 import {
+  OUTBOUND_POST_DELIVERY_UNKNOWN,
   outboundPostUndeliveredStateSchema,
   selfDecisionActRecordIdSchema,
   type SelfDecisionAct,
@@ -432,7 +433,9 @@ function selectedGoalIdForWake(event: DueEvent): GoalId | null {
     : null;
 }
 
-function outboundPostAct(call: TurnResult["toolCalls"][number]): SelfDecisionOutboundAct {
+function outboundPostAct(
+  call: Pick<TurnResult["toolCalls"][number], "ok" | "output">,
+): SelfDecisionOutboundAct {
   if (!call.ok) {
     return { kind: "outbound_attempt", delivery_state: "call_failed", record_ids: [] };
   }
@@ -458,8 +461,16 @@ function outboundPostAct(call: TurnResult["toolCalls"][number]): SelfDecisionOut
     namedIds.filter((id): id is string => typeof id === "string" && id.length > 0),
   );
   if (delivered) return { kind: "outbound_post", record_ids: recordIds };
+  // Results written before delivery outcomes existed say nothing about carriage either way.
+  if (outcome === undefined) {
+    return {
+      kind: "outbound_attempt",
+      delivery_state: OUTBOUND_POST_DELIVERY_UNKNOWN,
+      record_ids: recordIds,
+    };
+  }
 
-  const state = outboundPostUndeliveredStateSchema.safeParse(outcome?.state);
+  const state = outboundPostUndeliveredStateSchema.safeParse(outcome.state);
   return {
     kind: "outbound_attempt",
     delivery_state: state.success ? state.data : "unknown_state",
@@ -472,17 +483,26 @@ const HEADWAY_EMISSION_DETAIL_BY_KIND = {
   continue_thought: "continue_thought",
 } as const satisfies Record<(typeof HEADWAY_EMISSION_KINDS)[number], string>;
 
-function writeReceiptRecordIds(tool: ToolDefinition, output: unknown): (string | number)[] {
+function writeReceipt(
+  tool: ToolDefinition,
+  output: unknown,
+): Pick<Extract<SelfDecisionAct, { kind: "tool_write" }>, "record_ids" | "ids_unrecovered"> {
+  if (tool.writeRecordIds === undefined) return { record_ids: [] };
+  // The successful call remains a receipt when the ids its tool names cannot be extracted, and
+  // says so, so it is not read as a call that named none.
+  let ids: unknown;
   try {
-    const ids = tool.writeRecordIds?.(output);
-    if (!Array.isArray(ids)) return [];
-    return Array.from(ids).filter(
-      (id: unknown): id is string | number => selfDecisionActRecordIdSchema.safeParse(id).success,
-    );
+    ids = tool.writeRecordIds(output);
   } catch {
-    // The successful call remains a receipt when its optional IDs cannot be extracted.
-    return [];
+    return { record_ids: [], ids_unrecovered: true };
   }
+  if (!Array.isArray(ids)) return { record_ids: [], ids_unrecovered: true };
+  const recordIds = Array.from(ids).filter(
+    (id: unknown): id is string | number => selfDecisionActRecordIdSchema.safeParse(id).success,
+  );
+  return recordIds.length === ids.length
+    ? { record_ids: recordIds }
+    : { record_ids: recordIds, ids_unrecovered: true };
 }
 
 function headwayBasisForAct(act: SelfDecisionAct): string | null {
@@ -496,14 +516,14 @@ function headwayBasisForAct(act: SelfDecisionAct): string | null {
   }
 }
 
-export function deriveAutonomousDecision(
-  turn: Pick<TurnResult, "response" | "emission" | "toolCalls">,
+/** A turn's acts from its tool calls: every outbound post, then each successful write call. */
+export function deriveDecisionActs(
+  toolCalls: readonly Pick<TurnResult["toolCalls"][number], "name" | "ok" | "output">[],
   tools: Pick<ToolDispatcher, "getDefinition">,
-  goalHeadwayBases: readonly string[] = [],
-) {
+): { outboundActs: SelfDecisionOutboundAct[]; decisionActs: SelfDecisionAct[] } {
   const outboundActs: SelfDecisionOutboundAct[] = [];
   const writeActs: SelfDecisionAct[] = [];
-  for (const call of turn.toolCalls) {
+  for (const call of toolCalls) {
     if (call.name === OUTBOUND_POST_TOOL_NAME) {
       outboundActs.push(outboundPostAct(call));
       continue;
@@ -514,10 +534,18 @@ export function deriveAutonomousDecision(
     writeActs.push({
       kind: "tool_write",
       tool_name: call.name,
-      record_ids: writeReceiptRecordIds(tool, call.output),
+      ...writeReceipt(tool, call.output),
     });
   }
-  const decisionActs = [...outboundActs, ...writeActs];
+  return { outboundActs, decisionActs: [...outboundActs, ...writeActs] };
+}
+
+export function deriveAutonomousDecision(
+  turn: Pick<TurnResult, "response" | "emission" | "toolCalls">,
+  tools: Pick<ToolDispatcher, "getDefinition">,
+  goalHeadwayBases: readonly string[] = [],
+) {
+  const { outboundActs, decisionActs } = deriveDecisionActs(turn.toolCalls, tools);
   const emissionKind = HEADWAY_EMISSION_KINDS.find((kind) => kind === turn.emission?.kind);
   const headwayBases = [
     ...(emissionKind === undefined ? [] : [HEADWAY_EMISSION_DETAIL_BY_KIND[emissionKind]]),

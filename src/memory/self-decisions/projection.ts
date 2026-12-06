@@ -1,13 +1,19 @@
 import { formatRelativeAge } from "../../util/relative-time.js";
 import type { StreamEntryId } from "../../util/ids.js";
 import type { SelfDecisionProjectionSourceEvent, SelfDecisionRepository } from "./repository.js";
-import type { SelfDecisionAct, SelfDecisionTriggerType } from "./types.js";
+import {
+  OUTBOUND_POST_DELIVERY_UNKNOWN,
+  SELF_DECISION_ACTS_DERIVED_FROM_STREAM,
+  type SelfDecisionAct,
+  type SelfDecisionActsDerivation,
+  type SelfDecisionTriggerType,
+} from "./types.js";
 
 export const DEFAULT_SELF_DECISION_INTROSPECTION_RECENCY_WINDOW_MS = 3 * 24 * 60 * 60_000;
 export const DEFAULT_SELF_DECISION_INTROSPECTION_CAP = 8;
 export const UNRECORDED_SELF_DECISION_ACTS = "unrecorded";
-export const SELF_DECISION_LABEL_SCOPE_FRAMING =
-  "decision_acts lists OK write calls and outbound attempts with their delivery states. A write call can return a no-op or a review outcome. unrecorded marks older emission-only rows. none means the wake had no acts of these kinds.";
+const IDS_UNRECOVERED = "ids_unrecovered";
+export const SELF_DECISION_LABEL_SCOPE_FRAMING = `decision_acts lists OK write calls and outbound attempts with their delivery states. A write call can return a no-op or a review outcome. unrecorded marks older emission-only rows. none means the wake had no acts of these kinds. ${SELF_DECISION_ACTS_DERIVED_FROM_STREAM} marks an older row whose acts were rebuilt afterwards from the tool calls and results its wake left in the stream. ${OUTBOUND_POST_DELIVERY_UNKNOWN} marks a post whose result has no delivery outcome: it was attempted, and whether it arrived is unknown. ${IDS_UNRECOVERED} marks a write whose stored result lacked the fields its ids come from.`;
 
 export type SelfDecisionIntrospectionRow = {
   occurredAt: number;
@@ -18,6 +24,7 @@ export type SelfDecisionIntrospectionRow = {
   decisionSummary: string;
   decisionRationale: string | null;
   decisionActs?: readonly SelfDecisionAct[];
+  decisionActsDerivation?: SelfDecisionActsDerivation;
   sourceStreamEntryIds: readonly StreamEntryId[];
   text: string;
 };
@@ -44,16 +51,26 @@ function rowText(event: SelfDecisionProjectionSourceEvent, relativeAge: string):
   return `Autonomous ${event.triggerType} ${promptSafeTriggerName(event.triggerName)} completed ${relativeAge}: ${decisionText}`;
 }
 
-export function formatSelfDecisionActs(acts: readonly SelfDecisionAct[] | undefined): string {
+export function formatSelfDecisionActs(
+  row: Pick<SelfDecisionProjectionSourceEvent, "decisionActs" | "decisionActsDerivation">,
+): string {
+  const acts = row.decisionActs;
   if (acts === undefined) return UNRECORDED_SELF_DECISION_ACTS;
-  if (acts.length === 0) return "none";
+  const rendered = acts.length === 0 ? "none" : formatActs(acts);
 
+  return row.decisionActsDerivation === undefined
+    ? rendered
+    : `${row.decisionActsDerivation}: ${rendered}`;
+}
+
+function formatActs(acts: readonly SelfDecisionAct[]): string {
   return acts
     .map((act) => {
       let label: string;
       switch (act.kind) {
         case "tool_write":
-          label = act.tool_name;
+          label =
+            act.ids_unrecovered === true ? `${act.tool_name} ${IDS_UNRECOVERED}` : act.tool_name;
           break;
         case "outbound_post":
           label = "delivered outbound post";
@@ -95,6 +112,9 @@ export function selectSelfDecisionIntrospection(
       decisionSummary: event.decisionSummary,
       decisionRationale: event.decisionRationale,
       ...(event.decisionActs === undefined ? {} : { decisionActs: event.decisionActs }),
+      ...(event.decisionActsDerivation === undefined
+        ? {}
+        : { decisionActsDerivation: event.decisionActsDerivation }),
       sourceStreamEntryIds: event.sourceStreamEntryIds,
       text: rowText(event, relativeAge),
     };

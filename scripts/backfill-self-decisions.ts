@@ -9,7 +9,8 @@
  *   - decision_summary = the response summary if any, else the structural
  *     suppression reason from the turn's `agent_suppressed` entry (Phase 1.1:
  *     "stayed silent (deliberate silence): low value echo" etc.)
- * Replace each fire_event_id atomically and carry forward any recorded acts.
+ * Replace each fire_event_id atomically and carry forward any recorded acts and
+ * how they were derived.
  *
  * Usage: node --import tsx scripts/backfill-self-decisions.ts <data-dir>
  */
@@ -66,9 +67,13 @@ const db = openDatabase(join(dataDir, "borg.db"));
 const repo = new SelfDecisionRepository({ db });
 const deleteByFire = db.prepare(`DELETE FROM self_decision_events WHERE fire_event_id = ?`);
 const replaceByFire = db.transaction((input: SelfDecisionEventRecordInput) => {
-  const recordedActs = repo.getByFireEvent(input.fireEventId)?.decision_acts;
+  const recorded = repo.getByFireEvent(input.fireEventId);
   deleteByFire.run(input.fireEventId);
-  repo.record({ ...input, decisionActs: recordedActs ?? undefined });
+  repo.record({
+    ...input,
+    decisionActs: recorded?.decision_acts ?? undefined,
+    decisionActsDerivation: recorded?.decision_acts_derivation,
+  });
 });
 
 let recorded = 0;

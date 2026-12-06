@@ -13,8 +13,13 @@ import {
   type SelfDecisionEventId,
 } from "../../util/ids.js";
 import { selfDecisionMigrations } from "./migrations.js";
+import { formatSelfDecisionActs } from "./projection.js";
 import { SelfDecisionRepository } from "./repository.js";
-import type { SelfDecisionAct } from "./types.js";
+import {
+  OUTBOUND_POST_DELIVERY_UNKNOWN,
+  SELF_DECISION_ACTS_DERIVED_FROM_STREAM,
+  type SelfDecisionAct,
+} from "./types.js";
 
 const tempDirs: string[] = [];
 
@@ -127,6 +132,79 @@ describe("SelfDecisionRepository", () => {
     });
 
     db.close();
+  });
+
+  it("fills only unrecorded acts, marks them derived, and renders the mark and both readings", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-self-decisions-derived-acts-"));
+    tempDirs.push(tempDir);
+    const db = openDatabase(join(tempDir, "self-decisions.db"), {
+      migrations: selfDecisionMigrations,
+    });
+    const repository = new SelfDecisionRepository({ db, clock: new FixedClock(2_000) });
+    const recordedLive: SelfDecisionAct[] = [
+      { kind: "tool_write", tool_name: "tool.journal.append", record_ids: [7] },
+    ];
+    const derivedActs: SelfDecisionAct[] = [
+      {
+        kind: "outbound_attempt",
+        delivery_state: OUTBOUND_POST_DELIVERY_UNKNOWN,
+        record_ids: ["sess_target"],
+      },
+      { kind: "tool_write", tool_name: "tool.goals.retire", record_ids: [], ids_unrecovered: true },
+    ];
+    const rows = [undefined, undefined, [], recordedLive].map((decisionActs, index) => {
+      const fireEventId = createStreamEntryId();
+      repository.record({
+        occurredAt: 1_000 + index,
+        sessionId: DEFAULT_SESSION_ID,
+        triggerName: "scheduled_reflection",
+        triggerType: "trigger",
+        sourceEventId: `scheduled-reflection:${index}`,
+        fireEventId,
+        decisionSummary: "Stayed silent.",
+        decisionActs,
+        sourceStreamEntryIds: [createStreamEntryId(), fireEventId],
+      });
+      return fireEventId;
+    });
+    const fill = (fireEventId: (typeof rows)[number], decisionActs: SelfDecisionAct[]) =>
+      repository.fillUnrecordedDecisionActs({
+        fireEventId,
+        decisionActs,
+        derivation: SELF_DECISION_ACTS_DERIVED_FROM_STREAM,
+        now: 3_000,
+      });
+
+    try {
+      expect(
+        rows.map((fireEventId, index) => fill(fireEventId, index === 1 ? [] : derivedActs)),
+      ).toEqual([true, true, false, false]);
+      expect(fill(rows[0]!, [])).toBe(false);
+      expect(
+        rows.map((fireEventId) => {
+          const row = repository.getByFireEvent(fireEventId)!;
+          return [row.decision_acts, row.decision_acts_derivation, row.updated_at];
+        }),
+      ).toEqual([
+        [derivedActs, SELF_DECISION_ACTS_DERIVED_FROM_STREAM, 3_000],
+        [[], SELF_DECISION_ACTS_DERIVED_FROM_STREAM, 3_000],
+        [[], null, 2_000],
+        [recordedLive, null, 2_000],
+      ]);
+      expect(
+        repository
+          .listRecentAutonomousSelfPrivate({ sinceMs: 0, limit: 10 })
+          .reverse()
+          .map(formatSelfDecisionActs),
+      ).toEqual([
+        `${SELF_DECISION_ACTS_DERIVED_FROM_STREAM}: outbound attempt ${OUTBOUND_POST_DELIVERY_UNKNOWN}(sess_target) | tool.goals.retire ids_unrecovered`,
+        `${SELF_DECISION_ACTS_DERIVED_FROM_STREAM}: none`,
+        "none",
+        "tool.journal.append(7)",
+      ]);
+    } finally {
+      db.close();
+    }
   });
 
   it("keeps genuine recurring fires with the same source event id as separate rows", () => {

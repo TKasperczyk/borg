@@ -334,7 +334,7 @@ export function selectRecentLivedExperienceRows(
       metadata: {
         trigger_name: row.triggerName,
         trigger_type: row.triggerType,
-        decision_acts: formatSelfDecisionActs(row.decisionActs),
+        decision_acts: formatSelfDecisionActs(row),
         occurred_at: row.occurredAt,
         relative_age: row.relativeAge,
         disclosure_class: "self_private",

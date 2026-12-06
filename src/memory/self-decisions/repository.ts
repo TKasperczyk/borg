@@ -16,6 +16,7 @@ import {
   selfDecisionActsSchema,
   selfDecisionEventSchema,
   type SelfDecisionAct,
+  type SelfDecisionActsDerivation,
   type SelfDecisionEvent,
   type SelfDecisionTriggerType,
 } from "./types.js";
@@ -36,6 +37,7 @@ export type SelfDecisionEventRecordInput = {
   decisionSummary: string;
   decisionRationale?: string | null;
   decisionActs?: readonly SelfDecisionAct[];
+  decisionActsDerivation?: SelfDecisionActsDerivation | null;
   turnResultId?: string | null;
   sourceStreamEntryIds: readonly StreamEntryId[];
   now?: number;
@@ -49,6 +51,7 @@ export type SelfDecisionProjectionSourceEvent = {
   decisionSummary: string;
   decisionRationale: string | null;
   decisionActs?: readonly SelfDecisionAct[];
+  decisionActsDerivation?: SelfDecisionActsDerivation;
   sourceStreamEntryIds: readonly StreamEntryId[];
 };
 
@@ -107,6 +110,7 @@ function mapSelfDecisionRow(row: Record<string, unknown>): SelfDecisionEvent {
         ? null
         : row.decision_rationale,
     decision_acts: parseDecisionActs(row.decision_acts_json as string | null),
+    decision_acts_derivation: row.decision_acts_derivation ?? null,
     turn_result_id:
       row.turn_result_id === null || row.turn_result_id === undefined ? null : row.turn_result_id,
     source_stream_entry_ids: parseStreamEntryIds(
@@ -130,6 +134,7 @@ function mapSelfDecisionRow(row: Record<string, unknown>): SelfDecisionEvent {
 
 function mapProjectionRow(row: Record<string, unknown>): SelfDecisionProjectionSourceEvent {
   const decisionActs = parseDecisionActs(row.decision_acts_json as string | null);
+  const derivation = row.decision_acts_derivation as SelfDecisionActsDerivation | null;
   return {
     occurredAt: Number(row.occurred_at),
     sourceEventId: String(row.source_event_id),
@@ -141,6 +146,7 @@ function mapProjectionRow(row: Record<string, unknown>): SelfDecisionProjectionS
         ? null
         : String(row.decision_rationale),
     ...(decisionActs === null ? {} : { decisionActs }),
+    ...(derivation === null ? {} : { decisionActsDerivation: derivation }),
     sourceStreamEntryIds: parseStreamEntryIds(
       String(row.source_stream_entry_ids ?? "[]"),
       "source_stream_entry_ids",
@@ -194,8 +200,9 @@ export class SelfDecisionRepository {
           INSERT INTO self_decision_events (
             id, occurred_at, session_id, trigger_name, trigger_type, source_event_id,
             fire_event_id, origin, decision_summary, decision_rationale, turn_result_id,
-            source_stream_entry_ids, disclosure_class, created_at, updated_at, decision_acts_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'autonomous', ?, ?, ?, ?, 'self_private', ?, ?, ?)
+            source_stream_entry_ids, disclosure_class, created_at, updated_at, decision_acts_json,
+            decision_acts_derivation
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'autonomous', ?, ?, ?, ?, 'self_private', ?, ?, ?, ?)
           ON CONFLICT(fire_event_id) DO NOTHING
         `,
       )
@@ -214,6 +221,7 @@ export class SelfDecisionRepository {
         now,
         now,
         decisionActsJson,
+        input.decisionActsDerivation ?? null,
       );
 
     const stored = this.getByFireEvent(input.fireEventId);
@@ -235,7 +243,8 @@ export class SelfDecisionRepository {
             id, occurred_at, session_id, trigger_name, trigger_type, source_event_id, origin,
             fire_event_id, decision_summary, decision_rationale, turn_result_id,
             source_stream_entry_ids,
-            disclosure_class, created_at, updated_at, decision_acts_json
+            disclosure_class, created_at, updated_at, decision_acts_json,
+            decision_acts_derivation
           FROM self_decision_events
           WHERE id = ?
         `,
@@ -253,7 +262,8 @@ export class SelfDecisionRepository {
             id, occurred_at, session_id, trigger_name, trigger_type, source_event_id,
             fire_event_id, origin, decision_summary, decision_rationale, turn_result_id,
             source_stream_entry_ids,
-            disclosure_class, created_at, updated_at, decision_acts_json
+            disclosure_class, created_at, updated_at, decision_acts_json,
+            decision_acts_derivation
           FROM self_decision_events
           WHERE fire_event_id = ?
         `,
@@ -261,6 +271,34 @@ export class SelfDecisionRepository {
       .get(fireEventId) as Record<string, unknown> | undefined;
 
     return row === undefined ? null : mapSelfDecisionRow(row);
+  }
+
+  /**
+   * Gives a row whose acts were never recorded the acts derived for it later, marked with how they
+   * were derived. A row that already holds acts, an empty list included, is left as it is.
+   */
+  fillUnrecordedDecisionActs(input: {
+    fireEventId: StreamEntryId;
+    decisionActs: readonly SelfDecisionAct[];
+    derivation: SelfDecisionActsDerivation;
+    now?: number;
+  }): boolean {
+    const result = this.db
+      .prepare(
+        `
+          UPDATE self_decision_events
+          SET decision_acts_json = ?, decision_acts_derivation = ?, updated_at = ?
+          WHERE fire_event_id = ? AND decision_acts_json IS NULL
+        `,
+      )
+      .run(
+        serializeJsonValue(validateDecisionActs(input.decisionActs)),
+        input.derivation,
+        input.now ?? this.clock.now(),
+        input.fireEventId,
+      );
+
+    return result.changes === 1;
   }
 
   listRecentAutonomousSelfPrivate(input: {
@@ -273,7 +311,7 @@ export class SelfDecisionRepository {
           SELECT
             occurred_at, source_event_id, trigger_name, trigger_type,
             decision_summary, decision_rationale, decision_acts_json,
-            source_stream_entry_ids
+            decision_acts_derivation, source_stream_entry_ids
           FROM self_decision_events
           WHERE
             origin = 'autonomous'
@@ -299,7 +337,7 @@ export class SelfDecisionRepository {
           SELECT
             occurred_at, source_event_id, trigger_name, trigger_type,
             decision_summary, decision_rationale, decision_acts_json,
-            source_stream_entry_ids
+            decision_acts_derivation, source_stream_entry_ids
           FROM self_decision_events
           WHERE
             origin = 'autonomous'

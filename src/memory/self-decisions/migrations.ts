@@ -49,4 +49,16 @@ export const selfDecisionMigrations = [
       db.exec(`ALTER TABLE self_decision_events ADD COLUMN decision_acts_json TEXT NULL`);
     },
   },
+  {
+    id: 4,
+    name: "self_decision_events_decision_acts_derivation",
+    up: (db) => {
+      // NULL denotes acts recorded by the wake itself; a value names how they were derived later.
+      db.exec(`
+        ALTER TABLE self_decision_events
+        ADD COLUMN decision_acts_derivation TEXT NULL
+        CHECK (decision_acts_derivation IN ('derived_later_from_stream'))
+      `);
+    },
+  },
 ] as const satisfies readonly Migration[];
