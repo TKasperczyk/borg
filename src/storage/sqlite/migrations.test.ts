@@ -156,7 +156,7 @@ describe("migration name reconciliation", () => {
     const expectedAppliedIds = [
       1_000_012, 1_000_013, 1_000_014, 1_000_015, 1_000_016, 1_000_017, 12_000_002, 12_000_003,
       14_000_011, 15_000_003, 16_000_006, 16_000_007, 16_000_008, 16_000_009, 23_000_003,
-      28_000_001, 28_000_002,
+      23_000_004, 28_000_001, 28_000_002,
     ];
     expect(appliedIds).toEqual(expectedAppliedIds);
     const after = legacyDb.listAppliedMigrations();
