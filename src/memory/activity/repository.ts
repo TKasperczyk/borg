@@ -74,6 +74,23 @@ export type ActivityGlobalDailyDensityRow = {
   lastOccurredAt: number;
 };
 
+export type ActivityContactMark = {
+  occurredAt: number;
+  sessionId: SessionId;
+  audienceEntityId: EntityId | null;
+};
+
+export type ActivityCounterpartContactMarks = {
+  entityId: EntityId;
+  displayName: string | null;
+  // The entity's own latest user_contact: the last message it sent.
+  lastInbound: ActivityContactMark | null;
+  // The latest borg_replied whose participants name the entity.
+  lastReply: ActivityContactMark | null;
+  // The latest turn_completed whose participants name the entity, replied or not.
+  lastTurn: ActivityContactMark | null;
+};
+
 export type ActivityRepositoryOptions = {
   entityRepository?: Pick<EntityRepository, "get" | "resolveReferences">;
   db: SqliteDatabase;
@@ -597,6 +614,99 @@ export class ActivityRepository {
       .all(...values) as Record<string, unknown>[];
 
     return rows.map(mapGlobalDailyDensityRow);
+  }
+
+  /**
+   * Latest contact marks per entity across every session, archived ones included. An inbound mark
+   * is credited to its speaker. A reply or turn mark is credited to the participants it names other
+   * than the session's audience (the senders it answered and its reply target); when it names no
+   * one else (a message I started, or a one-to-one session whose audience is the sender), it is
+   * credited to the session's audience. Rows are grouped by the stored participant array and
+   * audience before the ids are split, so the scan returns one row per distinct pair rather than
+   * one per event. Ids resolve through entity merges; the self entity is never credited.
+   */
+  listCounterpartContactMarks(input: { untilMs: number }): ActivityCounterpartContactMarks[] {
+    const rows = this.db
+      .prepare(
+        `
+          SELECT
+            e.kind,
+            CASE WHEN e.kind = 'user_contact' THEN json_array(e.speaker_entity_id)
+              ELSE e.participant_entity_ids END AS entity_ids,
+            MAX(e.occurred_at) AS occurred_at,
+            e.session_id,
+            e.audience_entity_id
+          FROM activity_events e
+          WHERE
+            e.status = 'active'
+            AND e.occurred_at <= ?
+            AND (
+              (e.kind = 'user_contact' AND e.speaker_entity_id IS NOT NULL)
+              OR e.kind IN ('borg_replied', 'turn_completed')
+            )
+          GROUP BY
+            e.kind,
+            CASE WHEN e.kind = 'user_contact' THEN e.speaker_entity_id
+              ELSE e.participant_entity_ids END,
+            e.audience_entity_id
+        `,
+      )
+      .all(input.untilMs) as Array<{
+      kind: ActivityEventKind;
+      entity_ids: string;
+      occurred_at: number;
+      session_id: string;
+      audience_entity_id: string | null;
+    }>;
+    const markKey = {
+      user_contact: "lastInbound",
+      borg_replied: "lastReply",
+      turn_completed: "lastTurn",
+    } as const satisfies Record<ActivityEventKind, keyof ActivityCounterpartContactMarks>;
+    const byEntity = new Map<EntityId, ActivityCounterpartContactMarks>();
+    const entityCache = new Map<EntityId, ReturnType<NonNullable<typeof this.entities>["get"]>>();
+    const resolveEntity = (entityId: EntityId) => {
+      if (!entityCache.has(entityId))
+        entityCache.set(entityId, this.entities?.get(entityId) ?? null);
+      return entityCache.get(entityId) ?? null;
+    };
+
+    for (const row of rows) {
+      const mark: ActivityContactMark = this.project({
+        occurredAt: Number(row.occurred_at),
+        sessionId: row.session_id as SessionId,
+        audienceEntityId: row.audience_entity_id as EntityId | null,
+      });
+
+      const named = uniqueEntityIds(
+        parseEntityIds(row.entity_ids, "entity_ids").map((entityId) => {
+          const entity = resolveEntity(entityId);
+          return entity?.kind === "self" ? null : (entity?.id ?? entityId);
+        }),
+      );
+      const audience = mark.audienceEntityId;
+      const others = named.filter((entityId) => entityId !== audience);
+      const audienceCredit =
+        audience === null || resolveEntity(audience)?.kind === "self" ? [] : [audience];
+      const credited =
+        row.kind === "user_contact" ? named : others.length > 0 ? others : audienceCredit;
+
+      for (const entityId of credited) {
+        const marks = byEntity.get(entityId) ?? {
+          entityId,
+          displayName: resolveEntity(entityId)?.canonical_name ?? null,
+          lastInbound: null,
+          lastReply: null,
+          lastTurn: null,
+        };
+        const key = markKey[row.kind];
+        const previous = marks[key];
+        if (previous === null || mark.occurredAt > previous.occurredAt) marks[key] = mark;
+        byEntity.set(entityId, marks);
+      }
+    }
+
+    return [...byEntity.values()];
   }
 
   listRecentGlobalEvents(input: {

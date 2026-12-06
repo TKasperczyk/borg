@@ -4,6 +4,7 @@ import type { BorgUserContentBlock } from "../../attachments/index.js";
 import type { ExecutiveFocus } from "../../executive/index.js";
 import type { MoodHistoryEntry } from "../../memory/affective/index.js";
 import type { ActionRecord } from "../../memory/actions/index.js";
+import type { CounterpartLastContactRow } from "../../memory/activity/index.js";
 import type {
   BorgRole,
   CommitmentRecord,
@@ -269,6 +270,8 @@ export type DeliberationContext = {
   openQuestionsContext?: readonly OpenQuestion[];
   pendingCorrectionsContext?: readonly ReviewQueueItem[];
   relationalSlots?: readonly RelationalSlot[];
+  /** Per counterpart, the last message each way, read from activity records as of nowMs. */
+  counterpartLastContacts?: readonly CounterpartLastContactRow[];
   activeParticipants?: readonly ActiveParticipant[];
   participantRoster?: ParticipantRoster | null;
   participantProfiles?: readonly ParticipantProfileContext[];

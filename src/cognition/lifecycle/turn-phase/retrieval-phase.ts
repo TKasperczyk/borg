@@ -64,6 +64,7 @@ import { creatorDirectiveDisclosureBlocksPrivateOperation } from "../../../memor
 import {
   RECENT_LIVED_EXPERIENCE_DAILY_SPINE_WINDOW_MS,
   selectRecentLivedExperienceRows,
+  selectCounterpartLastContacts,
   selectCrossSessionSelfActivity,
 } from "../../../memory/activity/index.js";
 import { selectSelfDecisionIntrospection } from "../../../memory/self-decisions/index.js";
@@ -200,6 +201,7 @@ export type TurnRetrievalPhaseResult = {
   >["selectedSkill"];
   currentTimeContext: CurrentTimePromptContext;
   relationalSlots: ReturnType<typeof listConstrainedRelationalSlotsForParticipants>;
+  counterpartLastContacts: ReturnType<typeof selectCounterpartLastContacts>;
   participantRoster: ParticipantRoster | null;
   creatorDirectiveBriefing: CreatorDirectiveBriefing | null;
   evidenceLedgerContext: EvidenceLedgerFinalizerContext;
@@ -945,6 +947,9 @@ export async function runRetrievalPhase(input: {
           recencyWindowMs: recentLivedExperienceConfig.recencyWindowMs,
           cap: recentLivedExperienceConfig.cap,
         });
+  const counterpartLastContacts = selectCounterpartLastContacts(
+    input.options.activityRepository?.listCounterpartContactMarks?.({ untilMs: nowMs }) ?? [],
+  );
   const selfDecisionIntrospection =
     input.options.selfDecisionRepository === undefined
       ? []
@@ -1169,6 +1174,7 @@ export async function runRetrievalPhase(input: {
     selectedSkill,
     currentTimeContext,
     relationalSlots,
+    counterpartLastContacts,
     participantRoster: input.participantRoster,
     creatorDirectiveBriefing,
     evidenceLedgerContext,

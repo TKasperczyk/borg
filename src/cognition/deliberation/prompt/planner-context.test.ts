@@ -186,6 +186,28 @@ it("renders structural degradation for the planner without changing retrieval co
   expect(allSystemText(build(context()))).not.toContain("<borg_retrieval_status>");
 });
 
+function contactRow(
+  entityId: EntityId,
+  displayName: string,
+  occurredAt: number,
+  overrides: Partial<NonNullable<DeliberationContext["counterpartLastContacts"]>[number]> = {},
+): NonNullable<DeliberationContext["counterpartLastContacts"]>[number] {
+  const sessionId = createSessionId();
+  return {
+    entityId,
+    displayName,
+    theirLastMessage: { occurredAt, sessionId, audienceEntityId: entityId },
+    myLastMessage: { occurredAt: occurredAt - 1_000, sessionId, audienceEntityId: entityId },
+    myLaterTurnWithoutReply: {
+      occurredAt: occurredAt + 1_000,
+      sessionId,
+      audienceEntityId: entityId,
+    },
+    disclosureLabel: selfPrivateMemoryDisclosureLabel([entityId]),
+    ...overrides,
+  };
+}
+
 function taggedBlock(text: string, tag: string): string {
   return text.match(new RegExp(`<${tag}(?:\\s[^>]*)?>[\\s\\S]*?</${tag}>`))?.[0] ?? "";
 }
@@ -805,6 +827,51 @@ describe("compact planner context", () => {
         entityMembership(taggedBlock(compact, "borg_planner_relational_digest"), entityIds),
       ).toEqual(entityMembership(taggedBlock(legacy, "relational_slot_constraints"), entityIds));
     }
+  });
+
+  it("renders each counterpart's last message both ways with its sessions, cap and label", () => {
+    const entities = Array.from({ length: 22 }, () => createEntityId());
+    const contacts = entities.map((entityId, index) =>
+      contactRow(entityId, `name ${index}`, NOW_MS - index * 60_000, {
+        ...(index === 1 ? { myLaterTurnWithoutReply: null } : {}),
+        ...(index === 2 ? { theirLastMessage: null } : {}),
+      }),
+    );
+    const otherSession = createSessionId();
+    contacts[3] = {
+      ...contacts[3]!,
+      myLastMessage: { ...contacts[3]!.myLastMessage!, sessionId: otherSession },
+    };
+    const block = taggedBlock(
+      allSystemText(build(context({ counterpartLastContacts: contacts }))),
+      "borg_planner_counterpart_last_contact",
+    );
+    const rows = block
+      .split("\n")
+      .map((line) => line.trimStart())
+      .filter((line) => line.startsWith("<contact_row "));
+    const first = contacts[0]!;
+    const minute = (occurredAt: number) => `${new Date(occurredAt).toISOString().slice(0, 16)}Z`;
+
+    expect(block).toContain('rows_total="22" cap="20" omitted="2"');
+    expect(rows.map((row) => / entity_id="([^"]+)"/.exec(row)?.[1])).toEqual(entities.slice(0, 20));
+    expect(rows[0]).toBe(
+      `<contact_row entity_id="${first.entityId}" name="name 0" session="${first.theirLastMessage!.sessionId}" theirs_at="${minute(first.theirLastMessage!.occurredAt)}" mine_at="${minute(first.myLastMessage!.occurredAt)}" no_reply_turn_at="${minute(first.myLaterTurnWithoutReply!.occurredAt)}" dc="self_private" oa="${first.entityId}" pt="${first.entityId}" pub="none" />`,
+    );
+    expect(rows[1]).not.toContain("no_reply_turn");
+    expect(rows[2]).toContain('theirs_at="none" mine_at=');
+    expect(rows[3]).not.toContain(" session=");
+    expect(rows[3]).toContain(`mine_session="${otherSession}"`);
+    expect(rows[3]).toContain(`theirs_session="${contacts[3]!.theirLastMessage!.sessionId}"`);
+    expect(block).toContain("<interpretation>");
+
+    const empty = taggedBlock(
+      allSystemText(build(context())),
+      "borg_planner_counterpart_last_contact",
+    );
+    expect(empty).toBe(
+      '<borg_planner_counterpart_last_contact rows_total="0" cap="20" omitted="0">\n</borg_planner_counterpart_last_contact>',
+    );
   });
 
   it("aggregates repeated decision derivations structurally and keeps firings separate", () => {
@@ -2532,7 +2599,7 @@ describe("compact planner context", () => {
     expect(planner.traceSummary.overallOverflow).toBe(false);
   });
 
-  it("bounds the conversational high-water surface with the measured decision acts allowance", () => {
+  it("bounds the conversational high-water surface with the measured decision acts and last-contact allowances", () => {
     const freeText = `FIELD_HEAD_${"x".repeat(20_000)}_FIELD_TAIL`;
     // Every row carries the mark of acts derived later, the costlier of the two forms.
     const highWaterDecisionActs = formatSelfDecisionActs({
@@ -2658,6 +2725,9 @@ describe("compact planner context", () => {
         activeParticipants,
         participantProfiles,
         relationalSlots,
+        counterpartLastContacts: Array.from({ length: 22 }, (_, index) =>
+          contactRow(createEntityId(), freeText, NOW_MS - index),
+        ),
         evidenceLedger: ledger,
       }),
     );

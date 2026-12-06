@@ -1,7 +1,13 @@
 import { formatRelativeAge } from "../../util/relative-time.js";
 import type { EntityId, SessionId, StreamEntryId } from "../../util/ids.js";
 import type { ActivityEventKind, ActivityRelevanceInput } from "./types.js";
-import type { ActivityRepository, ActivityProjectionSourceEvent } from "./repository.js";
+import type {
+  ActivityContactMark,
+  ActivityCounterpartContactMarks,
+  ActivityRepository,
+  ActivityProjectionSourceEvent,
+} from "./repository.js";
+import type { MemoryDisclosureLabel } from "../common/disclosure-label.js";
 import type { EmbeddingClient } from "../../embeddings/index.js";
 import { cosineSimilarity } from "../../retrieval/embedding-similarity.js";
 import { utf16SafePrefix } from "../../util/utf16-boundary.js";
@@ -11,6 +17,7 @@ import { similarityThresholds, type SimilarityConfigSource } from "../../config/
 import {
   DEFAULT_RECENT_LIVED_EXPERIENCE_CAP,
   DEFAULT_RECENT_LIVED_EXPERIENCE_RECENCY_WINDOW_MS,
+  recentLivedExperienceDisclosureLabel,
 } from "./lived-experience.js";
 
 export const DEFAULT_CROSS_SESSION_ACTIVITY_RECENCY_WINDOW_MS =
@@ -125,4 +132,60 @@ export function selectCrossSessionSelfActivity(
       sourceStreamEntryIds: event.sourceStreamEntryIds,
     };
   });
+}
+
+export type CounterpartLastContactRow = {
+  entityId: EntityId;
+  displayName: string | null;
+  theirLastMessage: ActivityContactMark | null;
+  myLastMessage: ActivityContactMark | null;
+  // A turn naming the entity that ended without a reply, present only when it came after my last
+  // message to that entity.
+  myLaterTurnWithoutReply: ActivityContactMark | null;
+  disclosureLabel: MemoryDisclosureLabel;
+};
+
+function latestContactAt(row: CounterpartLastContactRow): number {
+  return Math.max(
+    row.theirLastMessage?.occurredAt ?? 0,
+    row.myLastMessage?.occurredAt ?? 0,
+    row.myLaterTurnWithoutReply?.occurredAt ?? 0,
+  );
+}
+
+/**
+ * Every entity with message history, most recent contact first. Recall is global: no session or
+ * audience filter applies; each row carries the self-private origin label the lived-experience
+ * activity rows carry, over the audiences of the sessions its marks came from.
+ */
+export function selectCounterpartLastContacts(
+  contactMarks: readonly ActivityCounterpartContactMarks[],
+): CounterpartLastContactRow[] {
+  return contactMarks
+    .map((marks): CounterpartLastContactRow => {
+      const laterTurn =
+        marks.lastTurn !== null &&
+        (marks.lastReply === null || marks.lastTurn.occurredAt > marks.lastReply.occurredAt)
+          ? marks.lastTurn
+          : null;
+      const sources = [marks.lastInbound, marks.lastReply, laterTurn];
+
+      return {
+        entityId: marks.entityId,
+        displayName: marks.displayName,
+        theirLastMessage: marks.lastInbound,
+        myLastMessage: marks.lastReply,
+        myLaterTurnWithoutReply: laterTurn,
+        disclosureLabel: recentLivedExperienceDisclosureLabel({
+          originAudienceEntityIds: sources.flatMap((mark) =>
+            mark === null || mark.audienceEntityId === null ? [] : [mark.audienceEntityId],
+          ),
+        }),
+      };
+    })
+    .sort(
+      (left, right) =>
+        latestContactAt(right) - latestContactAt(left) ||
+        left.entityId.localeCompare(right.entityId),
+    );
 }

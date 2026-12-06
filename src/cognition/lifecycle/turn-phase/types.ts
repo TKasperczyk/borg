@@ -151,6 +151,7 @@ export type TurnPhaseCoordinatorOptions = {
         | "getMostRecentOtherActiveSessionEventOccurredAt"
         | "listDailyOtherActiveSessionDensity"
         | "countOtherActiveSessionConversationTurns"
+        | "listCounterpartContactMarks"
       >
     >;
   selfDecisionRepository?: Pick<SelfDecisionRepository, "listRecentAutonomousSelfPrivate"> &

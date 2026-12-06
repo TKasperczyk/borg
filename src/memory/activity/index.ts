@@ -19,7 +19,9 @@ export {
 export {
   DEFAULT_CROSS_SESSION_ACTIVITY_CAP,
   DEFAULT_CROSS_SESSION_ACTIVITY_RECENCY_WINDOW_MS,
+  selectCounterpartLastContacts,
   selectCrossSessionSelfActivity,
+  type CounterpartLastContactRow,
   type CrossSessionSelfActivityProjectionInput,
   type CrossSessionSelfActivityRow,
 } from "./projection.js";

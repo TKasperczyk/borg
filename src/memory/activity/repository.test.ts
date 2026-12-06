@@ -15,6 +15,7 @@ import {
   type ActivityEventId,
 } from "../../util/ids.js";
 import { activityMigrations } from "./migrations.js";
+import { selectCounterpartLastContacts } from "./projection.js";
 import { ActivityRepository } from "./repository.js";
 
 const tempDirs: string[] = [];
@@ -316,6 +317,132 @@ describe("ActivityRepository", () => {
         kinds: ["borg_replied"],
       }),
     ).toEqual([expect.objectContaining({ kind: "borg_replied", sessionId: bobSessionId })]);
+
+    db.close();
+  });
+
+  it("reads each counterpart's last message both ways across sessions, as of a time", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-activity-contacts-"));
+    tempDirs.push(tempDir);
+    const db = openDatabase(join(tempDir, "activity.db"), {
+      migrations: composeMigrations(activityMigrations, commitmentMigrations),
+    });
+    const clock = new FixedClock(10_000);
+    const entities = new EntityRepository({ db, clock });
+    const repository = new ActivityRepository({ db, clock, entityRepository: entities });
+    const self = entities.ensureSelf("Borg").id;
+    const peer = entities.resolve("Peer", { kind: "person" });
+    const alice = entities.resolve("Alice", { kind: "person" });
+    const aliceAlias = entities.resolve("Alice alias", { kind: "person" });
+    entities.merge(aliceAlias, alice);
+    const bob = entities.resolve("Bob", { kind: "person" });
+    const room = entities.resolve("Room", { kind: "group" });
+    const owner = entities.resolve("Owner", { kind: "person" });
+    const operator = entities.resolve("Operator", { kind: "person" });
+    const dmSessionId = createSessionId();
+    const ownerSessionId = createSessionId();
+    const roomSessionId = createSessionId();
+    const record = (
+      kind: "user_contact" | "borg_replied" | "turn_completed",
+      occurredAt: number,
+      sessionId: typeof dmSessionId,
+      audienceEntityId: typeof peer,
+      participantEntityIds: readonly (typeof peer)[],
+      speakerEntityId: typeof peer | null = null,
+      status: "active" | "inactive" = "active",
+    ) =>
+      repository.record({
+        kind,
+        occurredAt,
+        sessionId,
+        turnId: `turn-${occurredAt}`,
+        speakerEntityId,
+        audienceEntityId,
+        participantEntityIds,
+        sourceStreamEntryIds: [createStreamEntryId()],
+        status,
+      });
+
+    record("user_contact", 100, dmSessionId, peer, [peer], peer);
+    record("borg_replied", 110, dmSessionId, peer, [peer, self]);
+    record("turn_completed", 110, dmSessionId, peer, [peer, self]);
+    record("user_contact", 120, dmSessionId, peer, [peer], peer);
+    record("turn_completed", 130, dmSessionId, peer, [peer]);
+    record("user_contact", 140, dmSessionId, peer, [peer], peer, "inactive");
+    record("user_contact", 200, roomSessionId, room, [aliceAlias, room], aliceAlias);
+    record("borg_replied", 210, roomSessionId, room, [aliceAlias, room]);
+    record("turn_completed", 210, roomSessionId, room, [aliceAlias, room]);
+    record("user_contact", 220, roomSessionId, room, [bob, room], bob);
+    record("turn_completed", 230, roomSessionId, room, [bob, room]);
+    record("borg_replied", 240, roomSessionId, room, [room]);
+    record("turn_completed", 240, roomSessionId, room, [room]);
+    record("user_contact", 300, ownerSessionId, owner, [owner], owner);
+    record("borg_replied", 310, ownerSessionId, owner, [owner]);
+    record("user_contact", 320, ownerSessionId, owner, [operator, owner], operator);
+    record("borg_replied", 330, ownerSessionId, owner, [operator, owner]);
+    record("user_contact", 900, dmSessionId, peer, [peer], peer);
+
+    const contacts = selectCounterpartLastContacts(
+      repository.listCounterpartContactMarks({ untilMs: 800 }),
+    );
+    const mark = (occurredAt: number, sessionId: typeof dmSessionId, audience: typeof peer) => ({
+      occurredAt,
+      sessionId,
+      audienceEntityId: audience,
+    });
+
+    expect(contacts.map((contact) => contact.entityId)).toEqual([
+      operator,
+      owner,
+      room,
+      bob,
+      alice,
+      peer,
+    ]);
+    // A reply that answered someone else in the owner's session is credited to that sender only.
+    expect(contacts.find((contact) => contact.entityId === owner)).toMatchObject({
+      theirLastMessage: mark(300, ownerSessionId, owner),
+      myLastMessage: mark(310, ownerSessionId, owner),
+    });
+    expect(contacts.find((contact) => contact.entityId === operator)).toMatchObject({
+      theirLastMessage: mark(320, ownerSessionId, owner),
+      myLastMessage: mark(330, ownerSessionId, owner),
+    });
+    expect(contacts.find((contact) => contact.entityId === peer)).toEqual({
+      entityId: peer,
+      displayName: "Peer",
+      theirLastMessage: mark(120, dmSessionId, peer),
+      myLastMessage: mark(110, dmSessionId, peer),
+      myLaterTurnWithoutReply: mark(130, dmSessionId, peer),
+      disclosureLabel: {
+        disclosureClass: "self_private",
+        originAudienceEntityIds: [peer],
+        privateToEntityIds: [peer],
+        publicToEntityIds: [],
+      },
+    });
+    expect(contacts.find((contact) => contact.entityId === alice)).toMatchObject({
+      displayName: "Alice",
+      theirLastMessage: mark(200, roomSessionId, room),
+      myLastMessage: mark(210, roomSessionId, room),
+      myLaterTurnWithoutReply: null,
+    });
+    expect(contacts.find((contact) => contact.entityId === bob)).toMatchObject({
+      theirLastMessage: mark(220, roomSessionId, room),
+      myLastMessage: null,
+      myLaterTurnWithoutReply: mark(230, roomSessionId, room),
+    });
+    // The room is credited only with the message I started there, not with replies to its members.
+    expect(contacts.find((contact) => contact.entityId === room)).toMatchObject({
+      theirLastMessage: null,
+      myLastMessage: mark(240, roomSessionId, room),
+      myLaterTurnWithoutReply: null,
+    });
+    expect(
+      selectCounterpartLastContacts(
+        repository.listCounterpartContactMarks({ untilMs: 1_000 }),
+      ).find((contact) => contact.entityId === peer)?.theirLastMessage,
+    ).toEqual(mark(900, dmSessionId, peer));
 
     db.close();
   });

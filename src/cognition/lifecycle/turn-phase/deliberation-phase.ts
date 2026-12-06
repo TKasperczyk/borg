@@ -162,6 +162,7 @@ export async function runDeliberationPhase(input: {
       openQuestionsContext: input.retrievalPhase.retrieval.open_questions,
       pendingCorrectionsContext: input.retrievalPhase.pendingCorrections,
       relationalSlots: input.retrievalPhase.relationalSlots,
+      counterpartLastContacts: input.retrievalPhase.counterpartLastContacts,
       activeParticipants: input.activeParticipants,
       participantRoster: input.participantRoster,
       participantProfiles: input.participantProfiles,

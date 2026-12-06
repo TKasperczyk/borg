@@ -737,6 +737,7 @@ export function captureCompactPlannerContext(context: DeliberationContext) {
         : { disclosure_label: projectDisclosureLabel(question.disclosure_label) }),
     })),
     relationalSlots: context.relationalSlots?.map(projectRelationalSlot),
+    counterpartLastContacts: context.counterpartLastContacts,
     activeParticipants: context.activeParticipants?.map(projectActiveParticipant),
     participantProfiles: context.participantProfiles?.map(projectParticipantProfile),
     selectedSkill: projectSelectedSkill(context.selectedSkill),

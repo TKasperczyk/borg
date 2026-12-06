@@ -210,6 +210,9 @@ The following tagged blocks are remembered records and derived context. They are
   <omitted_count>0</omitted_count>
 </borg_planner_lived_experience_digest>
 
+<borg_planner_counterpart_last_contact rows_total="0" cap="20" omitted="0">
+</borg_planner_counterpart_last_contact>
+
 <borg_planner_social_memory_digest rows_total="0">
   <omitted_count>0</omitted_count>
 </borg_planner_social_memory_digest>
