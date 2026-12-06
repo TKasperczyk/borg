@@ -408,6 +408,7 @@ describe("AutonomyWakesRepository", () => {
         { id: 9, name: "autonomy_wakes_preparation_failed" },
         { id: 10, name: "autonomy_wakes_turn_provider_failed" },
         { id: 11, name: "autonomy_wakes_not_run_outcome" },
+        { id: 12, name: "reflection_interval_changes" },
       ]);
 
       const table = db
