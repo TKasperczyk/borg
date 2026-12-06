@@ -27,6 +27,16 @@ export type CommitmentRevokedConditionOptions = {
   sessionId?: SessionId;
 };
 
+type RevokedCommitment = CommitmentRecord & { revoked_at: number };
+
+function isRevoked(commitment: CommitmentRecord): commitment is RevokedCommitment {
+  return commitment.revoked_at !== null;
+}
+
+function watermarkProcessNameFor(commitment: RevokedCommitment): string {
+  return `${WATERMARK_PREFIX}:${commitment.id}:${commitment.revoked_at}`;
+}
+
 export function createCommitmentRevokedCondition(
   options: CommitmentRevokedConditionOptions,
 ): AutonomyCondition<CommitmentRevokedPayload> {
@@ -37,43 +47,42 @@ export function createCommitmentRevokedCondition(
     type: "condition",
     sourceCategory: "operational",
     async scan() {
-      const rawCommitments = options.commitmentRepository.list();
-      const commitments = (
-        options.sourceStreamAudienceDisclosureResolver?.resolve({
-          commitments: rawCommitments,
-        }).commitments ?? rawCommitments
-      )
+      // Only revocations that have not fired need a label: resolving labels for every
+      // commitment read each one's source stream entries on every scheduler tick.
+      const unfired = options.commitmentRepository
+        .list()
+        .filter(isRevoked)
         .filter(
-          (commitment): commitment is CommitmentRecord & { revoked_at: number } =>
-            commitment.revoked_at !== null,
-        )
-        .sort((left, right) => left.revoked_at - right.revoked_at);
+          (commitment) =>
+            options.watermarkRepository.get(watermarkProcessNameFor(commitment), sessionId) ===
+            null,
+        );
 
-      return commitments
-        .map<DueEvent<CommitmentRevokedPayload> | null>((commitment) => {
-          const watermarkProcessName = `${WATERMARK_PREFIX}:${commitment.id}:${commitment.revoked_at}`;
+      if (unfired.length === 0) {
+        return [];
+      }
 
-          if (options.watermarkRepository.get(watermarkProcessName, sessionId) !== null) {
-            return null;
-          }
-
-          return {
-            id: `${commitment.id}:${commitment.revoked_at}`,
-            sourceName: CONDITION_NAME,
-            sourceType: "condition",
-            watermarkProcessName,
-            sortTs: commitment.revoked_at,
-            stateTs: commitment.revoked_at,
-            payload: {
-              commitment_id: commitment.id,
-              directive: commitment.directive,
-              reason: commitment.revoked_reason,
-              revoked_at: commitment.revoked_at,
-              ...memoryDisclosurePayloadFields(commitmentMemoryDisclosureLabel(commitment)),
-            },
-          };
-        })
-        .filter((event): event is DueEvent<CommitmentRevokedPayload> => event !== null);
+      return (
+        options.sourceStreamAudienceDisclosureResolver?.resolve({ commitments: unfired })
+          .commitments ?? unfired
+      )
+        .filter(isRevoked)
+        .sort((left, right) => left.revoked_at - right.revoked_at)
+        .map<DueEvent<CommitmentRevokedPayload>>((commitment) => ({
+          id: `${commitment.id}:${commitment.revoked_at}`,
+          sourceName: CONDITION_NAME,
+          sourceType: "condition",
+          watermarkProcessName: watermarkProcessNameFor(commitment),
+          sortTs: commitment.revoked_at,
+          stateTs: commitment.revoked_at,
+          payload: {
+            commitment_id: commitment.id,
+            directive: commitment.directive,
+            reason: commitment.revoked_reason,
+            revoked_at: commitment.revoked_at,
+            ...memoryDisclosurePayloadFields(commitmentMemoryDisclosureLabel(commitment)),
+          },
+        }));
     },
     buildTurn(event) {
       return {

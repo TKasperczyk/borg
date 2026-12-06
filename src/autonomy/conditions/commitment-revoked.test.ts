@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { CommitmentRecord } from "../../memory/commitments/index.js";
+import type { SourceStreamAudienceDisclosureResolver } from "../../memory/common/index.js";
 import { createOfflineTestHarness } from "../../offline/test-support.js";
 import { StreamWatermarkRepository } from "../../stream/index.js";
 import { ManualClock } from "../../util/clock.js";
@@ -122,5 +124,60 @@ describe("commitment revoked condition", () => {
     expect(rendered).toContain("disclosure_label");
     expect(rendered).toContain("relationship_private");
     expect(rendered).toContain(sam);
+  });
+
+  it("resolves source labels only for revocations that have not fired", async () => {
+    const clock = new ManualClock(1_000_000);
+    const harness = await createOfflineTestHarness({ clock });
+    cleanup = harness.cleanup;
+    const watermarkRepository = new StreamWatermarkRepository({
+      db: harness.db,
+      clock,
+    });
+    harness.commitmentRepository.add({
+      type: "promise",
+      directiveFamily: "keep_active",
+      directive: "Keep this active",
+      priority: 1,
+      provenance: { kind: "manual" },
+    });
+    const revoked = harness.commitmentRepository.add({
+      type: "boundary",
+      directiveFamily: "stop_oversharing",
+      directive: "Stop oversharing",
+      priority: 4,
+      provenance: { kind: "manual" },
+    });
+    harness.commitmentRepository.revoke(
+      revoked.id,
+      "The premise changed",
+      { kind: "manual" },
+      clock.now(),
+    );
+    const resolve = vi.fn((input: { commitments?: readonly CommitmentRecord[] }) => ({
+      commitments: [...(input.commitments ?? [])],
+    }));
+    const condition = createCommitmentRevokedCondition({
+      commitmentRepository: harness.commitmentRepository,
+      sourceStreamAudienceDisclosureResolver: {
+        resolve,
+      } as unknown as SourceStreamAudienceDisclosureResolver,
+      watermarkRepository,
+      clock,
+    });
+
+    const firstScan = await condition.scan();
+    expect(firstScan.map((event) => event.payload.commitment_id)).toEqual([revoked.id]);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve.mock.calls[0]?.[0].commitments?.map((commitment) => commitment.id)).toEqual([
+      revoked.id,
+    ]);
+
+    watermarkRepository.set(firstScan[0]!.watermarkProcessName, "default" as never, {
+      lastTs: clock.now(),
+      lastEntryId: "watermark",
+    });
+    expect(await condition.scan()).toEqual([]);
+    expect(resolve).toHaveBeenCalledTimes(1);
   });
 });
