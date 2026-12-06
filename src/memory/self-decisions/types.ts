@@ -52,6 +52,8 @@ export const outboundPostUndeliveredStateSchema = z.enum([
 ]);
 // A post whose result carries no delivery outcome: it was attempted, and whether it arrived is unknown.
 export const OUTBOUND_POST_DELIVERY_UNKNOWN = "delivery_unknown";
+// Older results without a delivery outcome can still record a transport failure in this field.
+export const OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD = "delivery.status";
 // Acts reconstructed after the wake, from the tool calls and results its stream span holds.
 export const SELF_DECISION_ACTS_DERIVED_FROM_STREAM = "derived_later_from_stream";
 export const selfDecisionActsDerivationSchema = z.enum([SELF_DECISION_ACTS_DERIVED_FROM_STREAM]);
@@ -73,6 +75,8 @@ export const selfDecisionActsSchema = z.array(
         "unknown_state",
         OUTBOUND_POST_DELIVERY_UNKNOWN,
       ]),
+      // Set when the state was read from the older field instead of a delivery outcome.
+      state_source: z.literal(OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD).optional(),
       record_ids: recordIdsSchema,
     }),
   ]),

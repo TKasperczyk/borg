@@ -19,6 +19,7 @@ import { openDatabase, type SqliteDatabase } from "../storage/sqlite/index.js";
 import { CognitionError, LLMError, SessionBusyError } from "../util/errors.js";
 import {
   OUTBOUND_POST_DELIVERY_UNKNOWN,
+  OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD,
   SelfDecisionRepository,
 } from "../memory/self-decisions/index.js";
 import { selectSelfDecisionIntrospection } from "../memory/self-decisions/projection.js";
@@ -960,6 +961,38 @@ describe("AutonomyScheduler", () => {
     };
     expect(deriveAutonomousDecision(unrecognized, EMPTY_TOOL_REGISTRY).decisionActs).toEqual([
       { kind: "outbound_attempt", delivery_state: "unknown_state", record_ids: [] },
+    ]);
+    const olderDelivery = (status: string) => ({
+      ...outbound,
+      toolCalls: outbound.toolCalls.map((call) => ({
+        ...call,
+        output: { outbound: { emitted: true, delivery: { status } } },
+      })),
+    });
+    const olderFailure = deriveAutonomousDecision(
+      olderDelivery("transport_failed"),
+      EMPTY_TOOL_REGISTRY,
+    );
+    expect(olderFailure).toMatchObject({
+      headwayBases: [],
+      decisionActs: [
+        {
+          kind: "outbound_attempt",
+          delivery_state: "transport_failed",
+          state_source: OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD,
+          record_ids: [],
+        },
+      ],
+    });
+    expect(olderFailure.silentOutcome?.fleetBrakeDisposition).toBe("advance");
+    expect(
+      deriveAutonomousDecision(olderDelivery("transported"), EMPTY_TOOL_REGISTRY).decisionActs,
+    ).toEqual([
+      {
+        kind: "outbound_attempt",
+        delivery_state: OUTBOUND_POST_DELIVERY_UNKNOWN,
+        record_ids: [],
+      },
     ]);
   });
 

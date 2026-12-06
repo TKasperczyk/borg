@@ -18,6 +18,7 @@ export {
 } from "./projection.js";
 export {
   OUTBOUND_POST_DELIVERY_UNKNOWN,
+  OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD,
   SELF_DECISION_ACTS_DERIVED_FROM_STREAM,
   outboundPostUndeliveredStateSchema,
   selfDecisionActRecordIdSchema,

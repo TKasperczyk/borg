@@ -17,6 +17,7 @@ import { formatSelfDecisionActs } from "./projection.js";
 import { SelfDecisionRepository } from "./repository.js";
 import {
   OUTBOUND_POST_DELIVERY_UNKNOWN,
+  OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD,
   SELF_DECISION_ACTS_DERIVED_FROM_STREAM,
   type SelfDecisionAct,
 } from "./types.js";
@@ -150,6 +151,12 @@ describe("SelfDecisionRepository", () => {
         delivery_state: OUTBOUND_POST_DELIVERY_UNKNOWN,
         record_ids: ["sess_target"],
       },
+      {
+        kind: "outbound_attempt",
+        delivery_state: "transport_failed",
+        state_source: OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD,
+        record_ids: [],
+      },
       { kind: "tool_write", tool_name: "tool.goals.retire", record_ids: [], ids_unrecovered: true },
     ];
     const rows = [undefined, undefined, [], recordedLive].map((decisionActs, index) => {
@@ -197,7 +204,7 @@ describe("SelfDecisionRepository", () => {
           .reverse()
           .map(formatSelfDecisionActs),
       ).toEqual([
-        `${SELF_DECISION_ACTS_DERIVED_FROM_STREAM}: outbound attempt ${OUTBOUND_POST_DELIVERY_UNKNOWN}(sess_target) | tool.goals.retire ids_unrecovered`,
+        `${SELF_DECISION_ACTS_DERIVED_FROM_STREAM}: outbound attempt ${OUTBOUND_POST_DELIVERY_UNKNOWN}(sess_target) | outbound attempt transport_failed from ${OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD} | tool.goals.retire ids_unrecovered`,
         `${SELF_DECISION_ACTS_DERIVED_FROM_STREAM}: none`,
         "none",
         "tool.journal.append(7)",

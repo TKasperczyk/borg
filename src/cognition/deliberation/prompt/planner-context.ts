@@ -171,8 +171,8 @@ const PLANNER_COMMITMENT_KIND_REMAINDER_MARKER = "membership_not_enumerated_by_k
 const PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS = 269;
 // Rows whose acts were derived later carry a mark, and the note explains it and the two readings
 // such rows can hold. Re-rendering the captured live pages of 2026-12-05/06 with the backfilled
-// rows, the note and eight marked rows add at most 151 estimated tokens, so both grow by that.
-const PLANNER_LIVED_EXPERIENCE_DERIVED_ACTS_TOKENS = 151;
+// rows, the note and eight marked rows add at most 180 estimated tokens, so both grow by that.
+const PLANNER_LIVED_EXPERIENCE_DERIVED_ACTS_TOKENS = 180;
 export const COMPACT_PLANNER_TARGET_TOKENS =
   25_200 +
   PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS +

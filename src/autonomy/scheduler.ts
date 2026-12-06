@@ -22,6 +22,7 @@ import { turnExecutionMetricsFromError } from "../cognition/turn-execution-metri
 import { memoryDisclosurePayloadFields } from "../memory/common/disclosure-serializers.js";
 import {
   OUTBOUND_POST_DELIVERY_UNKNOWN,
+  OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD,
   outboundPostUndeliveredStateSchema,
   selfDecisionActRecordIdSchema,
   type SelfDecisionAct,
@@ -444,9 +445,9 @@ function outboundPostAct(
     isRecord(call.output) && isRecord(call.output.outbound) ? call.output.outbound : undefined;
   const outcome = isRecord(outbound?.delivery_outcome) ? outbound.delivery_outcome : undefined;
   const delivered = outcome?.state === "delivered";
+  const reportedDelivery = isRecord(outbound?.delivery) ? outbound.delivery : undefined;
   const namedIds = [outcome?.agent_message_id, outbound?.target_session_id];
   if (!delivered) {
-    const reportedDelivery = isRecord(outbound?.delivery) ? outbound.delivery : undefined;
     namedIds.push(
       outcome?.stream_entry_id,
       outcome?.marker_entry_id,
@@ -461,7 +462,16 @@ function outboundPostAct(
     namedIds.filter((id): id is string => typeof id === "string" && id.length > 0),
   );
   if (delivered) return { kind: "outbound_post", record_ids: recordIds };
-  // Results written before delivery outcomes existed say nothing about carriage either way.
+  // Results written before delivery outcomes existed say nothing about arrival, unless their
+  // older delivery status recorded that the transport failed.
+  if (outcome === undefined && reportedDelivery?.status === "transport_failed") {
+    return {
+      kind: "outbound_attempt",
+      delivery_state: "transport_failed",
+      state_source: OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD,
+      record_ids: recordIds,
+    };
+  }
   if (outcome === undefined) {
     return {
       kind: "outbound_attempt",

@@ -6,6 +6,7 @@ import { afterEach, expect, it } from "vitest";
 import { createMigrations } from "../src/borg/storage-setup.js";
 import {
   OUTBOUND_POST_DELIVERY_UNKNOWN,
+  OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD,
   SELF_DECISION_ACTS_DERIVED_FROM_STREAM,
   SelfDecisionRepository,
   type SelfDecisionAct,
@@ -89,6 +90,11 @@ it("derives unrecorded acts from each wake's stream span with the live rule, onc
         { tool: "tool.episodic.search", ok: true, output: { episodes: [] } },
         { tool: "tool.retired.read", ok: true, output: {} },
         { tool: OUTBOUND_POST_TOOL_NAME, ok: true, output: { outbound: { emitted: true } } },
+        {
+          tool: OUTBOUND_POST_TOOL_NAME,
+          ok: true,
+          output: { outbound: { emitted: true, delivery: { status: "transport_failed" } } },
+        },
       ],
     });
     const quiet = wake({ calls: [] });
@@ -104,10 +110,13 @@ it("derives unrecorded acts from each wake's stream span with the live rule, onc
       unrecordedBefore: 3,
       alreadyHoldingActs: 2,
       filled: 2,
-      okWriteCallsPerRow: { "0": 1, "3": 1 },
+      okWriteCallsPerRow: { "0": 1, ">3": 1 },
       rowsWithoutActs: 1,
       failedWriteCalls: 1,
-      outboundActs: { [OUTBOUND_POST_DELIVERY_UNKNOWN]: 1 },
+      outboundActs: {
+        [OUTBOUND_POST_DELIVERY_UNKNOWN]: 1,
+        [`transport_failed from ${OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD}`]: 1,
+      },
       idsUnrecovered: 1,
       toolsNotInRegistry: { "tool.retired.read": 1 },
       notDerived: { anchor_missing: [unreadable] },
@@ -123,6 +132,12 @@ it("derives unrecorded acts from each wake's stream span with the live rule, onc
           {
             kind: "outbound_attempt",
             delivery_state: OUTBOUND_POST_DELIVERY_UNKNOWN,
+            record_ids: [],
+          },
+          {
+            kind: "outbound_attempt",
+            delivery_state: "transport_failed",
+            state_source: OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD,
             record_ids: [],
           },
           { kind: "tool_write", tool_name: "tool.journal.append", record_ids: [journalId] },

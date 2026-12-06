@@ -139,7 +139,9 @@ function outboundActKey(act: SelfDecisionAct): string | null {
     case "outbound_post":
       return "delivered";
     case "outbound_attempt":
-      return act.delivery_state;
+      return act.state_source === undefined
+        ? act.delivery_state
+        : `${act.delivery_state} from ${act.state_source}`;
   }
 }
 
