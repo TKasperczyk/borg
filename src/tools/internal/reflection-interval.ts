@@ -90,7 +90,7 @@ export function createReflectionIntervalTools(options: ReflectionIntervalToolOpt
   function readStatus() {
     const state = options.describeInterval();
     const cadenceWakes =
-      state.next_due_at === null ? 0 : Math.floor(budgetWindowMs / state.interval_ms);
+      state.next_due_at === null ? 0 : Math.ceil(budgetWindowMs / state.interval_ms);
     const estimatedReflections = Math.min(
       cadenceWakes,
       maxWakesPerWindow,
@@ -106,7 +106,7 @@ export function createReflectionIntervalTools(options: ReflectionIntervalToolOpt
         max_wakes: maxWakesPerWindow,
         estimated_reflections: estimatedReflections,
         other_wake_slots: otherWakeSlots,
-        summary: `Reflections would use about ${estimatedReflections} of ${maxWakesPerWindow} wake slots per rolling ${formatReflectionDuration(budgetWindowMs)} window, leaving ${otherWakeSlots} for all other wakes, including goal follow-ups and dormant-question wakes.`,
+        summary: `Reflections could use ${estimatedReflections} of ${maxWakesPerWindow} wake slots per rolling ${formatReflectionDuration(budgetWindowMs)} window, leaving ${otherWakeSlots} for all other wakes, including goal follow-ups and dormant-question wakes.`,
       },
     };
   }

@@ -6066,20 +6066,37 @@ describe("buildAutonomousOutboundAuthorizationSection", () => {
   it("renders fractional-hour reflection settings and bounds in hours and minutes", () => {
     const maxIntervalMs = 85_500_000;
     const intervalMs = 5_400_000;
-    const section = buildAutonomousOutboundAuthorizationSection(null, "autonomous", [], {
+    const status = {
       interval_ms: intervalMs,
-      source: "self",
+      source: "self" as const,
       stored_interval_ms: intervalMs,
       operator_default_ms: 14_400_000,
       min_interval_ms: 3_600_000,
       max_interval_ms: maxIntervalMs,
       bounds_adjusted: false,
-      next_due_at: 1_700_000_000_000,
-    });
+      next_due_at: NOW_MS,
+    };
+    const section = buildAutonomousOutboundAuthorizationSection(null, "autonomous", [], status);
+    const intervalLine =
+      "Reflection interval 1h 30m (my setting), bounds 1h-23h 45m, next due 2023-11-14T22:13:20.000Z.";
 
-    expect(section).toContain(
-      "Reflection interval 1h 30m (my setting), bounds 1h-23h 45m, next due 2023-11-14T22:13:20.000Z.",
+    expect(section).toContain(intervalLine);
+    const withoutSchedulerState = buildBaseSystemPrompt(
+      makeContext({
+        turnOrigin: "autonomous",
+        turnMechanismEvidence: undefined,
+        autonomyTrigger: {
+          source_name: "scheduled_reflection",
+          source_type: "trigger",
+          event_id: `scheduled-reflection:${NOW_MS}`,
+          sort_ts: NOW_MS,
+          payload: { interval_ms: intervalMs, reflection_interval: status },
+        },
+      }),
+      PROMPT_OPTIONS,
     );
+    expect(withoutSchedulerState).toContain("<borg_autonomous_reflection>");
+    expect(withoutSchedulerState).not.toContain(intervalLine);
   });
 
   it("renders open-interval framing for autonomous turns without reachable targets", () => {

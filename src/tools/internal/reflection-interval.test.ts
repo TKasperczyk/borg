@@ -207,26 +207,35 @@ describe("reflection interval tools", () => {
       ok: true,
       output: { history: [setChange], next_before_id: null },
     });
-    expect(
-      await cleared.dispatch({
-        ...conversation,
-        toolName: SET,
-        input: { interval_ms: config.minIntervalMs, reason },
-      }),
-    ).toMatchObject({
-      ok: true,
-      output: {
-        state: {
-          interval_display: "1h",
-          wake_budget: {
-            estimated_reflections: 24,
-            other_wake_slots: 1,
-            summary:
-              "Reflections would use about 24 of 25 wake slots per rolling 24h window, leaving 1 for all other wakes, including goal follow-ups and dormant-question wakes.",
+    for (const [hours, estimatedReflections] of [
+      [1, 24],
+      [4, 6],
+      [5, 5],
+      [7, 4],
+      [13, 2],
+      [24, 1],
+    ] as const) {
+      const otherWakeSlots = WAKE_LIMIT - estimatedReflections;
+      expect(
+        await cleared.dispatch({
+          ...conversation,
+          toolName: SET,
+          input: { interval_ms: hours * REFLECTION_HOUR_MS, reason },
+        }),
+      ).toMatchObject({
+        ok: true,
+        output: {
+          state: {
+            interval_display: `${hours}h`,
+            wake_budget: {
+              estimated_reflections: estimatedReflections,
+              other_wake_slots: otherWakeSlots,
+              summary: `Reflections could use ${estimatedReflections} of ${WAKE_LIMIT} wake slots per rolling 24h window, leaving ${otherWakeSlots} for all other wakes, including goal follow-ups and dormant-question wakes.`,
+            },
           },
         },
-      },
-    });
+      });
+    }
     for (const [interval_ms, interval_display] of [
       [ONE_AND_A_HALF_HOURS, "1h 30m"],
       [ONE_AND_A_HALF_HOURS + 1, "~1h 30m"],

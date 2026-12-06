@@ -13,7 +13,6 @@ const WATERMARK_PROCESS_NAME = "autonomy:scheduled-reflection";
 
 type ScheduledReflectionPayload = {
   interval_ms: number;
-  reflection_interval?: ReflectionIntervalStatus;
   recent_identity_events?: Array<Record<string, unknown>>;
   prior_self_thought?: {
     text: string;
@@ -49,7 +48,7 @@ export function createScheduledReflectionTrigger(
   const minIntervalMs = control?.minIntervalMs ?? options.intervalMs;
   const maxIntervalMs = control?.maxIntervalMs ?? options.intervalMs;
 
-  function readSchedule(nowMs: number, activeWakeStartedAt?: number | null) {
+  function readSchedule(activeWakeStartedAt?: number | null) {
     const storedInterval = control?.repository.storedIntervalMs() ?? null;
     const interval =
       storedInterval === null
@@ -60,7 +59,13 @@ export function createScheduledReflectionTrigger(
       options.watermarkRepository.get(WATERMARK_PROCESS_NAME, sessionId)?.lastTs ??
       null;
     const windowStart = anchor === null ? initialWindowStartMs : anchor + interval;
-    const status: ReflectionIntervalStatus = {
+    return { interval, storedInterval, windowStart };
+  }
+
+  function describeInterval(activeWakeStartedAt?: number | null): ReflectionIntervalStatus {
+    const nowMs = clock.now();
+    const { interval, storedInterval, windowStart } = readSchedule(activeWakeStartedAt);
+    return {
       interval_ms: interval,
       source: storedInterval === null ? "operator_default" : "self",
       stored_interval_ms: storedInterval,
@@ -70,22 +75,18 @@ export function createScheduledReflectionTrigger(
       bounds_adjusted: storedInterval !== null && interval !== storedInterval,
       next_due_at: control?.enabled === false ? null : Math.max(windowStart, nowMs),
     };
-    return { windowStart, status };
   }
 
   return {
     name: TRIGGER_NAME,
     type: "trigger",
     sourceCategory: "contemplative",
-    describeInterval(activeWakeStartedAt) {
-      return readSchedule(clock.now(), activeWakeStartedAt).status;
-    },
+    describeInterval,
     async scan() {
       const nowMs = clock.now();
-      const { windowStart, status } = readSchedule(nowMs);
+      const { windowStart, interval } = readSchedule();
       if (nowMs < windowStart) return [];
 
-      const interval = status.interval_ms;
       const dueWindowStartMs =
         windowStart + Math.floor((nowMs - windowStart) / interval) * interval;
 
@@ -99,15 +100,12 @@ export function createScheduledReflectionTrigger(
           stateTs: dueWindowStartMs,
           payload: {
             interval_ms: interval,
-            ...(control === undefined
-              ? {}
-              : { reflection_interval: { ...status, next_due_at: nowMs + interval } }),
           },
         } satisfies DueEvent<ScheduledReflectionPayload>,
       ];
     },
     async nextDueAt() {
-      return readSchedule(clock.now()).status.next_due_at;
+      return describeInterval().next_due_at;
     },
     buildTurn(event) {
       return {

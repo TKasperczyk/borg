@@ -610,20 +610,13 @@ function renderAutonomyTriggerContext(context: AutonomyTriggerContext): string {
   const secondaryDueGoals = context.payload.secondary_due_goals;
   const hasGoalBatch = Array.isArray(secondaryDueGoals) && secondaryDueGoals.length > 0;
   const { secondary_due_goals: _secondaryDueGoals, ...primaryPayload } = context.payload;
-  let wakePayload = hasGoalBatch ? primaryPayload : context.payload;
-  // The autonomous reflection framing renders the cadence once, as a compact line.
-  if (
-    context.source_name === "scheduled_reflection" &&
-    wakePayload.reflection_interval !== undefined
-  ) {
-    const { reflection_interval: _interval, ...rest } = wakePayload;
-    wakePayload = rest;
-  }
   const packet = JSON.parse(
     renderEvidencePromptJson(
       {
         evidence_guidance: EVIDENCE_GUIDANCE,
-        payload: annotateEpochFields(deferredWakeEvidence(wakePayload)),
+        payload: annotateEpochFields(
+          deferredWakeEvidence(hasGoalBatch ? primaryPayload : context.payload),
+        ),
         ...(hasGoalBatch ? { secondary_due_goals: annotateEpochFields(secondaryDueGoals) } : {}),
       },
       { guidance: RECORD_ANNOTATION_GUIDANCE },

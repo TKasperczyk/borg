@@ -238,10 +238,19 @@ describe("autonomy integration", () => {
       });
       runner.mockImplementationOnce(async (input) => {
         const nextDueAt = clock.now() + shorter;
-        expect(input.autonomyTrigger?.payload).toMatchObject({
+        expect(input.autonomyTrigger?.payload).toEqual({
           interval_ms: shorter,
-          reflection_interval: { source: "self", next_due_at: nextDueAt },
+          recent_identity_events: expect.any(Array),
         });
+        expect((await scheduler.describe()).sources).toContainEqual(
+          expect.objectContaining({
+            name: "scheduled_reflection",
+            reflection_interval: expect.objectContaining({
+              source: "self",
+              next_due_at: nextDueAt,
+            }),
+          }),
+        );
         expect(await toolDispatcher.dispatch(readInterval)).toMatchObject({
           ok: true,
           output: { state: { next_due_at: nextDueAt } },
@@ -288,6 +297,10 @@ describe("autonomy integration", () => {
       expect(await scheduler.tick()).toMatchObject({ firedEvents: 0 });
       clock.advance(1);
       expect(await scheduler.tick()).toMatchObject({ firedEvents: 1, errorCount: 0 });
+      expect(runner.mock.calls.at(-1)?.[0].autonomyTrigger?.payload).toEqual({
+        interval_ms: operatorDefault,
+        recent_identity_events: expect.any(Array),
+      });
     } finally {
       await borg.close();
     }

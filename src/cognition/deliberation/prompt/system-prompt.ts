@@ -62,7 +62,6 @@ import { DEFAULT_SESSION_ID } from "../../../util/ids.js";
 import { epochMsToIso } from "../../../util/iso-instant.js";
 import {
   formatReflectionDuration,
-  reflectionIntervalStatusSchema,
   type ReflectionIntervalStatus,
 } from "../../../autonomy/reflection-interval.js";
 import { REFLECTION_INTERVAL_TOOL_NAMES } from "../../../tools/internal/reflection-interval.js";
@@ -497,15 +496,7 @@ export function reflectionIntervalForPrompt(context: DeliberationContext) {
   const source = context.turnMechanismEvidence?.autonomySchedulerState?.sources.find(
     (item) => item.type === "trigger" && item.name === "scheduled_reflection",
   );
-  if (source?.type === "trigger" && source.reflection_interval !== undefined) {
-    return source.reflection_interval;
-  }
-  if (context.autonomyTrigger?.source_name === "scheduled_reflection") {
-    return reflectionIntervalStatusSchema.safeParse(
-      context.autonomyTrigger.payload.reflection_interval,
-    ).data;
-  }
-  return undefined;
+  return source?.type === "trigger" ? source.reflection_interval : undefined;
 }
 
 function renderReflectionInterval(status: ReflectionIntervalStatus): string {

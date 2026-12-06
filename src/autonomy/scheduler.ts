@@ -1375,7 +1375,7 @@ export class AutonomyScheduler {
           if (scannedEvent === undefined) break;
 
           const wakeBatch = this.buildWakeBatch(scannedEvent, dueEvents, consumedEventKeys);
-          let dueEvent = wakeBatch.primary.event;
+          const dueEvent = wakeBatch.primary.event;
           const reflectionInterval =
             dueEvent.sourceName === "scheduled_reflection"
               ? this.describeReflectionInterval()
@@ -1517,16 +1517,6 @@ export class AutonomyScheduler {
           });
           if (reflectionInterval !== undefined) {
             this.reflectionWakeStartedAt = wakeRecord.ts;
-            dueEvent = {
-              ...dueEvent,
-              payload: {
-                ...dueEvent.payload,
-                reflection_interval: {
-                  ...reflectionInterval,
-                  next_due_at: wakeRecord.ts + reflectionInterval.interval_ms,
-                },
-              },
-            };
           }
           let abandoned = false;
           const abandonForDrain = () => {
