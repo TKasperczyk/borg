@@ -1555,6 +1555,16 @@ function contactMarkAttributes(
 }
 
 function renderCounterpartLastContactDigest(context: DeliberationContext): RenderedPlannerSection {
+  if (context.counterpartLastContacts === null) {
+    return section(
+      "counterpart_last_contact",
+      [
+        '<borg_planner_counterpart_last_contact status="read_failed">',
+        "  <interpretation>The last-contact read failed on this turn, so no rows are shown. This says nothing about whom I have exchanged messages with or when.</interpretation>",
+        "</borg_planner_counterpart_last_contact>",
+      ].join("\n"),
+    );
+  }
   const contacts = context.counterpartLastContacts ?? [];
   const rendered = contacts.slice(0, PLANNER_COUNTERPART_CONTACT_LIMIT);
   let truncationCount = 0;

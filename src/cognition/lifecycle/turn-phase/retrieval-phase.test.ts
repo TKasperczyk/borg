@@ -411,6 +411,36 @@ describe("autonomy scheduler mechanism-evidence provider", () => {
   });
 });
 
+describe("counterpart last-contact read", () => {
+  it("emits a degraded trace, continues, and marks the section unavailable when the read throws", async () => {
+    const db = openDatabase(":memory:", { migrations: creatorDirectiveMigrations });
+    const repository = new CreatorDirectiveRepository({ db, clock: new FixedClock(2_000) });
+    const options = minimalRetrievalPhaseOptions(repository);
+    const emit = vi.fn();
+    options.tracer = { enabled: true, includePayloads: false, emit };
+    options.activityRepository = {
+      record: vi.fn() as never,
+      listRecentOtherActiveSessionEvents: () => [],
+      listCounterpartContactMarks: () => {
+        throw new Error("Dangling entity redirect");
+      },
+    };
+
+    try {
+      const result = await runMinimalRetrievalPhase(options, "turn-contact-read-failed");
+
+      expect(result.counterpartLastContacts).toBeNull();
+      expect(emit).toHaveBeenCalledWith("retrieval.degraded", {
+        turnId: "turn-contact-read-failed",
+        component: "counterpart_last_contact",
+        reason: "contact_marks_unavailable",
+      });
+    } finally {
+      db.close();
+    }
+  });
+});
+
 describe("creator directive retrieval briefing", () => {
   it("filters current-turn authorized directives from the briefing", () => {
     const db = openDatabase(":memory:", {

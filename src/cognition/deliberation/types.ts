@@ -270,8 +270,11 @@ export type DeliberationContext = {
   openQuestionsContext?: readonly OpenQuestion[];
   pendingCorrectionsContext?: readonly ReviewQueueItem[];
   relationalSlots?: readonly RelationalSlot[];
-  /** Per counterpart, the last message each way, read from activity records as of nowMs. */
-  counterpartLastContacts?: readonly CounterpartLastContactRow[];
+  /**
+   * Per counterpart, the last message each way, read from activity records as of nowMs. null means
+   * the read failed on this turn, which is not the same as having no contacts.
+   */
+  counterpartLastContacts?: readonly CounterpartLastContactRow[] | null;
   activeParticipants?: readonly ActiveParticipant[];
   participantRoster?: ParticipantRoster | null;
   participantProfiles?: readonly ParticipantProfileContext[];

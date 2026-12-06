@@ -874,6 +874,17 @@ describe("compact planner context", () => {
     );
   });
 
+  it("marks the last-contact section unavailable when its read failed, not as zero contacts", () => {
+    const block = taggedBlock(
+      allSystemText(build(context({ counterpartLastContacts: null }))),
+      "borg_planner_counterpart_last_contact",
+    );
+
+    expect(block).toContain('<borg_planner_counterpart_last_contact status="read_failed">');
+    expect(block).toContain("The last-contact read failed on this turn");
+    expect(block).not.toContain("rows_total");
+  });
+
   it("aggregates repeated decision derivations structurally and keeps firings separate", () => {
     const acts = "tool.openQuestions.resolve(oq_aaaaaaaaaaaaaaaa)";
     const unlabeledDerivation = livedEntry({

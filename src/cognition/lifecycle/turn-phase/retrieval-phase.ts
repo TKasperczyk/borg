@@ -201,7 +201,7 @@ export type TurnRetrievalPhaseResult = {
   >["selectedSkill"];
   currentTimeContext: CurrentTimePromptContext;
   relationalSlots: ReturnType<typeof listConstrainedRelationalSlotsForParticipants>;
-  counterpartLastContacts: ReturnType<typeof selectCounterpartLastContacts>;
+  counterpartLastContacts: ReturnType<typeof selectCounterpartLastContacts> | null;
   participantRoster: ParticipantRoster | null;
   creatorDirectiveBriefing: CreatorDirectiveBriefing | null;
   evidenceLedgerContext: EvidenceLedgerFinalizerContext;
@@ -947,9 +947,24 @@ export async function runRetrievalPhase(input: {
           recencyWindowMs: recentLivedExperienceConfig.recencyWindowMs,
           cap: recentLivedExperienceConfig.cap,
         });
-  const counterpartLastContacts = selectCounterpartLastContacts(
-    input.options.activityRepository?.listCounterpartContactMarks?.({ untilMs: nowMs }) ?? [],
-  );
+  // Informational only: a failed read degrades this one section to "unavailable" (null), never the
+  // turn, and never reads as an empty contact list.
+  let counterpartLastContacts: ReturnType<typeof selectCounterpartLastContacts> | null;
+  try {
+    counterpartLastContacts = selectCounterpartLastContacts(
+      input.options.activityRepository?.listCounterpartContactMarks?.({ untilMs: nowMs }) ?? [],
+    );
+  } catch (error) {
+    counterpartLastContacts = null;
+    input.options.tracer.emit("retrieval.degraded", {
+      turnId: input.turnId,
+      component: "counterpart_last_contact",
+      reason: "contact_marks_unavailable",
+      ...(input.options.tracer.includePayloads
+        ? { error: error instanceof Error ? error.message : String(error) }
+        : {}),
+    });
+  }
   const selfDecisionIntrospection =
     input.options.selfDecisionRepository === undefined
       ? []
