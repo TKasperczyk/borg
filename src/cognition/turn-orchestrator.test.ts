@@ -4709,7 +4709,9 @@ describe("TurnOrchestrator participant social profiles", () => {
       ).resolves.toMatchObject({ response: "Autonomous group turn ok." });
 
       expect(borg.stream.tail(20).some((entry) => entry.kind === "user_msg")).toBe(false);
-      expect(llm.requests.some((request) => request.budget === "frame-anomaly-classifier")).toBe(false);
+      expect(llm.requests.some((request) => request.budget === "frame-anomaly-classifier")).toBe(
+        false,
+      );
     } finally {
       await borg.close();
     }

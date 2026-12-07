@@ -613,11 +613,7 @@ export class TurnPhaseCoordinator {
       preflightAudienceEntityId === null
         ? null
         : this.options.entityRepository.get(preflightAudienceEntityId);
-    if (
-      preflightAudienceEntity?.kind === "group" &&
-      isUserTurn &&
-      batchHasUnattributedEntries
-    ) {
+    if (preflightAudienceEntity?.kind === "group" && isUserTurn && batchHasUnattributedEntries) {
       throw new CognitionError("Group-audience inbound batch entries require sender_entity_id", {
         code: "GROUP_BATCH_SENDER_REQUIRED",
       });
@@ -775,7 +771,9 @@ export class TurnPhaseCoordinator {
     const fallbackSenderEntityId =
       audienceEntity?.kind === "group" ? groupSpeakerEntityId : audienceEntityId;
     const suppliedSenderEntityId = isUserTurn
-      ? (batchEntries === null ? turnInput.senderEntityId : batchSenderEntityId)
+      ? batchEntries === null
+        ? turnInput.senderEntityId
+        : batchSenderEntityId
       : undefined;
     const currentSenderEntityId =
       batchSenderCount > 1 ? null : (suppliedSenderEntityId ?? fallbackSenderEntityId);

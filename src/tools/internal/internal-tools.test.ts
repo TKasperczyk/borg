@@ -1294,7 +1294,10 @@ describe("internal tools", () => {
         audience_label: audience,
         conversation_kind: "demo",
       });
-      const emptyPage = { ok: true, output: { records: [], remaining_count: 0, next_cursor: null } };
+      const emptyPage = {
+        ok: true,
+        output: { records: [], remaining_count: 0, next_cursor: null },
+      };
       expect(await dispatch({ session_id: emptySession.session_id })).toMatchObject(emptyPage);
       expect(
         await dispatch({ session_id: sessionId, until: new Date(0).toISOString() }),

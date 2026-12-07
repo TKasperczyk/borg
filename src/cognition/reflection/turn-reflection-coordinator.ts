@@ -174,9 +174,10 @@ export class TurnReflectionCoordinator {
     // string read as the whole input.
     if (input.isUserTurn && input.perception.affectiveSignalDegraded !== true) {
       const arrivedBodies = inboundMessageBodies(input.sourceUserEntries ?? []);
-      const moodTrigger = (
-        arrivedBodies.length === 0 ? input.userMessage : arrivedBodies
-      ).slice(0, MOOD_TRIGGER_REASON_LIMIT);
+      const moodTrigger = (arrivedBodies.length === 0 ? input.userMessage : arrivedBodies).slice(
+        0,
+        MOOD_TRIGGER_REASON_LIMIT,
+      );
 
       try {
         const nextMood = this.options.moodRepository.update(input.sessionId, {
