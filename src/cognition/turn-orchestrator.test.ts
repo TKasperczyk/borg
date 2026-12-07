@@ -2883,11 +2883,7 @@ describe("TurnOrchestrator sender attribution", () => {
       trusted: true,
     },
     { name: "mixed-sender batch", senders: [creatorName, delegateName], speaker: null },
-    {
-      name: "partially attributed batch",
-      senders: [delegateName, undefined],
-      speaker: delegateName,
-    },
+    { name: "partially attributed batch", senders: [delegateName, undefined], speaker: null },
     { name: "unattributed batch", senders: [undefined, undefined], speaker: creatorName },
   ])("presents the current sender for $name", async ({ senders, speaker, trusted, group }) => {
     const tempDir = mkdtempSync(join(tmpdir(), "borg-turn-sender-"));

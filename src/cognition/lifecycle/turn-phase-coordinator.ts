@@ -25,6 +25,7 @@ import type {
 import { buildObservedEventEmission } from "../../memory/observed-events/index.js";
 import { CognitionError } from "../../util/errors.js";
 import type { AttachmentId, EntityId, SessionId, StreamEntryId } from "../../util/ids.js";
+import { DEFAULT_SESSION_ID } from "../../util/ids.js";
 import { isCreatorInOperatorContext } from "../authority.js";
 import { isUserTurnOrigin, persistsPerception } from "../types.js";
 import {
@@ -159,7 +160,8 @@ function priorSelfThoughtProvenance(thought: PriorSelfThought): string {
     "What I sent is in the session streams. tool.stream.list browses one session by time and ",
     "tool.stream.get opens a listed record. My conversation messages are agent_msg records in ",
     "their conversation sessions. For an outbound post from a wake, I look for the tool.outbound.post ",
-    "tool_call and its tool_result in the autonomous session. I open the full result for any ",
+    `tool_call and its tool_result in the autonomous session (session_id "${DEFAULT_SESSION_ID}"). `,
+    "I open the full result for any ",
     "recorded delivery outcome. A browse answers only for the session, time window and kinds I asked for. ",
     "An empty page is silent about whether I sent something. Having no evidence that I sent something ",
     "is not evidence that I did not.",
@@ -597,13 +599,15 @@ export class TurnPhaseCoordinator {
           });
     const batchEntries = hydratedBatch?.entries ?? null;
     const batchSenderIds = batchEntries === null ? [] : distinctSenderIds(batchEntries);
-    const batchSenderCount = batchSenderIds.length;
-    const batchSenderEntityId = batchSenderCount === 1 ? batchSenderIds[0] : undefined;
     const batchHasUnattributedEntries =
       batchEntries?.some((entry) => entry.sender_entity_id == null) ?? false;
-    // A batch can name its sole known speaker, but authority requires every entry to name them.
+    // An unattributed entry beside a named sender counts as another speaker.
+    const batchSpeakerCount =
+      batchSenderIds.length + Number(batchSenderIds.length > 0 && batchHasUnattributedEntries);
+    // A batch has one speaker, and that speaker's authority, only when every entry names them.
+    const batchSenderEntityId = batchSpeakerCount === 1 ? batchSenderIds[0] : undefined;
     const authorityAllowedForSingleSender =
-      batchEntries === null || (batchSenderEntityId !== undefined && !batchHasUnattributedEntries);
+      batchEntries === null || batchSenderEntityId !== undefined;
     const preflightAudienceEntityId =
       effectiveAudience === undefined || isSelfAudience
         ? null
@@ -656,11 +660,7 @@ export class TurnPhaseCoordinator {
       responseTo: batchResponseTo,
     });
     const scalarSenderEntityId =
-      batchEntries === null
-        ? rawTurnInput.senderEntityId
-        : authorityAllowedForSingleSender
-          ? batchSenderEntityId
-          : undefined;
+      batchEntries === null ? rawTurnInput.senderEntityId : batchSenderEntityId;
     const turnInput: TurnPhaseInput = {
       userMessage: currentTurnUserInput.renderedText,
       ...(batchEntries !== null ||
@@ -776,11 +776,9 @@ export class TurnPhaseCoordinator {
         : batchSenderEntityId
       : undefined;
     const currentSenderEntityId =
-      batchSenderCount > 1 ? null : (suppliedSenderEntityId ?? fallbackSenderEntityId);
+      batchSpeakerCount > 1 ? null : (suppliedSenderEntityId ?? fallbackSenderEntityId);
     const effectiveDistinctSenderCount =
-      batchEntries === null
-        ? Number(currentSenderEntityId !== null)
-        : batchSenderCount + Number(batchSenderCount > 0 && batchHasUnattributedEntries);
+      batchEntries === null ? Number(currentSenderEntityId !== null) : batchSpeakerCount;
     const authoritySenderEntityId = authorityAllowedForSingleSender ? currentSenderEntityId : null;
     const authoritySenderEntity =
       authoritySenderEntityId === null

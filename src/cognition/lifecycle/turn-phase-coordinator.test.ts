@@ -160,6 +160,7 @@ describe("cognitionInputForTurnInput", () => {
       expect(input).toContain(
         "tool.outbound.post tool_call and its tool_result in the autonomous session",
       );
+      expect(input).toContain('in the autonomous session (session_id "default").');
       expect(input).toContain("I open the full result for any recorded delivery outcome.");
       expect(input).toContain(
         "A browse answers only for the session, time window and kinds I asked for.",
