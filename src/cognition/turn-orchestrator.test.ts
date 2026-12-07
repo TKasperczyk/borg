@@ -2861,6 +2861,8 @@ describe("TurnOrchestrator sender attribution", () => {
   const creatorRole = "creator";
   const classificationKind = "agent_authorship_claim";
   const creatorDirectiveBudget = "creator-directive-extractor";
+  const userMessage = "Here is a note for the planning session.";
+  const reply = "The note is recorded.";
 
   afterEach(async () => {
     while (tempDirs.length > 0) {
@@ -2895,7 +2897,7 @@ describe("TurnOrchestrator sender attribution", () => {
     const llm = new FakeLLMClient({
       responses: [
         createFrameAnomalyResponse({ kind: classificationKind }),
-        ...simpleSuccessfulTurnResponses("The note is recorded."),
+        ...simpleSuccessfulTurnResponses(reply),
       ],
     });
     const complete = llm.complete.bind(llm);
@@ -2937,7 +2939,6 @@ describe("TurnOrchestrator sender attribution", () => {
         sender === undefined ? undefined : entityIds.get(sender),
       );
       const expectedSpeakerId = speaker === null ? null : entityIds.get(speaker);
-      const userMessage = "Here is a note for the planning session.";
 
       const isBatch = senderIds.length > 1;
       if (isBatch) {
@@ -3012,6 +3013,54 @@ describe("TurnOrchestrator sender attribution", () => {
           activityRepository?.getByKindAndSource("user_contact", sourceEntryIds),
         ).toMatchObject({ speaker_entity_id: expectedSpeakerId });
       }
+
+      const pendingSocialAttribution = borg.workmem.load(sessionId).pending_social_attribution;
+      if (speaker === null) {
+        expect(borg.social.list()).toEqual([]);
+        expect(pendingSocialAttribution).toBeNull();
+      } else {
+        expect(borg.social.list()).toEqual([
+          expect.objectContaining({
+            entity_id: expectedSpeakerId,
+            interaction_count: 1,
+            last_interaction_at: clock.now(),
+          }),
+        ]);
+        expect(pendingSocialAttribution).toMatchObject({ entity_id: expectedSpeakerId });
+      }
+    } finally {
+      await borg.close();
+    }
+  });
+
+  it("shows the audience profile when the participant limit leaves only the speaker", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-audience-profile-"));
+    tempDirs.push(tempDir);
+    const clock = new ManualClock(1_800_000_391_000);
+    const llm = new FakeLLMClient({
+      responses: simpleSuccessfulTurnResponses(reply),
+    });
+    const borg = await openTestBorg(tempDir, llm, clock, undefined, {
+      configOverrides: { generation: { activeParticipantLimit: 1 } },
+    });
+
+    try {
+      const interaction = { provenance: { kind: "system" as const } };
+      borg.social.recordInteraction(creatorName, interaction);
+      const senderProfile = borg.social.recordInteraction(delegateName, interaction);
+      const audienceProfile = borg.social.adjustTrust(creatorName, 0.1, interaction.provenance);
+
+      await borg.turn({
+        audience: creatorName,
+        senderEntityId: senderProfile.entity_id,
+        userMessage,
+        stakes: "low",
+      });
+
+      const finalizerSystem = systemText(firstFinalizerRequest(llm.requests));
+      const profile = finalizerSystem.match(/<borg_audience_profile>\n([^\n]*)/)?.[1];
+      expect(profile).toContain(`Talking to: trust=${audienceProfile.trust.toFixed(2)}`);
+      expect(borg.social.getProfile(creatorName)).toEqual(audienceProfile);
     } finally {
       await borg.close();
     }

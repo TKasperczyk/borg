@@ -15,7 +15,7 @@ const PENDING_TRAIT_ATTRIBUTION_TTL_MS = PENDING_SOCIAL_ATTRIBUTION_TTL_MS;
 const TRAIT_ATTRIBUTION_POSITIVE_VALENCE_THRESHOLD = 0.2;
 
 export type AttributionLifecycleServiceOptions = {
-  socialRepository: Pick<SocialRepository, "attachSentiment" | "getProfile">;
+  socialRepository: Pick<SocialRepository, "attachSentiment">;
   traitsRepository: Pick<TraitsRepository, "reinforce">;
   episodicRepository: Pick<EpisodicRepository, "findBySourceStreamIdsContaining">;
   clock: Clock;
@@ -24,7 +24,7 @@ export type AttributionLifecycleServiceOptions = {
 export type AttributionLifecycleInput = {
   isUserTurn: boolean;
   audienceEntityId: EntityId | null;
-  socialEntityId?: EntityId | null;
+  socialEntityId: EntityId | null;
   perception: PerceptionResult;
   pendingSocialAttribution: PendingSocialAttribution | null;
   pendingTraitAttribution: PendingTraitAttribution | null;
@@ -60,17 +60,17 @@ export class AttributionLifecycleService {
     let pendingSocialAttribution = input.pendingSocialAttribution;
     let pendingTraitAttribution = input.pendingTraitAttribution;
     let audienceProfile = input.audienceProfile;
+    const socialEntityId = input.socialEntityId;
 
     if (input.isUserTurn && pendingSocialAttribution !== null) {
       const nowMs = this.options.clock.now();
       const expired =
         nowMs - pendingSocialAttribution.turn_completed_ts > PENDING_SOCIAL_ATTRIBUTION_TTL_MS;
-      const audienceEntityId = input.socialEntityId ?? input.audienceEntityId;
 
       if (
         expired ||
-        audienceEntityId === null ||
-        pendingSocialAttribution.entity_id !== audienceEntityId
+        socialEntityId === null ||
+        pendingSocialAttribution.entity_id !== socialEntityId
       ) {
         await input.streamWriter.append({
           kind: "internal_event",
@@ -79,7 +79,7 @@ export class AttributionLifecycleService {
             reason: expired ? "expired" : "audience_mismatch",
             pending_entity_id: pendingSocialAttribution.entity_id,
             current_audience_entity_id: input.audienceEntityId,
-            current_social_entity_id: audienceEntityId,
+            current_social_entity_id: socialEntityId,
             turn_completed_ts: pendingSocialAttribution.turn_completed_ts,
             agent_response_summary: pendingSocialAttribution.agent_response_summary,
           },
@@ -90,11 +90,13 @@ export class AttributionLifecycleService {
         // mode is a contract placeholder, not observed evidence.
       } else {
         try {
-          this.options.socialRepository.attachSentiment(pendingSocialAttribution.interaction_id, {
-            valence: input.perception.affectiveSignal.valence,
-            now: nowMs,
-          });
-          audienceProfile = this.options.socialRepository.getProfile(audienceEntityId);
+          const updatedProfile = this.options.socialRepository.attachSentiment(
+            pendingSocialAttribution.interaction_id,
+            { valence: input.perception.affectiveSignal.valence, now: nowMs },
+          );
+          if (socialEntityId === input.audienceEntityId) {
+            audienceProfile = updatedProfile;
+          }
           pendingSocialAttribution = null;
         } catch (error) {
           await input.onHookFailure("social_update", error);

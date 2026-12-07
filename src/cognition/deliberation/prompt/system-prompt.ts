@@ -58,7 +58,7 @@ import {
 } from "../../../util/relative-time.js";
 import { utf16SafePrefixEnd } from "../../../util/utf16-boundary.js";
 import { formatUtcDayBoundary, utcDayKey } from "../../../util/utc-day.js";
-import { DEFAULT_SESSION_ID } from "../../../util/ids.js";
+import { DEFAULT_SESSION_ID, type EntityId } from "../../../util/ids.js";
 import { epochMsToIso } from "../../../util/iso-instant.js";
 import {
   formatReflectionDuration,
@@ -1264,7 +1264,11 @@ function buildUntrustedBasePromptSections(
     },
     {
       tag: "borg_audience_profile",
-      content: summarizeParticipantProfiles(context.participantProfiles, context.audienceProfile),
+      content: summarizeParticipantProfiles(
+        context.participantProfiles,
+        context.audienceProfile,
+        context.audienceEntityId,
+      ),
     },
     {
       tag: "borg_thread_roster",
@@ -3347,13 +3351,19 @@ function summarizeParticipantProfileLine(participant: ParticipantProfileContext)
 function summarizeParticipantProfiles(
   participants: readonly ParticipantProfileContext[] | undefined,
   audienceProfile: SocialProfile | null | undefined,
+  audienceEntityId: EntityId | null | undefined,
 ): string | null {
   if (participants === undefined || participants.length === 0) {
     return summarizeSingleAudienceProfile(audienceProfile);
   }
 
   if (participants.length === 1) {
-    return summarizeSingleAudienceProfile(participants[0]?.profile ?? audienceProfile);
+    const participant = participants[0];
+    const profile =
+      audienceEntityId == null || participant?.entityId === audienceEntityId
+        ? (participant?.profile ?? audienceProfile)
+        : audienceProfile;
+    return summarizeSingleAudienceProfile(profile);
   }
 
   return [

@@ -200,8 +200,6 @@ export class TurnReflectionCoordinator {
     let interactionRecord: ReturnType<SocialRepository["recordInteractionWithId"]> | null = null;
     if (input.socialInteractionEntityId !== null) {
       try {
-        // The lifecycle passes the current speaker for group channels, so
-        // participant sentiment does not collapse onto the abstract group.
         interactionRecord = this.options.socialRepository.recordInteractionWithId(
           input.socialInteractionEntityId,
           {

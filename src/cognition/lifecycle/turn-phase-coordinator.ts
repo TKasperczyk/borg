@@ -741,12 +741,6 @@ export class TurnPhaseCoordinator {
             ? null
             : this.options.socialRepository.getProfile(resolvedAudienceEntityId);
 
-        // In a group channel the social exchange belongs to the current speaker,
-        // not to the abstract channel entity. Updating the group too is deferred.
-        const resolvedSocialInteractionEntityId =
-          resolvedAudienceEntity?.kind === "group"
-            ? (turnInput.senderEntityId ?? null)
-            : resolvedAudienceEntityId;
         const resolvedGroupSpeakerEntityId =
           resolvedAudienceEntity?.kind === "group" ? (turnInput.senderEntityId ?? null) : null;
         const resolvedGroupSpeakerDisplayName =
@@ -759,7 +753,6 @@ export class TurnPhaseCoordinator {
           audienceEntityId: resolvedAudienceEntityId,
           audienceEntity: resolvedAudienceEntity,
           audienceProfile: resolvedAudienceProfile,
-          socialInteractionEntityId: resolvedSocialInteractionEntityId,
           groupSpeakerEntityId: resolvedGroupSpeakerEntityId,
           groupSpeakerDisplayName: resolvedGroupSpeakerDisplayName,
         };
@@ -770,7 +763,6 @@ export class TurnPhaseCoordinator {
     const audienceEntityId = audienceResolution.audienceEntityId;
     const audienceEntity = audienceResolution.audienceEntity;
     let audienceProfile = audienceResolution.audienceProfile;
-    const socialInteractionEntityId = audienceResolution.socialInteractionEntityId;
     const groupSpeakerEntityId = audienceResolution.groupSpeakerEntityId;
     const groupSpeakerDisplayName = audienceResolution.groupSpeakerDisplayName;
     const sessionAudienceRole = sessionRecord?.audience_role ?? "participant";
@@ -884,7 +876,7 @@ export class TurnPhaseCoordinator {
     const attributionResult = await this.options.attributionLifecycleService.settle({
       isUserTurn,
       audienceEntityId,
-      socialEntityId: socialInteractionEntityId,
+      socialEntityId: currentSenderEntityId,
       perception,
       pendingSocialAttribution: workingMemory.pending_social_attribution,
       pendingTraitAttribution: workingMemory.pending_trait_attribution,
@@ -993,7 +985,7 @@ export class TurnPhaseCoordinator {
       activeParticipants,
       this.options.socialRepository,
     );
-    if (activeParticipants.length > 0) {
+    if (audienceEntity?.kind === "group" && activeParticipants.length > 0) {
       audienceProfile = audienceProfileForParticipants(participantProfiles, audienceEntityId);
     }
 
@@ -1397,7 +1389,7 @@ export class TurnPhaseCoordinator {
       audienceEntityId,
       audienceIsGroup: audienceEntity?.kind === "group",
       senderEntityId: turnInput.senderEntityId ?? null,
-      socialInteractionEntityId,
+      socialInteractionEntityId: currentSenderEntityId,
       pendingSocialAttribution,
       suppressionSet,
       isUserTurn,

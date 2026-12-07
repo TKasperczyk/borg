@@ -16,6 +16,7 @@ const entityId = "entity_alice" as EntityId;
 const otherEntityId = "entity_bob" as EntityId;
 const streamEntryId = "stream_entry_1" as StreamEntryId;
 const episodeId = "episode_1" as EpisodeId;
+const interactionId = 42;
 
 function makePerception(valence: number, degraded = false): PerceptionResult {
   return {
@@ -75,15 +76,19 @@ function makeStreamWriter() {
 }
 
 describe("AttributionLifecycleService", () => {
-  it("attaches matching social sentiment and clears pending attribution", async () => {
+  it.each([
+    { name: "the audience", socialEntityId: entityId },
+    { name: "a different speaker", socialEntityId: otherEntityId },
+    { name: "no resolved speaker", socialEntityId: null },
+  ])("settles pending social sentiment with $name", async ({ socialEntityId }) => {
     const clock = new ManualClock(2_000);
-    const refreshedProfile = makeProfile();
-    const attachSentiment = vi.fn();
-    const getProfile = vi.fn(() => refreshedProfile);
+    const pendingEntityId = socialEntityId ?? entityId;
+    const audienceProfile = makeProfile();
+    const refreshedProfile = { ...audienceProfile, entity_id: pendingEntityId };
+    const attachSentiment = vi.fn(() => refreshedProfile);
     const service = new AttributionLifecycleService({
       socialRepository: {
         attachSentiment,
-        getProfile,
       },
       traitsRepository: {
         reinforce: vi.fn(),
@@ -94,31 +99,45 @@ describe("AttributionLifecycleService", () => {
       clock,
     });
     const pending: PendingSocialAttribution = {
-      entity_id: entityId,
-      interaction_id: 42,
+      entity_id: pendingEntityId,
+      interaction_id: interactionId,
       agent_response_summary: "summary",
       turn_completed_ts: 1_500,
     };
     const { appended, streamWriter } = makeStreamWriter();
+    const perception = makePerception(0.7);
 
     const result = await service.settle({
       isUserTurn: true,
       audienceEntityId: entityId,
-      perception: makePerception(0.7),
+      socialEntityId,
+      perception,
       pendingSocialAttribution: pending,
       pendingTraitAttribution: null,
-      audienceProfile: null,
+      audienceProfile,
       streamWriter,
       onHookFailure: vi.fn(),
     });
 
-    expect(attachSentiment).toHaveBeenCalledWith(42, {
-      valence: 0.7,
-      now: 2_000,
-    });
     expect(result.pendingSocialAttribution).toBeNull();
-    expect(result.audienceProfile).toBe(refreshedProfile);
-    expect(appended).toEqual([]);
+    expect(result.audienceProfile).toBe(
+      socialEntityId === entityId ? refreshedProfile : audienceProfile,
+    );
+    if (socialEntityId === null) {
+      expect(attachSentiment).not.toHaveBeenCalled();
+      expect(appended).toMatchObject([
+        {
+          kind: "internal_event",
+          content: { kind: "social_attribution_drop", current_social_entity_id: null },
+        },
+      ]);
+    } else {
+      expect(attachSentiment).toHaveBeenCalledWith(interactionId, {
+        valence: perception.affectiveSignal.valence,
+        now: clock.now(),
+      });
+      expect(appended).toEqual([]);
+    }
   });
 
   it("keeps social attribution pending when affective signal is degraded", async () => {
@@ -126,7 +145,6 @@ describe("AttributionLifecycleService", () => {
     const service = new AttributionLifecycleService({
       socialRepository: {
         attachSentiment,
-        getProfile: vi.fn(),
       },
       traitsRepository: {
         reinforce: vi.fn(),
@@ -138,7 +156,7 @@ describe("AttributionLifecycleService", () => {
     });
     const pending: PendingSocialAttribution = {
       entity_id: entityId,
-      interaction_id: 42,
+      interaction_id: interactionId,
       agent_response_summary: "summary",
       turn_completed_ts: 1_500,
     };
@@ -147,6 +165,7 @@ describe("AttributionLifecycleService", () => {
     const result = await service.settle({
       isUserTurn: true,
       audienceEntityId: entityId,
+      socialEntityId: entityId,
       perception: makePerception(0, true),
       pendingSocialAttribution: pending,
       pendingTraitAttribution: null,
@@ -163,7 +182,6 @@ describe("AttributionLifecycleService", () => {
     const service = new AttributionLifecycleService({
       socialRepository: {
         attachSentiment: vi.fn(),
-        getProfile: vi.fn(),
       },
       traitsRepository: {
         reinforce: vi.fn(),
@@ -185,6 +203,7 @@ describe("AttributionLifecycleService", () => {
     const result = await service.settle({
       isUserTurn: true,
       audienceEntityId: entityId,
+      socialEntityId: entityId,
       perception: makePerception(0.7),
       pendingSocialAttribution: null,
       pendingTraitAttribution: pending,
@@ -216,7 +235,6 @@ describe("AttributionLifecycleService", () => {
     const service = new AttributionLifecycleService({
       socialRepository: {
         attachSentiment: vi.fn(),
-        getProfile: vi.fn(),
       },
       traitsRepository: {
         reinforce,
@@ -238,6 +256,7 @@ describe("AttributionLifecycleService", () => {
     const result = await service.settle({
       isUserTurn: true,
       audienceEntityId: entityId,
+      socialEntityId: entityId,
       perception: makePerception(0.7),
       pendingSocialAttribution: null,
       pendingTraitAttribution: pending,
@@ -257,7 +276,6 @@ describe("AttributionLifecycleService", () => {
     const service = new AttributionLifecycleService({
       socialRepository: {
         attachSentiment: vi.fn(),
-        getProfile: vi.fn(),
       },
       traitsRepository: {
         reinforce,
@@ -279,6 +297,7 @@ describe("AttributionLifecycleService", () => {
     const result = await service.settle({
       isUserTurn: true,
       audienceEntityId: entityId,
+      socialEntityId: entityId,
       perception: makePerception(0, true),
       pendingSocialAttribution: null,
       pendingTraitAttribution: pending,
