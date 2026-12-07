@@ -298,6 +298,7 @@ export const correctionTargetIdKindDescriptors = [
   { kind: "goal", prefix: goalIdHelpers.prefix, parse: parseGoalId },
   { kind: "trait", prefix: traitIdHelpers.prefix, parse: parseTraitId },
   { kind: "commitment", prefix: commitmentIdHelpers.prefix, parse: parseCommitmentId },
+  { kind: "relational_slot", prefix: relationalSlotIdHelpers.prefix, parse: parseRelationalSlotId },
   { kind: "open_question", prefix: openQuestionIdHelpers.prefix, parse: parseOpenQuestionId },
 ] as const satisfies readonly IdKindDescriptor<string, string>[];
 

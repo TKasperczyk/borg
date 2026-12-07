@@ -54,6 +54,7 @@ describe("ids", () => {
       { kind: "goal", prefix: "goal_" },
       { kind: "trait", prefix: "trt_" },
       { kind: "commitment", prefix: "cmt_" },
+      { kind: "relational_slot", prefix: "rslot_" },
       { kind: "open_question", prefix: "oq_" },
     ]);
   });

@@ -63,7 +63,6 @@ import type {
   AppendBacklogTerminalResult,
   ChatResponseCatchUpWorker,
   FindTerminalCoveringEntryResult,
-  IngestionResult,
   SealPendingBacklogInput,
   SealStaleBacklogInput,
 } from "../cognition/ingestion/index.js";
@@ -95,7 +94,11 @@ import type {
   BorgEpisodeGetOptions,
   BorgEpisodeSearchOptions,
 } from "./types.js";
-import type { AutobiographicalRecallCaps } from "./public-facade.js";
+import type {
+  AutobiographicalRecallCaps,
+  BorgCommitmentAddInput,
+  BorgEpisodicFacade as PublicEpisodicFacade,
+} from "./public-facade.js";
 import type {
   AutobiographicalRecallInput,
   AutobiographicalRecallResult,
@@ -152,7 +155,7 @@ export type BorgEpisodicFacade = {
     session?: SessionId;
     bypassSalienceGate?: boolean;
   }) => Promise<ExtractFromStreamResult>;
-  ingest: (options?: { session?: SessionId }) => Promise<IngestionResult>;
+  ingest: PublicEpisodicFacade["ingest"];
   list: (...args: Parameters<EpisodicRepository["list"]>) => ReturnType<EpisodicRepository["list"]>;
   listAll: () => ReturnType<EpisodicRepository["listAll"]>;
   listRecentForSession: (
@@ -475,20 +478,7 @@ export type BorgSemanticFacade = {
 };
 
 export type BorgCommitmentsFacade = {
-  add: (input: {
-    type: Parameters<CommitmentRepository["add"]>[0]["type"];
-    kind?: Parameters<CommitmentRepository["add"]>[0]["kind"];
-    enforcementClass?: Parameters<CommitmentRepository["add"]>[0]["enforcementClass"];
-    criticalDomain?: Parameters<CommitmentRepository["add"]>[0]["criticalDomain"];
-    directiveFamily: string;
-    directive: string;
-    priority: number;
-    madeTo?: string | null;
-    audience?: string | null;
-    about?: string | null;
-    provenance: Provenance;
-    expiresAt?: number | null;
-  }) => BorgCommitmentWithDisclosure;
+  add: (input: BorgCommitmentAddInput) => BorgCommitmentWithDisclosure;
   get: (...args: Parameters<CommitmentRepository["get"]>) => BorgCommitmentWithDisclosure | null;
   revoke: (
     ...args: Parameters<CommitmentRepository["revoke"]>
@@ -627,6 +617,8 @@ export type BorgCorrectionFacade = {
 export type BorgActionsFacade = ActionRepository;
 
 export type BorgRelationalSlotsFacade = {
+  get: RelationalSlotRepository["get"];
+  setState: RelationalSlotRepository["setState"];
   list: (
     ...args: Parameters<RelationalSlotRepository["list"]>
   ) => ReturnType<RelationalSlotRepository["list"]>;

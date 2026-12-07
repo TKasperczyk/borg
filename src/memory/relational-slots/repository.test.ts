@@ -7,6 +7,80 @@ import { relationalSlotMigrations } from "./migrations.js";
 import { RelationalSlotRepository } from "./repository.js";
 
 describe("relational slot repository", () => {
+  it("keeps a revoked slot revoked when only alternate evidence is replayed", () => {
+    const db = openDatabase(":memory:", { migrations: relationalSlotMigrations });
+    const repo = new RelationalSlotRepository({ db, clock: new ManualClock(1_000) });
+    const original = {
+      subject_entity_id: createEntityId(),
+      slot_key: "flight.seat",
+      asserted_value: "Window",
+      source_stream_entry_ids: [createStreamEntryId()],
+    };
+
+    try {
+      const { slot } = repo.applyAssertion(original);
+      repo.applyAssertion({
+        ...original,
+        asserted_value: "Aisle",
+        source_stream_entry_ids: [createStreamEntryId()],
+        confirmation: "explicit",
+      });
+      const revoked = repo.setState(slot.id, "revoked");
+      expect(revoked?.alternate_values).toEqual([
+        {
+          value: original.asserted_value,
+          evidence_stream_entry_ids: original.source_stream_entry_ids,
+        },
+      ]);
+      expect(repo.applyAssertion(original).slot).toEqual(revoked);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("uses only fresh evidence when re-establishing a revoked slot", () => {
+    const db = openDatabase(":memory:", { migrations: relationalSlotMigrations });
+    const repo = new RelationalSlotRepository({ db, clock: new ManualClock(1_000) });
+    const first = createStreamEntryId();
+    const second = createStreamEntryId();
+    const original = {
+      subject_entity_id: createEntityId(),
+      slot_key: "flight.seat",
+      asserted_value: "Window",
+      source_stream_entry_ids: [first],
+    };
+
+    try {
+      const { slot } = repo.applyAssertion(original);
+      const revoked = repo.setState(slot.id, "revoked");
+      expect(repo.applyAssertion({ ...original, confirmation: "explicit" }).slot).toEqual(revoked);
+      expect(
+        repo.applyNegation({
+          subject_entity_id: original.subject_entity_id,
+          slot_key: original.slot_key,
+          rejected_value: original.asserted_value,
+          source_stream_entry_ids: [first],
+        }),
+      ).toBeNull();
+      expect(
+        repo.applyAssertion({
+          ...original,
+          asserted_value: "Aisle",
+          source_stream_entry_ids: [first, second],
+        }).slot,
+      ).toMatchObject({
+        id: slot.id,
+        state: "established",
+        value: "Aisle",
+        evidence_stream_entry_ids: [second],
+        alternate_values: [],
+        contradicted_by_stream_entry_ids: [],
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   it("establishes slots and quarantines on the third distinct value", () => {
     const db = openDatabase(":memory:", {
       migrations: relationalSlotMigrations,

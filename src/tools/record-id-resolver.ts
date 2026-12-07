@@ -54,6 +54,11 @@ export const RECORD_ID_STORES = {
     column: "id",
     timestamp: "created_at",
   },
+  relational_slot: {
+    helper: ids.relationalSlotIdHelpers,
+    table: "relational_slots",
+    column: "id",
+  },
   autobiographical_period: {
     helper: ids.autobiographicalPeriodIdHelpers,
     table: "autobiographical_periods",

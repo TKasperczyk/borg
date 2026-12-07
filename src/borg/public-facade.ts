@@ -139,6 +139,7 @@ import type {
   GrowthMarkerId,
   MaintenanceRunId,
   OpenQuestionId,
+  RelationalSlotId,
   SemanticEdgeId,
   SemanticNodeId,
   SessionId,
@@ -276,7 +277,11 @@ export type BorgEpisodicFacade = {
     session?: SessionId;
     bypassSalienceGate?: boolean;
   }): Promise<BorgExtractFromStreamResult>;
-  ingest(options?: { session?: SessionId }): Promise<IngestionResult>;
+  ingest(options?: {
+    session?: SessionId;
+    minEntriesThreshold?: number;
+    maxEntries?: number;
+  }): Promise<IngestionResult>;
   list(options?: EpisodeListOptions): Promise<EpisodeListResult>;
   listAll(): Promise<Episode[]>;
   listRecentForSession(options: {
@@ -871,6 +876,7 @@ export type BorgCommitmentAddInput = {
   about?: string | null;
   provenance: Provenance;
   expiresAt?: number | null;
+  sourceStreamEntryIds?: readonly StreamEntryId[];
 };
 
 export type BorgCommitmentListOptions = {
@@ -1042,6 +1048,7 @@ export type BorgCorrectionTargetType =
   | "goal"
   | "trait"
   | "commitment"
+  | "relational_slot"
   | "open_question";
 
 export type BorgForgetResult = {
@@ -1074,6 +1081,8 @@ export type BorgCorrectionFacade = {
 };
 
 export type BorgRelationalSlotsFacade = {
+  get(id: RelationalSlotId): RelationalSlot | null;
+  setState(id: RelationalSlotId | string, state: RelationalSlotState): RelationalSlot | null;
   list(options?: {
     subjectEntityId?: EntityId;
     states?: readonly RelationalSlotState[];

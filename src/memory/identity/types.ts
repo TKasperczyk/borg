@@ -10,6 +10,7 @@ export const IDENTITY_RECORD_TYPES = [
   "goal",
   "trait",
   "commitment",
+  "relational_slot",
   "autobiographical_period",
   "growth_marker",
   "open_question",

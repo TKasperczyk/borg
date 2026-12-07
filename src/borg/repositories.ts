@@ -626,6 +626,7 @@ export async function buildBorgRepositories(
     entityRepository,
     commitmentRepository,
     sourceStreamAudienceDisclosureResolver,
+    relationalSlotRepository,
     reviewQueueRepository: createdReviewQueueRepository,
     identityService,
     identityEventRepository,

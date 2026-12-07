@@ -5,7 +5,12 @@ import {
 } from "../memory/self/resolution-corrections.js";
 import { isPlainRecord } from "../util/guards.js";
 import type { JsonValue } from "../util/json-value.js";
-import { correctionTargetIdKindDescriptors, type EntityId, type EpisodeId } from "../util/ids.js";
+import {
+  correctionTargetIdKindDescriptors,
+  type EntityId,
+  type EpisodeId,
+  type RelationalSlotId,
+} from "../util/ids.js";
 import { SystemClock, type Clock } from "../util/clock.js";
 import type { Config } from "../config/index.js";
 import type { SqliteDatabase } from "../storage/sqlite/index.js";
@@ -48,6 +53,7 @@ import {
   type MemoryDisclosureLabel,
 } from "../retrieval/index.js";
 import type { SocialRepository } from "../memory/social/index.js";
+import type { RelationalSlotRepository } from "../memory/relational-slots/index.js";
 import {
   GoalsRepository,
   OpenQuestionsRepository,
@@ -285,6 +291,7 @@ export type CorrectionServiceOptions = {
   socialRepository: SocialRepository;
   entityRepository: EntityRepository;
   commitmentRepository: CommitmentRepository;
+  relationalSlotRepository: RelationalSlotRepository;
   sourceStreamAudienceDisclosureResolver?: SourceStreamAudienceDisclosureResolver;
   reviewQueueRepository: ReviewQueueRepository;
   identityService: IdentityService;
@@ -298,7 +305,19 @@ export class CorrectionService {
     this.clock = options.clock ?? new SystemClock();
   }
 
-  private async resolveTargetMetadata(target: ParsedCorrectionTarget): Promise<{
+  private requireRelationalSlot(id: RelationalSlotId) {
+    const slot = this.options.relationalSlotRepository.get(id);
+    if (slot === null) {
+      throw new StorageError(`Unknown relational slot id: ${id}`, {
+        code: "RELATIONAL_SLOT_NOT_FOUND",
+      });
+    }
+    return slot;
+  }
+
+  private async resolveTargetMetadata(
+    target: Exclude<ParsedCorrectionTarget, { type: "relational_slot" }>,
+  ): Promise<{
     targetLabel: string;
     audienceEntityId: EntityId | null;
     originAudienceEntityIds?: EntityId[];
@@ -620,6 +639,25 @@ export class CorrectionService {
         this.options.commitmentRepository.revoke(target.id, reason, MANUAL_PROVENANCE);
         break;
       }
+      case "relational_slot": {
+        const revoke = this.options.db.transaction(() => {
+          const current = this.requireRelationalSlot(target.id);
+          if (current.state === "revoked") return;
+
+          const next = this.options.relationalSlotRepository.setState(target.id, "revoked");
+          this.options.identityEventRepository.record({
+            record_type: "relational_slot",
+            record_id: target.id,
+            action: "forget",
+            old_value: toIdentityJsonValue(current),
+            new_value: toIdentityJsonValue(next),
+            reason,
+            provenance: MANUAL_PROVENANCE,
+          });
+        });
+        revoke.immediate();
+        break;
+      }
       case "open_question": {
         const current = this.options.openQuestionsRepository.get(target.id);
 
@@ -798,6 +836,16 @@ export class CorrectionService {
           }),
         };
       }
+      case "relational_slot": {
+        return {
+          target_type: "relational_slot",
+          record: this.requireRelationalSlot(target.id),
+          identity_events: this.options.identityService.listEvents({
+            recordType: "relational_slot",
+            recordId: target.id,
+          }),
+        };
+      }
       case "open_question": {
         const record = this.options.openQuestionsRepository.get(target.id);
 
@@ -941,6 +989,12 @@ export class CorrectionService {
     }
 
     const target = parseTarget(id);
+
+    if (target.type === "relational_slot") {
+      throw new StorageError(`Relational slot corrections are applied with forget: ${id}`, {
+        code: "RELATIONAL_SLOT_CORRECTION_UNSUPPORTED",
+      });
+    }
 
     if (target.type === "semantic_edge") {
       throw new StorageError(

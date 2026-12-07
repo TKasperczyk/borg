@@ -822,8 +822,8 @@ export function createBorgFacades(deps: BorgDependencies): BorgFacades {
           bypassSalienceGate: options.bypassSalienceGate,
         });
       },
-      ingest: (options = {}) =>
-        deps.streamIngestionCoordinator?.ingest(options.session ?? DEFAULT_SESSION_ID) ??
+      ingest: ({ session = DEFAULT_SESSION_ID, ...ingestOptions } = {}) =>
+        deps.streamIngestionCoordinator?.ingest(session, ingestOptions) ??
         Promise.resolve({ ran: false, processedEntries: 0 }),
       list: (...args) => deps.episodicRepository.list(...args),
       listAll: () => deps.episodicRepository.listAll(),
@@ -1182,6 +1182,8 @@ export function createBorgFacades(deps: BorgDependencies): BorgFacades {
       },
     },
     relationalSlots: {
+      get: (...args) => deps.relationalSlotRepository.get(...args),
+      setState: (...args) => deps.relationalSlotRepository.setState(...args),
       list: (...args) => deps.relationalSlotRepository.list(...args),
       countByState: () => deps.relationalSlotRepository.countByState(),
     },
@@ -1211,6 +1213,7 @@ export function createBorgFacades(deps: BorgDependencies): BorgFacades {
                 : deps.entityRepository.resolve(input.about),
             provenance: input.provenance,
             expiresAt: input.expiresAt ?? null,
+            sourceStreamEntryIds: input.sourceStreamEntryIds,
           }),
         ),
       get: (id) => {

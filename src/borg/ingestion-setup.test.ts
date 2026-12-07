@@ -8,6 +8,7 @@ import { FakeLLMClient } from "../llm/test-support/fake-client.js";
 import { EpisodicExtractor } from "../memory/episodic/extractor.js";
 import { createTestConfig, TestEmbeddingClient } from "../offline/test-support.js";
 import { StreamWriter } from "../stream/index.js";
+import { createSessionId, DEFAULT_SESSION_ID } from "../util/ids.js";
 import type { BorgDependencies } from "./types.js";
 
 describe("ingestion setup failure reporting", () => {
@@ -38,7 +39,7 @@ describe("ingestion setup failure reporting", () => {
       const sqliteClose = vi.spyOn(deps.sqlite, "close");
       try {
         await expect(
-          deps.streamIngestionCoordinator!.ingest(entry.session_id, { minEntriesThreshold: 1 }),
+          borg.episodic.ingest({ session: entry.session_id, minEntriesThreshold: 1 }),
         ).resolves.toMatchObject({ error: original });
         expect(log).toHaveBeenCalled();
         await expect(borg.close()).rejects.toThrow(AggregateError);
@@ -54,4 +55,28 @@ describe("ingestion setup failure reporting", () => {
       }
     },
   );
+});
+
+it("forwards the session and ingestion limits through the episodic facade", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "borg-ingest-options-"));
+  const borg = await Borg.open({
+    config: createTestConfig({ dataDir }),
+    embeddingDimensions: 4,
+    embeddingClient: new TestEmbeddingClient(),
+    llmClient: new FakeLLMClient(),
+  });
+  try {
+    const { deps } = borg as unknown as { deps: BorgDependencies };
+    const result = { ran: false, processedEntries: 0 };
+    const ingest = vi.spyOn(deps.streamIngestionCoordinator!, "ingest").mockResolvedValue(result);
+    const session = createSessionId();
+    const options = { minEntriesThreshold: 1, maxEntries: 3 };
+    await expect(borg.episodic.ingest({ session, ...options })).resolves.toBe(result);
+    expect(ingest).toHaveBeenLastCalledWith(session, options);
+    await borg.episodic.ingest();
+    expect(ingest).toHaveBeenLastCalledWith(DEFAULT_SESSION_ID, {});
+  } finally {
+    await borg.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
 });

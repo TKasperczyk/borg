@@ -567,6 +567,11 @@ export {
   type RetrievalSharedOptions,
 } from "./retrieval/index.js";
 export {
+  isMemoryDisclosureLabelVisibleToAnyAudience,
+  memoryDisclosureLabelFromMetadata,
+} from "./memory/common/disclosure-label.js";
+export {
+  ABORTED_TURN_EVENT,
   NARRATIVE_STREAM_ENTRY_KINDS,
   QUARANTINED_USER_ENTRY_EVENT,
   STREAM_CONVERSATION_TYPES,

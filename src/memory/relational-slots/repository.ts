@@ -400,23 +400,31 @@ export class RelationalSlotRepository {
         parsed.name_provenance,
       );
 
-      if (current === null) {
+      if (current === null || current.state === "revoked") {
+        const retiredEvidence = new Set([
+          ...(current?.evidence_stream_entry_ids ?? []),
+          ...(current?.contradicted_by_stream_entry_ids ?? []),
+          ...(current?.alternate_values.flatMap((alt) => alt.evidence_stream_entry_ids) ?? []),
+        ]);
+        const evidence = parsed.source_stream_entry_ids.filter((id) => !retiredEvidence.has(id));
+        if (current !== null && evidence.length === 0) return buildResult(current, current);
+
         const slot = relationalSlotSchema.parse({
-          id: createRelationalSlotId(),
+          id: current?.id ?? createRelationalSlotId(),
           subject_entity_id: parsed.subject_entity_id,
           slot_key: parsed.slot_key,
           value: parsed.asserted_value,
           state: parsed.confirmation === "assistant_seeded" ? "quarantined" : "established",
-          evidence_stream_entry_ids: parsed.source_stream_entry_ids,
+          evidence_stream_entry_ids: evidence,
           contradicted_by_stream_entry_ids: [],
           alternate_values: [],
           name_provenance: assertionNameProvenance,
-          created_at: nowMs,
+          created_at: current?.created_at ?? nowMs,
           updated_at: nowMs,
         });
 
         this.upsert(slot);
-        return buildResult(null, slot);
+        return buildResult(current, slot);
       }
 
       let next = current;
@@ -472,9 +480,7 @@ export class RelationalSlotRepository {
               ? "quarantined"
               : current.state === "established"
                 ? "contested"
-                : current.state === "revoked"
-                  ? "established"
-                  : current.state,
+                : current.state,
           name_provenance: strongerNameProvenance(current.name_provenance, assertionNameProvenance),
           alternate_values: alternateValues,
           contradicted_by_stream_entry_ids: uniqueStreamEntryIds([
@@ -505,7 +511,7 @@ export class RelationalSlotRepository {
     return this.runSlotWrite(() => {
       const current = this.findBySubjectAndKey(parsed.subject_entity_id, parsed.slot_key);
 
-      if (current === null) {
+      if (current === null || current.state === "revoked") {
         return null;
       }
 

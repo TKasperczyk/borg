@@ -14,7 +14,7 @@ import {
   createSemanticNodeFixture,
 } from "../offline/test-support.js";
 import { FixedClock } from "../util/clock.js";
-import { createEntityId } from "../util/ids.js";
+import { createEntityId, createRelationalSlotId, createStreamEntryId } from "../util/ids.js";
 import { CorrectionService, type CorrectionServiceOptions } from "./service.js";
 
 class TestEmbeddingClient implements EmbeddingClient {
@@ -48,6 +48,7 @@ function createHarnessCorrectionService(
     socialRepository: harness.socialRepository,
     entityRepository: harness.entityRepository,
     commitmentRepository: harness.commitmentRepository,
+    relationalSlotRepository: harness.relationalSlotRepository,
     reviewQueueRepository: harness.reviewQueueRepository,
     identityService: harness.identityService,
     identityEventRepository: overrides.identityEventRepository ?? harness.identityEventRepository,
@@ -81,6 +82,62 @@ describe("correction service", () => {
   afterEach(async () => {
     while (tempDirs.length > 0) {
       rmSync(tempDirs.pop() as string, { recursive: true, force: true });
+    }
+  });
+
+  it("revokes relational slots with one manual audit event and exposes their evidence in why", async () => {
+    const harness = await createOfflineTestHarness();
+    try {
+      const correction = createHarnessCorrectionService(harness);
+      const missingId = createRelationalSlotId();
+      await expect(correction.forget(missingId)).rejects.toMatchObject({
+        code: "RELATIONAL_SLOT_NOT_FOUND",
+      });
+      await expect(correction.why(missingId)).rejects.toMatchObject({
+        code: "RELATIONAL_SLOT_NOT_FOUND",
+      });
+
+      const subject = harness.entityRepository.resolve("Sam");
+      const evidenceId = createStreamEntryId();
+      harness.relationalSlotRepository.applyAssertion({
+        subject_entity_id: subject,
+        slot_key: "favorite_drink",
+        asserted_value: "Jasmine tea",
+        source_stream_entry_ids: [evidenceId],
+      });
+      const [slot] = harness.relationalSlotRepository.list({ subjectEntityId: subject });
+      await expect(correction.correct(slot!.id, { value: "Mint tea" })).rejects.toMatchObject({
+        code: "RELATIONAL_SLOT_CORRECTION_UNSUPPORTED",
+      });
+      const failure = new Error("audit write failed");
+      vi.spyOn(harness.identityEventRepository, "record").mockImplementationOnce(() => {
+        throw failure;
+      });
+      await expect(correction.forget(slot!.id)).rejects.toBe(failure);
+      expect(harness.relationalSlotRepository.get(slot!.id)?.state).toBe("established");
+      await expect(correction.forget(slot!.id)).resolves.toMatchObject({
+        id: slot!.id,
+        target_type: "relational_slot",
+        archived: true,
+        provenance: { kind: "manual" },
+      });
+      await correction.forget(slot!.id);
+      await expect(correction.why(slot!.id)).resolves.toMatchObject({
+        target_type: "relational_slot",
+        record: { state: "revoked", evidence_stream_entry_ids: [evidenceId] },
+        identity_events: [
+          {
+            record_type: "relational_slot",
+            action: "forget",
+            old_value: { state: "established" },
+            new_value: { state: "revoked" },
+            reason: "forgotten manually",
+            provenance: { kind: "manual" },
+          },
+        ],
+      });
+    } finally {
+      await harness.cleanup();
     }
   });
 
@@ -253,25 +310,7 @@ describe("correction service", () => {
     });
 
     try {
-      const correction = new CorrectionService({
-        config: harness.config,
-        db: harness.db,
-        retrievalPipeline: harness.retrievalPipeline,
-        episodicRepository: harness.episodicRepository,
-        semanticNodeRepository: harness.semanticNodeRepository,
-        semanticEdgeRepository: harness.semanticEdgeRepository,
-        semanticGraph: harness.semanticGraph,
-        valuesRepository: harness.valuesRepository,
-        goalsRepository: harness.goalsRepository,
-        traitsRepository: harness.traitsRepository,
-        openQuestionsRepository: harness.openQuestionsRepository,
-        socialRepository: harness.socialRepository,
-        entityRepository: harness.entityRepository,
-        commitmentRepository: harness.commitmentRepository,
-        reviewQueueRepository: harness.reviewQueueRepository,
-        identityService: harness.identityService,
-        identityEventRepository: harness.identityEventRepository,
-      });
+      const correction = createHarnessCorrectionService(harness);
       const episode = await harness.episodicRepository.createEpisode(
         createEpisodeFixture({
           title: "Planning sync",

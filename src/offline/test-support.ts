@@ -902,6 +902,7 @@ export async function createOfflineTestHarness(
     socialRepository,
     entityRepository,
     commitmentRepository,
+    relationalSlotRepository,
     reviewQueueRepository,
     identityService,
     identityEventRepository,
