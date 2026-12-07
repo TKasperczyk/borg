@@ -256,6 +256,7 @@ export async function openBorgDependencies(
       },
       dataDir: config.dataDir,
       entryIndex: repositories.entryIndex,
+      sessionsRepository: repositories.sessionsRepository,
       sourceStreamAudienceDisclosureResolver: repositories.sourceStreamAudienceDisclosureResolver,
       retrievalPipeline: repositories.retrievalPipeline,
       episodicRepository: repositories.episodicRepository,

@@ -133,30 +133,9 @@ describe("cognitionInputForTurnInput", () => {
     expect(input).not.toContain("written and never read back");
   });
 
-  it("explains how to browse past messages and look for delivery evidence", () => {
-    const input = cognitionInputForTurnInput({
-      userMessage: "",
-      autonomyTrigger: {
-        source_name: "scheduled_reflection",
-        source_type: "trigger",
-        event_id: "scheduled-reflection:1000",
-        sort_ts: 1_000,
-        payload: {
-          prior_self_thought: {
-            text: "Continue from the private question about continuity.",
-            updated_at: 1_700_000_000_000,
-          },
-        },
-      },
-    });
-
-    expect(input).toContain("For what I sent, tool.stream.list browses a session by time");
-    expect(input).toContain("tool.stream.get opens a listed record");
-    expect(input).toContain("I check recorded delivery outcomes");
-  });
-
-  it("mentions the stream read on every anchored wake", () => {
-    for (const sourceName of ["executive_focus_due", "open_question_dormant", "idle_check"]) {
+  it.each(["scheduled_reflection", "executive_focus_due", "open_question_dormant", "idle_check"])(
+    "scopes each read and preserves the sending caveat on a %s wake",
+    (sourceName) => {
       const input = cognitionInputForTurnInput({
         userMessage: "",
         autonomyTrigger: {
@@ -172,9 +151,25 @@ describe("cognitionInputForTurnInput", () => {
         },
       });
 
-      expect(input).toContain("tool.stream.list");
-    }
-  });
+      expect(input).toContain("tool.ownRecords.list browses my thoughts and journal");
+      expect(input).toContain("That read covers the thinking lane only.");
+      expect(input).toContain(
+        "tool.stream.list browses one session by time and tool.stream.get opens a listed record.",
+      );
+      expect(input).toContain("agent_msg records in their conversation sessions");
+      expect(input).toContain(
+        "tool.outbound.post tool_call and its tool_result in the autonomous session",
+      );
+      expect(input).toContain("I open the full result for any recorded delivery outcome.");
+      expect(input).toContain(
+        "A browse answers only for the session, time window and kinds I asked for.",
+      );
+      expect(input).toContain("An empty page is silent about whether I sent something.");
+      expect(input).toContain(
+        "Having no evidence that I sent something is not evidence that I did not.",
+      );
+    },
+  );
 
   it("names the anchor's age as unknown when the producer omitted the stamp", () => {
     const input = cognitionInputForTurnInput({

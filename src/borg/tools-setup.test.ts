@@ -62,6 +62,7 @@ describe("buildToolDispatcher", () => {
       db: {} as never,
       dataDir: "/tmp/borg-tools-setup-test",
       entryIndex: {} as never,
+      sessionsRepository: { get: () => null },
       sourceStreamAudienceDisclosureResolver: {
         resolveLabels: () => ({
           commitmentLabels: [],

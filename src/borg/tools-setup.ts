@@ -2,6 +2,7 @@
 
 import type { Clock } from "../util/clock.js";
 import type { SqliteDatabase } from "../storage/sqlite/index.js";
+import type { SessionsRepository } from "../sessions/index.js";
 import { createRecordIdResolver, type RecordIdResolver } from "../tools/record-id-resolver.js";
 import { createRecordCorrectTool } from "../tools/internal/record-correct.js";
 import {
@@ -91,6 +92,7 @@ export type BuildToolDispatcherOptions = {
   recordEvidenceReader?: import("../memory/common/record-evidence.js").RecordEvidenceReader;
   dataDir: string;
   entryIndex: StreamEntryIndexRepository;
+  sessionsRepository: Pick<SessionsRepository, "get">;
   sourceStreamAudienceDisclosureResolver: SourceStreamAudienceDisclosureResolver;
   retrievalPipeline: RetrievalPipeline;
   episodicRepository: EpisodicRepository;
@@ -236,6 +238,7 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
       createStreamListTool({
         dataDir: options.dataDir,
         entryIndex: options.entryIndex,
+        sessionsRepository: options.sessionsRepository,
         entityRepository: options.entityRepository,
         sourceStreamAudienceDisclosureResolver: options.sourceStreamAudienceDisclosureResolver,
       }),

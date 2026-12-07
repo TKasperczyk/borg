@@ -220,6 +220,7 @@ describe("peer frame anomaly annotations", () => {
     const listTool = createStreamListTool({
       dataDir,
       entryIndex,
+      sessionsRepository: { get: () => null },
       entityRepository: { get: () => null },
       sourceStreamAudienceDisclosureResolver: { resolveStreamEntryLabel: () => label },
     });

@@ -138,8 +138,11 @@ function priorSelfThought(
 // turn" unscoped reads as a capability bound and points away from the one tool that answers
 // "have I already done this".
 //
-// The journal and the session stream carry different records. Name each read so the being
-// can look up past thoughts and messages independently, including any recorded delivery outcomes.
+// Scope the remedy to each question the anchor raises. The journal read covers the thinking
+// lane. Conversation messages live in their own session streams, and a wake logs its outbound
+// call and result in the autonomous session. A result can carry a delivery outcome beyond the
+// preview. An empty browse describes the session and filters it covered. Treating it as proof
+// that no send happened would turn a limited query into a claim about all of the streams.
 function priorSelfThoughtProvenance(thought: PriorSelfThought): string {
   const written =
     thought.updatedAt === null ? "unknown time" : new Date(thought.updatedAt).toISOString();
@@ -152,9 +155,14 @@ function priorSelfThoughtProvenance(thought: PriorSelfThought): string {
     "the harness performs for me, here or on any other turn. Anything else I have already done or ",
     "already sent is not in it and is not implied absent by it. A wider read exists and is mine to ",
     "make rather than the wake's: tool.ownRecords.list browses my thoughts and journal over a time ",
-    "range I choose, on this turn and on every live turn. For what I sent, tool.stream.list browses ",
-    "a session by time and tool.stream.get opens a listed record. I check recorded delivery outcomes ",
-    "when I need to know whether a composed message reached its audience.",
+    "range I choose, on this turn and on every live turn. That read covers the thinking lane only. ",
+    "What I sent is in the session streams. tool.stream.list browses one session by time and ",
+    "tool.stream.get opens a listed record. My conversation messages are agent_msg records in ",
+    "their conversation sessions. For an outbound post from a wake, I look for the tool.outbound.post ",
+    "tool_call and its tool_result in the autonomous session. I open the full result for any ",
+    "recorded delivery outcome. A browse answers only for the session, time window and kinds I asked for. ",
+    "An empty page is silent about whether I sent something. Having no evidence that I sent something ",
+    "is not evidence that I did not.",
   ].join("");
 }
 

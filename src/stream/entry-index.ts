@@ -1139,6 +1139,14 @@ export class StreamEntryIndexRepository {
     return rows.map((row) => this.recordFromRow(row));
   }
 
+  hasEntriesForSession(sessionId: SessionId): boolean {
+    return (
+      this.db
+        .prepare("SELECT 1 FROM stream_entry_index WHERE session_id = ? LIMIT 1")
+        .get(sessionId) !== undefined
+    );
+  }
+
   listSessionEntriesInRange(input: {
     sessionId: SessionId;
     sinceTs?: number;

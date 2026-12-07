@@ -33,6 +33,7 @@ function createHarnessToolDispatcher(
     db: harness.db,
     dataDir: harness.tempDir,
     entryIndex,
+    sessionsRepository: { get: () => null },
     sourceStreamAudienceDisclosureResolver: new SourceStreamAudienceDisclosureResolver({
       dataDir: harness.tempDir,
       entryIndex,

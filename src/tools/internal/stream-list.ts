@@ -7,6 +7,7 @@ import {
 import { memoryDisclosureLabelMetadataSchema } from "../../memory/common/disclosure-label.js";
 import { memoryDisclosurePayloadFields } from "../../memory/common/disclosure-serializers.js";
 import type { SourceStreamAudienceDisclosureResolver } from "../../memory/common/source-stream-audience-disclosure.js";
+import type { SessionsRepository } from "../../sessions/index.js";
 import {
   hydrateStreamEntriesById,
   STREAM_ENTRY_KINDS,
@@ -17,6 +18,7 @@ import {
 } from "../../stream/index.js";
 import { ToolError } from "../../util/errors.js";
 import { sessionIdSchema, streamEntryIdSchema } from "../../util/id-schemas.js";
+import { epochMsToIso } from "../../util/iso-instant.js";
 import { stringifyPromptContent } from "../../util/token-estimate.js";
 import { utf16SafePrefix } from "../../util/utf16-boundary.js";
 import type { ToolDefinition } from "../dispatcher.js";
@@ -27,7 +29,13 @@ export const STREAM_LIST_TOOL_MENU_SUMMARY =
 
 const MAX_STREAM_LIST_ROWS = 20;
 const MAX_STREAM_LIST_HEAD_CHARS = 160;
-const timeSchema = z.iso.datetime({ offset: true });
+const TIME_BOUND_FORMAT =
+  "Use an ISO 8601 date-time with a UTC offset, such as 2026-01-31T09:30:00+02:00 or 2026-01-31T07:30:00Z.";
+const isoDateTimeSchema = z.iso.datetime({ offset: true });
+const timeSchema = z
+  .string()
+  .refine((value) => isoDateTimeSchema.safeParse(value).success, TIME_BOUND_FORMAT)
+  .meta({ format: "date-time" });
 
 const inputSchema = z
   .object({
@@ -54,6 +62,7 @@ const recordSchema = z.object({
   id: streamEntryIdSchema,
   kind: streamEntryKindSchema,
   timestamp: z.number(),
+  timestamp_iso: z.string().nullable(),
   sender_entity_id: streamEntryEntityIdSchema.nullable(),
   sender_display_name: z.string().nullable(),
   active: z.boolean(),
@@ -76,10 +85,12 @@ export function createStreamListTool(options: {
   entryIndex: Pick<
     StreamEntryIndexRepository,
     | "listSessionEntriesInRange"
+    | "hasEntriesForSession"
     | "lookupMany"
     | "resolveEntityReferences"
     | "annotateFrameAnomalies"
   >;
+  sessionsRepository: Pick<SessionsRepository, "get">;
   entityRepository: SpeakerEntityRepository;
   sourceStreamAudienceDisclosureResolver: Pick<
     SourceStreamAudienceDisclosureResolver,
@@ -90,7 +101,8 @@ export function createStreamListTool(options: {
     name: STREAM_LIST_TOOL_NAME,
     description:
       STREAM_LIST_TOOL_MENU_SUMMARY +
-      " Pages are newest first, with optional inclusive ISO time bounds, recorded sender ID, and kinds. " +
+      " Pages are newest first, with optional inclusive since and until bounds, recorded sender ID, and kinds. " +
+      `${TIME_BOUND_FORMAT} ` +
       `Each page holds up to ${MAX_STREAM_LIST_ROWS} records, including inactive records. ` +
       `Each content preview has up to ${MAX_STREAM_LIST_HEAD_CHARS} characters. content_total_chars gives the full length.` +
       " remaining_count counts matches after this page. Pass next_cursor as cursor with the same filters to continue.",
@@ -114,6 +126,17 @@ export function createStreamListTool(options: {
         limit: input.limit ?? MAX_STREAM_LIST_ROWS,
         cursor: input.cursor,
       });
+      // Some streams have indexed records without a session-table row.
+      if (
+        records.length === 0 &&
+        !options.entryIndex.hasEntriesForSession(input.session_id) &&
+        options.sessionsRepository.get(input.session_id) === null
+      ) {
+        throw new ToolError("tool.stream.list session_id was not found", {
+          code: "SESSION_NOT_FOUND",
+        });
+      }
+
       const entries = await hydrateStreamEntriesById({
         dataDir: options.dataDir,
         sessionId: input.session_id,
@@ -135,6 +158,7 @@ export function createStreamListTool(options: {
             id: entry.id,
             kind: entry.kind,
             timestamp: entry.timestamp,
+            timestamp_iso: epochMsToIso(entry.timestamp),
             sender_entity_id: record.sender_entity_id,
             sender_display_name: resolveSpeakerDisplayName(
               options.entityRepository,

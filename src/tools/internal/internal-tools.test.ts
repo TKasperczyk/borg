@@ -116,6 +116,7 @@ function createHarnessToolDispatcher(
     db: harness.db,
     dataDir: harness.tempDir,
     entryIndex,
+    sessionsRepository: new SessionsRepository({ db: harness.db, clock }),
     sourceStreamAudienceDisclosureResolver: new SourceStreamAudienceDisclosureResolver({
       dataDir: harness.tempDir,
       entryIndex,
@@ -247,7 +248,12 @@ describe("internal tools", () => {
       }> = [
         { name: "episodic.get", prefix: "ep_", input: (id) => ({ episode_id: id }) },
         { name: "stream.get", prefix: "strm_", input: (id) => ({ stream_entry_id: id }) },
-        { name: streamListName, prefix: "sess_", input: (id) => ({ session_id: id }) },
+        {
+          name: streamListName,
+          prefix: "sess_",
+          input: (id) => ({ session_id: id }),
+          errorCode: "SESSION_NOT_FOUND",
+        },
         {
           name: "semantic.walk",
           prefix: "semn_",
@@ -490,11 +496,6 @@ describe("internal tools", () => {
         expect(results[1], label).toEqual(results[0]);
         if (test.name === "openQuestions.ruminations")
           expect(results[0]).toEqual({ ok: true, output: { ruminations: [], has_more: false } });
-        if (test.name === streamListName)
-          expect(results[0]).toEqual({
-            ok: true,
-            output: { records: [], remaining_count: 0, next_cursor: null },
-          });
         if (test.name === "ownRecords.list")
           expect(results[0]).toMatchObject({
             ok: true,
@@ -1206,11 +1207,12 @@ describe("internal tools", () => {
         },
       });
 
+      const localSince = "1970-01-01T02:16:40.001";
       const query = {
         session_id: sessionId,
         sender_entity_id: sender,
         kinds,
-        since: new Date(inactive.timestamp).toISOString(),
+        since: `${localSince}+02:00`,
         until: new Date(newest.timestamp).toISOString(),
         limit: 2,
       };
@@ -1242,6 +1244,7 @@ describe("internal tools", () => {
               id: inactive.id,
               kind: inactive.kind,
               timestamp: inactive.timestamp,
+              timestamp_iso: new Date(inactive.timestamp).toISOString(),
               sender_entity_id: sender,
               sender_display_name: senderName,
               audience,
@@ -1274,6 +1277,28 @@ describe("internal tools", () => {
         ok: false,
         errorCode: "TOOL_INPUT_INVALID",
       });
+      const offsetExample = "2026-01-31T09:30:00+02:00";
+      expect(dispatcher.getDefinition(STREAM_LIST_TOOL_NAME)?.description).toContain(offsetExample);
+      const invalidBound = await dispatch({ ...query, since: localSince });
+      expect(invalidBound).toMatchObject({
+        ok: false,
+        errorCode: "TOOL_INPUT_INVALID",
+        error: expect.stringContaining(offsetExample),
+      });
+      expect(invalidBound).not.toMatchObject({ error: expect.stringContaining('"pattern"') });
+
+      const emptySession = new SessionsRepository({ db: harness.db, clock }).ensure({
+        session_id: createSessionId(),
+        source_type: "demo",
+        label: "Synthetic empty session",
+        audience_label: audience,
+        conversation_kind: "demo",
+      });
+      const emptyPage = { ok: true, output: { records: [], remaining_count: 0, next_cursor: null } };
+      expect(await dispatch({ session_id: emptySession.session_id })).toMatchObject(emptyPage);
+      expect(
+        await dispatch({ session_id: sessionId, until: new Date(0).toISOString() }),
+      ).toMatchObject(emptyPage);
     } finally {
       writer.close();
       await harness.cleanup();
