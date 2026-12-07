@@ -1183,7 +1183,6 @@ export function createBorgFacades(deps: BorgDependencies): BorgFacades {
     },
     relationalSlots: {
       get: (...args) => deps.relationalSlotRepository.get(...args),
-      setState: (...args) => deps.relationalSlotRepository.setState(...args),
       list: (...args) => deps.relationalSlotRepository.list(...args),
       countByState: () => deps.relationalSlotRepository.countByState(),
     },

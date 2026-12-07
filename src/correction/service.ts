@@ -66,6 +66,7 @@ import {
   commitmentMemoryDisclosureLabel,
   goalMemoryDisclosureLabel,
   openQuestionMemoryDisclosureLabel,
+  relationalSlotMemoryDisclosureLabel,
 } from "../memory/common/disclosure-serializers.js";
 import type { SourceStreamAudienceDisclosureResolver } from "../memory/common/index.js";
 
@@ -645,12 +646,18 @@ export class CorrectionService {
           if (current.state === "revoked") return;
 
           const next = this.options.relationalSlotRepository.setState(target.id, "revoked");
+          const disclosureLabel = memoryDisclosureLabelMetadata(
+            relationalSlotMemoryDisclosureLabel(current),
+          );
           this.options.identityEventRepository.record({
             record_type: "relational_slot",
             record_id: target.id,
             action: "forget",
-            old_value: toIdentityJsonValue(current),
-            new_value: toIdentityJsonValue(next),
+            old_value: toIdentityJsonValue({ ...current, disclosure_label: disclosureLabel }),
+            new_value:
+              next === null
+                ? null
+                : toIdentityJsonValue({ ...next, disclosure_label: disclosureLabel }),
             reason,
             provenance: MANUAL_PROVENANCE,
           });

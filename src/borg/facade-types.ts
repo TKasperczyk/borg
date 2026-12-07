@@ -618,7 +618,6 @@ export type BorgActionsFacade = ActionRepository;
 
 export type BorgRelationalSlotsFacade = {
   get: RelationalSlotRepository["get"];
-  setState: RelationalSlotRepository["setState"];
   list: (
     ...args: Parameters<RelationalSlotRepository["list"]>
   ) => ReturnType<RelationalSlotRepository["list"]>;

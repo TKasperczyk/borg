@@ -73,8 +73,92 @@ describe("relational slot repository", () => {
         state: "established",
         value: "Aisle",
         evidence_stream_entry_ids: [second],
+        retired_evidence_stream_entry_ids: [first],
         alternate_values: [],
         contradicted_by_stream_entry_ids: [],
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("carries retired evidence across revocations and re-establishes on fresh plain assertions", () => {
+    const db = openDatabase(":memory:", { migrations: relationalSlotMigrations });
+    const repo = new RelationalSlotRepository({ db, clock: new ManualClock(1_000) });
+    const subject = createEntityId();
+    const first = createStreamEntryId();
+    const second = createStreamEntryId();
+    const third = createStreamEntryId();
+
+    try {
+      const { slot } = repo.applyAssertion({
+        subject_entity_id: subject,
+        slot_key: "flight.seat",
+        asserted_value: "Window",
+        source_stream_entry_ids: [first],
+      });
+      repo.setState(slot.id, "revoked");
+
+      // Re-establishing with a plain user assertion and fresh evidence succeeds, carrying `first` as retired.
+      const reestablished = repo.applyAssertion({
+        subject_entity_id: subject,
+        slot_key: "flight.seat",
+        asserted_value: "Window",
+        source_stream_entry_ids: [second],
+      }).slot;
+      expect(reestablished).toMatchObject({
+        id: slot.id,
+        state: "established",
+        value: "Window",
+        evidence_stream_entry_ids: [second],
+        retired_evidence_stream_entry_ids: [first],
+      });
+
+      // Replaying first-generation evidence (even explicit or negation) cannot alter the active slot.
+      expect(
+        repo.applyAssertion({
+          subject_entity_id: subject,
+          slot_key: "flight.seat",
+          asserted_value: "Aisle",
+          source_stream_entry_ids: [first],
+          confirmation: "explicit",
+        }).slot,
+      ).toEqual(reestablished);
+      expect(
+        repo.applyNegation({
+          subject_entity_id: subject,
+          slot_key: "flight.seat",
+          rejected_value: "Window",
+          source_stream_entry_ids: [first],
+        }),
+      ).toBeNull();
+
+      // Revoking a second time retires `second` alongside `first`, so replaying `first` still stays revoked.
+      const revokedAgain = repo.setState(slot.id, "revoked");
+      expect(revokedAgain?.retired_evidence_stream_entry_ids).toEqual([first, second]);
+      expect(
+        repo.applyAssertion({
+          subject_entity_id: subject,
+          slot_key: "flight.seat",
+          asserted_value: "Window",
+          source_stream_entry_ids: [first],
+        }).slot,
+      ).toEqual(revokedAgain);
+
+      // Fresh third-generation evidence can still re-establish the slot cleanly.
+      expect(
+        repo.applyAssertion({
+          subject_entity_id: subject,
+          slot_key: "flight.seat",
+          asserted_value: "Exit row",
+          source_stream_entry_ids: [third],
+        }).slot,
+      ).toMatchObject({
+        id: slot.id,
+        state: "established",
+        value: "Exit row",
+        evidence_stream_entry_ids: [third],
+        retired_evidence_stream_entry_ids: [first, second],
       });
     } finally {
       db.close();

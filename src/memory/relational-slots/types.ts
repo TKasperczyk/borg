@@ -59,6 +59,7 @@ export const relationalSlotSchema = z
     state: relationalSlotStateSchema,
     evidence_stream_entry_ids: z.array(relationalSlotStreamEntryIdSchema),
     contradicted_by_stream_entry_ids: z.array(relationalSlotStreamEntryIdSchema),
+    retired_evidence_stream_entry_ids: z.array(relationalSlotStreamEntryIdSchema).optional(),
     alternate_values: z.array(relationalSlotAlternateValueSchema),
     name_provenance: nameProvenanceSchema.optional(),
     created_at: z.number().finite(),

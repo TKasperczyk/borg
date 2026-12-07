@@ -131,6 +131,11 @@ export function mapRelationalSlotRow(row: Record<string, unknown>): RelationalSl
       "contradicted_by_stream_entry_ids",
       RELATIONAL_SLOT_JSON_CODEC,
     ),
+    retired_evidence_stream_entry_ids: parseJsonArray<StreamEntryId>(
+      String(row.retired_evidence_stream_entry_ids ?? "[]"),
+      "retired_evidence_stream_entry_ids",
+      RELATIONAL_SLOT_JSON_CODEC,
+    ),
     alternate_values: parseJsonArray<RelationalSlotAlternateValue>(
       String(row.alternate_values ?? "[]"),
       "alternate_values",
@@ -165,6 +170,15 @@ function neutralPhraseForSlotKey(slotKey: string): string {
 
 function allSlotValues(slot: RelationalSlot): string[] {
   return uniqueTrimmed([slot.value, ...slot.alternate_values.map((alternate) => alternate.value)]);
+}
+
+function allRetiredEvidenceIds(slot: RelationalSlot): StreamEntryId[] {
+  return uniqueStreamEntryIds([
+    ...(slot.retired_evidence_stream_entry_ids ?? []),
+    ...slot.evidence_stream_entry_ids,
+    ...slot.contradicted_by_stream_entry_ids,
+    ...slot.alternate_values.flatMap((alternate) => alternate.evidence_stream_entry_ids),
+  ]);
 }
 
 function addAlternateValue(
@@ -268,13 +282,15 @@ export class RelationalSlotRepository {
           INSERT INTO relational_slots (
             id, subject_entity_id, slot_key, value, state,
             evidence_stream_entry_ids, contradicted_by_stream_entry_ids,
+            retired_evidence_stream_entry_ids,
             alternate_values, name_provenance, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(subject_entity_id, slot_key) DO UPDATE SET
             value = excluded.value,
             state = excluded.state,
             evidence_stream_entry_ids = excluded.evidence_stream_entry_ids,
             contradicted_by_stream_entry_ids = excluded.contradicted_by_stream_entry_ids,
+            retired_evidence_stream_entry_ids = excluded.retired_evidence_stream_entry_ids,
             alternate_values = excluded.alternate_values,
             name_provenance = excluded.name_provenance,
             updated_at = excluded.updated_at
@@ -288,6 +304,7 @@ export class RelationalSlotRepository {
         slot.state,
         serializeJsonValue(slot.evidence_stream_entry_ids),
         serializeJsonValue(slot.contradicted_by_stream_entry_ids),
+        serializeJsonValue(slot.retired_evidence_stream_entry_ids ?? []),
         serializeJsonValue(slot.alternate_values),
         slot.name_provenance ?? "unknown",
         slot.created_at,
@@ -401,11 +418,8 @@ export class RelationalSlotRepository {
       );
 
       if (current === null || current.state === "revoked") {
-        const retiredEvidence = new Set([
-          ...(current?.evidence_stream_entry_ids ?? []),
-          ...(current?.contradicted_by_stream_entry_ids ?? []),
-          ...(current?.alternate_values.flatMap((alt) => alt.evidence_stream_entry_ids) ?? []),
-        ]);
+        const retiredIds = current === null ? [] : allRetiredEvidenceIds(current);
+        const retiredEvidence = new Set(retiredIds);
         const evidence = parsed.source_stream_entry_ids.filter((id) => !retiredEvidence.has(id));
         if (current !== null && evidence.length === 0) return buildResult(current, current);
 
@@ -417,6 +431,7 @@ export class RelationalSlotRepository {
           state: parsed.confirmation === "assistant_seeded" ? "quarantined" : "established",
           evidence_stream_entry_ids: evidence,
           contradicted_by_stream_entry_ids: [],
+          retired_evidence_stream_entry_ids: retiredIds,
           alternate_values: [],
           name_provenance: assertionNameProvenance,
           created_at: current?.created_at ?? nowMs,
@@ -425,6 +440,15 @@ export class RelationalSlotRepository {
 
         this.upsert(slot);
         return buildResult(current, slot);
+      }
+
+      const retiredEvidence = new Set(current.retired_evidence_stream_entry_ids ?? []);
+      const sourceEvidence =
+        retiredEvidence.size === 0
+          ? parsed.source_stream_entry_ids
+          : parsed.source_stream_entry_ids.filter((id) => !retiredEvidence.has(id));
+      if (sourceEvidence.length === 0) {
+        return buildResult(current, current);
       }
 
       let next = current;
@@ -436,7 +460,7 @@ export class RelationalSlotRepository {
           name_provenance: strongerNameProvenance(current.name_provenance, assertionNameProvenance),
           evidence_stream_entry_ids: uniqueStreamEntryIds([
             ...current.evidence_stream_entry_ids,
-            ...parsed.source_stream_entry_ids,
+            ...sourceEvidence,
           ]),
           updated_at: nowMs,
         });
@@ -444,7 +468,7 @@ export class RelationalSlotRepository {
         if (parsed.confirmation === "explicit") {
           const promotedEvidence = uniqueStreamEntryIds([
             ...alternateEvidenceForValue(current.alternate_values, parsed.asserted_value),
-            ...parsed.source_stream_entry_ids,
+            ...sourceEvidence,
           ]);
           const alternateValues = addAlternateValue(
             removeAlternateValue(current.alternate_values, parsed.asserted_value),
@@ -460,7 +484,7 @@ export class RelationalSlotRepository {
             name_provenance: assertionNameProvenance,
             contradicted_by_stream_entry_ids: uniqueStreamEntryIds([
               ...current.contradicted_by_stream_entry_ids,
-              ...parsed.source_stream_entry_ids,
+              ...sourceEvidence,
             ]),
             updated_at: nowMs,
           });
@@ -471,7 +495,7 @@ export class RelationalSlotRepository {
         const alternateValues = addAlternateValue(
           current.alternate_values,
           parsed.asserted_value,
-          parsed.source_stream_entry_ids,
+          sourceEvidence,
         );
         const candidate = relationalSlotSchema.parse({
           ...current,
@@ -485,7 +509,7 @@ export class RelationalSlotRepository {
           alternate_values: alternateValues,
           contradicted_by_stream_entry_ids: uniqueStreamEntryIds([
             ...current.contradicted_by_stream_entry_ids,
-            ...parsed.source_stream_entry_ids,
+            ...sourceEvidence,
           ]),
           updated_at: nowMs,
         });
@@ -515,6 +539,15 @@ export class RelationalSlotRepository {
         return null;
       }
 
+      const retiredEvidence = new Set(current.retired_evidence_stream_entry_ids ?? []);
+      const sourceEvidence =
+        retiredEvidence.size === 0
+          ? parsed.source_stream_entry_ids
+          : parsed.source_stream_entry_ids.filter((id) => !retiredEvidence.has(id));
+      if (sourceEvidence.length === 0) {
+        return null;
+      }
+
       if (parsed.rejected_value !== null && !hasKnownValue(current, parsed.rejected_value)) {
         return null;
       }
@@ -524,7 +557,7 @@ export class RelationalSlotRepository {
         state: containsState(RELATIONAL_SLOT_STATES, current.state) ? "quarantined" : current.state,
         contradicted_by_stream_entry_ids: uniqueStreamEntryIds([
           ...current.contradicted_by_stream_entry_ids,
-          ...parsed.source_stream_entry_ids,
+          ...sourceEvidence,
         ]),
         updated_at: this.clock.now(),
       });
@@ -553,6 +586,10 @@ export class RelationalSlotRepository {
     const next = relationalSlotSchema.parse({
       ...current,
       state,
+      retired_evidence_stream_entry_ids:
+        state === "revoked"
+          ? allRetiredEvidenceIds(current)
+          : (current.retired_evidence_stream_entry_ids ?? []),
       updated_at: this.clock.now(),
     });
     this.upsert(next);

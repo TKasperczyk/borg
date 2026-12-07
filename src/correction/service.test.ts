@@ -15,6 +15,7 @@ import {
 } from "../offline/test-support.js";
 import { FixedClock } from "../util/clock.js";
 import { createEntityId, createRelationalSlotId, createStreamEntryId } from "../util/ids.js";
+import { identityEventMemoryDisclosureLabel } from "../memory/common/disclosure-serializers.js";
 import { CorrectionService, type CorrectionServiceOptions } from "./service.js";
 
 class TestEmbeddingClient implements EmbeddingClient {
@@ -122,15 +123,42 @@ describe("correction service", () => {
         provenance: { kind: "manual" },
       });
       await correction.forget(slot!.id);
+      const forgetEvents = harness.identityEventRepository.list({
+        recordType: "relational_slot",
+        recordId: slot!.id,
+      });
+      expect(forgetEvents).toHaveLength(1);
+      await expect(identityEventMemoryDisclosureLabel(forgetEvents[0]!)).resolves.toEqual({
+        disclosureClass: "relationship_private",
+        originAudienceEntityIds: [subject],
+        privateToEntityIds: [subject],
+        publicToEntityIds: [],
+      });
       await expect(correction.why(slot!.id)).resolves.toMatchObject({
         target_type: "relational_slot",
-        record: { state: "revoked", evidence_stream_entry_ids: [evidenceId] },
+        record: {
+          state: "revoked",
+          evidence_stream_entry_ids: [evidenceId],
+          retired_evidence_stream_entry_ids: [evidenceId],
+        },
         identity_events: [
           {
             record_type: "relational_slot",
             action: "forget",
-            old_value: { state: "established" },
-            new_value: { state: "revoked" },
+            old_value: {
+              state: "established",
+              disclosure_label: {
+                disclosure_class: "relationship_private",
+                origin_audience_entity_ids: [subject],
+              },
+            },
+            new_value: {
+              state: "revoked",
+              disclosure_label: {
+                disclosure_class: "relationship_private",
+                origin_audience_entity_ids: [subject],
+              },
+            },
             reason: "forgotten manually",
             provenance: { kind: "manual" },
           },

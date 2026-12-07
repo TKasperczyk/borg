@@ -1082,7 +1082,6 @@ export type BorgCorrectionFacade = {
 
 export type BorgRelationalSlotsFacade = {
   get(id: RelationalSlotId): RelationalSlot | null;
-  setState(id: RelationalSlotId | string, state: RelationalSlotState): RelationalSlot | null;
   list(options?: {
     subjectEntityId?: EntityId;
     states?: readonly RelationalSlotState[];
