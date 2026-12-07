@@ -95,9 +95,6 @@ export type CurrentTurnUserInput = {
   sourceUserEntries: readonly StreamEntry[];
   sourceUserEntryIds: readonly StreamEntryId[];
   senderAttribution: readonly CurrentTurnUserInputSenderAttribution[];
-  // Scalar/display sender for rendering and non-authority attribution only.
-  // Privileged authority checks must use the coordinator's authority sender fields.
-  effectiveSenderEntityId: EntityId | null;
   responseTo?: StreamResponseTo;
   recencyBeforeEntryIdExclusive?: StreamEntryId;
   persistUserMessage: boolean;

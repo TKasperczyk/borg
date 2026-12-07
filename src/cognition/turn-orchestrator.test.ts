@@ -2854,6 +2854,170 @@ describe("TurnOrchestrator inbound batch catch-up", () => {
   });
 });
 
+describe("TurnOrchestrator sender attribution", () => {
+  const tempDirs: string[] = [];
+  const creatorName = "Thread Owner";
+  const delegateName = "Service Account";
+  const creatorRole = "creator";
+  const classificationKind = "agent_authorship_claim";
+  const creatorDirectiveBudget = "creator-directive-extractor";
+
+  afterEach(async () => {
+    while (tempDirs.length > 0) {
+      await removeTempDir(tempDirs.pop() as string);
+    }
+  });
+
+  it.each([
+    { name: "operator note", senders: [delegateName], speaker: delegateName },
+    { name: "creator note", senders: [creatorName], speaker: creatorName, trusted: true },
+    { name: "sender omitted", senders: [undefined], speaker: creatorName, trusted: true },
+    { name: "group message", senders: [delegateName], speaker: delegateName, group: true },
+    { name: "single-sender batch", senders: [delegateName, delegateName], speaker: delegateName },
+    {
+      name: "creator batch",
+      senders: [creatorName, creatorName],
+      speaker: creatorName,
+      trusted: true,
+    },
+    { name: "mixed-sender batch", senders: [creatorName, delegateName], speaker: null },
+    {
+      name: "partially attributed batch",
+      senders: [delegateName, undefined],
+      speaker: delegateName,
+    },
+    { name: "unattributed batch", senders: [undefined, undefined], speaker: creatorName },
+  ])("presents the current sender for $name", async ({ senders, speaker, trusted, group }) => {
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-turn-sender-"));
+    tempDirs.push(tempDir);
+    const clock = new ManualClock(1_800_000_390_000);
+    const sessionId = createSessionId();
+    const llm = new FakeLLMClient({
+      responses: [
+        createFrameAnomalyResponse({ kind: classificationKind }),
+        ...simpleSuccessfulTurnResponses("The note is recorded."),
+      ],
+    });
+    const complete = llm.complete.bind(llm);
+    const completeSpy = vi
+      .spyOn(llm, "complete")
+      .mockImplementation(async (options) =>
+        options.budget === creatorDirectiveBudget
+          ? createNoCreatorDirectiveResponse()
+          : await complete(options),
+      );
+    const borg = await openTestBorg(tempDir, llm, clock);
+    const { activityRepository, observedEventRepository } = (
+      borg as unknown as {
+        deps: Pick<BorgDependencies, "activityRepository" | "observedEventRepository">;
+      }
+    ).deps;
+
+    try {
+      const creator = borg.entities.resolve(creatorName);
+      const delegate = borg.entities.resolve(delegateName);
+      borg.entities.setBorgRole(creator, creatorRole);
+      const audience = group ? "Project Room" : creatorName;
+      const audienceKind = group ? "group" : "person";
+      const audienceId = group ? borg.entities.resolve(audience, { kind: audienceKind }) : creator;
+      const session = borg.sessions.ensure({
+        session_id: sessionId,
+        source_type: "demo",
+        label: audience,
+        audience_label: audience,
+        audience_entity_id: audienceId,
+        conversation_kind: group ? "channel" : "dm",
+        audience_role: "operator",
+      });
+      const entityIds = new Map([
+        [creatorName, creator],
+        [delegateName, delegate],
+      ]);
+      const senderIds = senders.map((sender) =>
+        sender === undefined ? undefined : entityIds.get(sender),
+      );
+      const expectedSpeakerId = speaker === null ? null : entityIds.get(speaker);
+      const userMessage = "Here is a note for the planning session.";
+
+      const isBatch = senderIds.length > 1;
+      if (isBatch) {
+        const entryIds = [];
+        for (const senderEntityId of senderIds) {
+          const entry = await borg.stream.append(
+            {
+              kind: "user_msg",
+              content: userMessage,
+              audience,
+              sender_entity_id: senderEntityId,
+            },
+            { session: sessionId },
+          );
+          entryIds.push(entry.id);
+        }
+        await runInternalTurn(borg, {
+          sessionId,
+          stakes: "low",
+          inboundBatch: { kind: "stream_backlog", entryIds },
+        });
+      } else {
+        await borg.turn({
+          sessionId,
+          audience,
+          senderEntityId: senderIds[0],
+          userMessage,
+          stakes: "low",
+        });
+      }
+
+      const classifierRequest = llm.requests.find(
+        (request) => request.budget === "frame-anomaly-classifier",
+      );
+      expect(classifierRequest).toBeDefined();
+      const classifierPayload = JSON.parse(String(classifierRequest?.messages[0]?.content));
+      expect(classifierPayload.conversation_context).toMatchObject({
+        audience: { id: audienceId, display_name: audience, kind: audienceKind },
+        current_sender: { id: expectedSpeakerId, display_name: speaker },
+        current_sender_borg_role: trusted ? creatorRole : null,
+        session_audience_role: session.audience_role,
+      });
+      expect(
+        completeSpy.mock.calls.some(([request]) => request.budget === creatorDirectiveBudget),
+      ).toBe(trusted === true);
+
+      const sourceEntries = borg.stream
+        .tail(20, { session: sessionId })
+        .filter((entry) => entry.kind === "user_msg");
+      expect(sourceEntries.map((entry) => entry.sender_entity_id)).toEqual(
+        senderIds.map((senderId) => senderId ?? null),
+      );
+      const sourceEntryIds = sourceEntries.map((entry) => entry.id);
+      const observedEvents = observedEventRepository.listRecentGlobal({
+        disclosureClass: "social_observed",
+        sinceMs: clock.now(),
+        limit: 10,
+      });
+      if (trusted) {
+        expect(observedEvents).toEqual([]);
+      } else {
+        expect(observedEvents).toEqual([
+          expect.objectContaining({
+            speakerEntityId: expectedSpeakerId,
+            audienceEntityId: audienceId,
+            sourceStreamEntryIds: sourceEntryIds,
+          }),
+        ]);
+      }
+      if (!isBatch) {
+        expect(
+          activityRepository?.getByKindAndSource("user_contact", sourceEntryIds),
+        ).toMatchObject({ speaker_entity_id: expectedSpeakerId });
+      }
+    } finally {
+      await borg.close();
+    }
+  });
+});
+
 describe("TurnOrchestrator operator session snapshot", () => {
   const tempDirs: string[] = [];
 
@@ -4496,6 +4660,7 @@ describe("TurnOrchestrator participant social profiles", () => {
       ).resolves.toMatchObject({ response: "Autonomous group turn ok." });
 
       expect(borg.stream.tail(20).some((entry) => entry.kind === "user_msg")).toBe(false);
+      expect(llm.requests.some((request) => request.budget === "frame-anomaly-classifier")).toBe(false);
     } finally {
       await borg.close();
     }

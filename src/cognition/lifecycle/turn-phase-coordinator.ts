@@ -285,41 +285,6 @@ function distinctSenderIds(
   ];
 }
 
-function distinctSenderCount(
-  entries: readonly Pick<HydratedInboundMessage, "sender_entity_id">[],
-): number {
-  const senderIds = distinctSenderIds(entries);
-  const hasKnownSender = senderIds.length > 0;
-  const hasUnknownSender = entries.some((entry) => {
-    const senderEntityId = entry.sender_entity_id ?? null;
-    return senderEntityId === null;
-  });
-
-  return senderIds.length + (hasKnownSender && hasUnknownSender ? 1 : 0);
-}
-
-function singleNonNullBatchSenderId(
-  entries: readonly Pick<HydratedInboundMessage, "sender_entity_id">[],
-): EntityId | null {
-  let senderEntityId: EntityId | null = null;
-
-  for (const entry of entries) {
-    const currentSenderEntityId = entry.sender_entity_id ?? null;
-    if (currentSenderEntityId === null) {
-      return null;
-    }
-    if (senderEntityId === null) {
-      senderEntityId = currentSenderEntityId;
-      continue;
-    }
-    if (senderEntityId !== currentSenderEntityId) {
-      return null;
-    }
-  }
-
-  return senderEntityId;
-}
-
 function senderAttributionForEntries(input: {
   entries: readonly Pick<HydratedInboundMessage, "id" | "sender_entity_id">[];
   entityRepository: TurnPhaseCoordinatorOptions["entityRepository"];
@@ -496,7 +461,6 @@ function initialCurrentTurnUserInput(input: {
     const sourceUserEntryIds = input.batchEntries.map((entry) => entry.id);
     const sourceUserEntries =
       input.batchSourceEntries ?? sourceUserEntriesFromBatch(input.batchEntries);
-    const scalarSenderEntityId = singleNonNullBatchSenderId(input.batchEntries);
     const renderedText = renderInboundBatch({
       entries: input.batchEntries,
       senderDisplayNameById: (entityId) =>
@@ -512,7 +476,6 @@ function initialCurrentTurnUserInput(input: {
         entries: input.batchEntries,
         entityRepository: input.entityRepository,
       }),
-      effectiveSenderEntityId: scalarSenderEntityId,
       ...(input.responseTo === undefined ? {} : { responseTo: input.responseTo }),
       recencyBeforeEntryIdExclusive: input.batchEntries[0]?.id,
       persistUserMessage: false,
@@ -529,7 +492,6 @@ function initialCurrentTurnUserInput(input: {
     sourceUserEntries: [],
     sourceUserEntryIds: [],
     senderAttribution: [],
-    effectiveSenderEntityId: input.rawTurnInput.senderEntityId ?? null,
     persistUserMessage: true,
   };
 }
@@ -539,7 +501,6 @@ function withPersistedCurrentUserEntry(input: {
   persistedUserEntry: StreamEntry | null;
   currentUserContent: CurrentTurnUserInput["currentUserContent"];
   entityRepository: TurnPhaseCoordinatorOptions["entityRepository"];
-  fallbackEffectiveSenderEntityId: EntityId | null;
 }): CurrentTurnUserInput {
   if (!input.currentUserInput.persistUserMessage) {
     return input.currentUserInput;
@@ -551,7 +512,6 @@ function withPersistedCurrentUserEntry(input: {
     return {
       ...input.currentUserInput,
       currentUserContent: input.currentUserContent,
-      effectiveSenderEntityId: input.fallbackEffectiveSenderEntityId,
     };
   }
 
@@ -569,7 +529,6 @@ function withPersistedCurrentUserEntry(input: {
       ],
       entityRepository: input.entityRepository,
     }),
-    effectiveSenderEntityId: input.fallbackEffectiveSenderEntityId,
   };
 }
 
@@ -636,6 +595,14 @@ export class TurnPhaseCoordinator {
             entryIds: batchEntryIds,
           });
     const batchEntries = hydratedBatch?.entries ?? null;
+    const batchSenderIds = batchEntries === null ? [] : distinctSenderIds(batchEntries);
+    const batchSenderCount = batchSenderIds.length;
+    const batchSenderEntityId = batchSenderCount === 1 ? batchSenderIds[0] : undefined;
+    const batchHasUnattributedEntries =
+      batchEntries?.some((entry) => entry.sender_entity_id == null) ?? false;
+    // A batch can name its sole known speaker, but authority requires every entry to name them.
+    const authorityAllowedForSingleSender =
+      batchEntries === null || (batchSenderEntityId !== undefined && !batchHasUnattributedEntries);
     const preflightAudienceEntityId =
       effectiveAudience === undefined || isSelfAudience
         ? null
@@ -648,10 +615,7 @@ export class TurnPhaseCoordinator {
     if (
       preflightAudienceEntity?.kind === "group" &&
       isUserTurn &&
-      batchEntries !== null &&
-      batchEntries.some(
-        (entry) => entry.sender_entity_id === null || entry.sender_entity_id === undefined,
-      )
+      batchHasUnattributedEntries
     ) {
       throw new CognitionError("Group-audience inbound batch entries require sender_entity_id", {
         code: "GROUP_BATCH_SENDER_REQUIRED",
@@ -670,8 +634,6 @@ export class TurnPhaseCoordinator {
     }
 
     const batchSourceUserEntryIds = hydratedBatch?.entries.map((entry) => entry.id) ?? [];
-    const batchSingleNonNullSenderEntityId =
-      batchEntries === null ? null : singleNonNullBatchSenderId(batchEntries);
     if (hydratedBatch !== null && this.options.chatResponseWatermarkCoordinator === undefined) {
       throw new CognitionError("Inbound batch turns require chat response watermark coordination", {
         code: "CHAT_RESPONSE_WATERMARK_COORDINATOR_REQUIRED",
@@ -699,7 +661,9 @@ export class TurnPhaseCoordinator {
     const scalarSenderEntityId =
       batchEntries === null
         ? rawTurnInput.senderEntityId
-        : (batchSingleNonNullSenderEntityId ?? undefined);
+        : authorityAllowedForSingleSender
+          ? batchSenderEntityId
+          : undefined;
     const turnInput: TurnPhaseInput = {
       userMessage: currentTurnUserInput.renderedText,
       ...(batchEntries !== null ||
@@ -815,24 +779,22 @@ export class TurnPhaseCoordinator {
       turnInput.origin === "autonomous"
         ? (this.options.autonomousOutboundPolicy?.promptContext(sessionId) ?? null)
         : null;
-    const currentSenderEntityId =
+    const fallbackSenderEntityId =
       audienceEntity?.kind === "group" ? groupSpeakerEntityId : audienceEntityId;
+    const suppliedSenderEntityId = isUserTurn
+      ? (batchEntries === null ? turnInput.senderEntityId : batchSenderEntityId)
+      : undefined;
+    const currentSenderEntityId =
+      batchSenderCount > 1 ? null : (suppliedSenderEntityId ?? fallbackSenderEntityId);
     const effectiveDistinctSenderCount =
       batchEntries === null
-        ? currentSenderEntityId === null
-          ? 0
-          : 1
-        : distinctSenderCount(batchEntries);
-    const batchAuthoritySenderEntityId =
-      batchEntries === null ? null : batchSingleNonNullSenderEntityId;
-    const authoritySenderEntityId =
-      batchEntries === null ? currentSenderEntityId : batchAuthoritySenderEntityId;
+        ? Number(currentSenderEntityId !== null)
+        : batchSenderCount + Number(batchSenderCount > 0 && batchHasUnattributedEntries);
+    const authoritySenderEntityId = authorityAllowedForSingleSender ? currentSenderEntityId : null;
     const authoritySenderEntity =
       authoritySenderEntityId === null
         ? null
         : this.options.entityRepository.get(authoritySenderEntityId);
-    const authorityAllowedForSingleSender =
-      batchEntries === null || batchAuthoritySenderEntityId !== null;
     const creator = this.options.entityRepository.getCreator();
     const creatorIdentity = creator === null ? null : { displayName: creator.canonical_name };
     const creatorContext = {
@@ -966,7 +928,6 @@ export class TurnPhaseCoordinator {
       persistedUserEntry,
       currentUserContent: openingPersistence.currentUserContent,
       entityRepository: this.options.entityRepository,
-      fallbackEffectiveSenderEntityId: currentSenderEntityId,
     });
     const sourceUserEntries = currentTurnUserInput.sourceUserEntries;
     const sourceUserEntryIds = currentTurnUserInput.sourceUserEntryIds;
