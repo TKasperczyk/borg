@@ -21,7 +21,13 @@ import {
   createTestConfig,
   TestEmbeddingClient,
 } from "../../offline/test-support.js";
-import { StreamEntryIndexRepository, StreamReader, StreamWriter } from "../../stream/index.js";
+import {
+  QUARANTINED_USER_ENTRY_EVENT,
+  StreamEntryIndexRepository,
+  StreamReader,
+  StreamWriter,
+  type StreamCursor,
+} from "../../stream/index.js";
 import { SourceStreamAudienceDisclosureResolver } from "../../memory/common/index.js";
 import {
   ToolDispatcher,
@@ -36,6 +42,7 @@ import { ManualClock } from "../../util/clock.js";
 import { SessionsRepository } from "../../sessions/index.js";
 import { AutonomousOutboundPolicy } from "../../outbound/index.js";
 import { createOutboundPostTool } from "./outbound-post.js";
+import { STREAM_LIST_TOOL_NAME } from "./stream-list.js";
 import type { ToolDispatchCall } from "../dispatcher.js";
 import { estimatePromptTokens } from "../../util/token-estimate.js";
 import {
@@ -148,7 +155,7 @@ describe("internal tools", () => {
     }
   });
 
-  it("matches unmatched handles to full-ID outcomes and compound-failure order through all 14 real paths", async () => {
+  it("matches unmatched handles to full-ID outcomes and compound-failure order through the dispatcher", async () => {
     const harness = await createOfflineTestHarness();
     try {
       const dispatcher = createHarnessToolDispatcher(harness);
@@ -229,6 +236,7 @@ describe("internal tools", () => {
         correction_note: "Synthetic correction",
         evidence: [{ id: episode.id, basis: "own_read" }],
       };
+      const streamListName = STREAM_LIST_TOOL_NAME.slice("tool.".length);
       const cases: Array<{
         name: string;
         prefix: string;
@@ -239,6 +247,7 @@ describe("internal tools", () => {
       }> = [
         { name: "episodic.get", prefix: "ep_", input: (id) => ({ episode_id: id }) },
         { name: "stream.get", prefix: "strm_", input: (id) => ({ stream_entry_id: id }) },
+        { name: streamListName, prefix: "sess_", input: (id) => ({ session_id: id }) },
         {
           name: "semantic.walk",
           prefix: "semn_",
@@ -455,7 +464,7 @@ describe("internal tools", () => {
           errorCode: "OUTBOUND_POST_TARGET_IS_CURRENT_SESSION",
         },
       ];
-      expect(new Set(cases.map((test) => test.name)).size).toBe(14);
+      expect(new Set(cases.map((test) => test.name)).size).toBe(15);
       const questionCount = harness.db.prepare("SELECT COUNT(*) AS n FROM open_questions").get()!.n;
       for (const test of cases) {
         const label = `${test.name}: ${test.compound ?? "single failure"}`;
@@ -481,6 +490,11 @@ describe("internal tools", () => {
         expect(results[1], label).toEqual(results[0]);
         if (test.name === "openQuestions.ruminations")
           expect(results[0]).toEqual({ ok: true, output: { ruminations: [], has_more: false } });
+        if (test.name === streamListName)
+          expect(results[0]).toEqual({
+            ok: true,
+            output: { records: [], remaining_count: 0, next_cursor: null },
+          });
         if (test.name === "ownRecords.list")
           expect(results[0]).toMatchObject({
             ok: true,
@@ -1122,6 +1136,146 @@ describe("internal tools", () => {
         ).toMatchObject({ ok: true, output: { [field]: null } });
       }
     } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("pages private stream records by session, time, sender and kind, including inactive records", async () => {
+    const clock = new ManualClock(1_000_000);
+    const harness = await createOfflineTestHarness({ clock });
+    const sessionId = createSessionId();
+    const entryIndex = new StreamEntryIndexRepository({
+      db: harness.db,
+      dataDir: harness.tempDir,
+    });
+    const writer = new StreamWriter({
+      dataDir: harness.tempDir,
+      sessionId,
+      entryIndex,
+      clock,
+    });
+
+    try {
+      const senderName = "合成送信者";
+      const audience = "合成会話";
+      const sender = harness.entityRepository.resolve(senderName);
+      const privateTo = harness.entityRepository.resolve(audience);
+      const otherSender = createEntityId();
+      const matchingMessage = {
+        kind: "user_msg",
+        sender_entity_id: sender,
+        audience,
+      } as const;
+      const kinds = [matchingMessage.kind, "agent_msg"];
+      const dispatcher = createHarnessToolDispatcher(harness);
+      const dispatch = (input: unknown) =>
+        dispatcher.dispatch({
+          toolName: STREAM_LIST_TOOL_NAME,
+          origin: "deliberator",
+          sessionId: DEFAULT_SESSION_ID,
+          audienceEntityId: otherSender,
+          input,
+        });
+
+      await writer.append({ ...matchingMessage, content: "Vor dem Zeitraum" });
+      clock.advance(1);
+      const head = "界".repeat(159);
+      const text = head + "🌙 Fin de l’extrait";
+      const inactive = await writer.append({ ...matchingMessage, content: text });
+      const tied = await writer.append({ ...matchingMessage, content: "En el mismo instante" });
+      await writer.append({ ...matchingMessage, kind: "thought", content: "別の種類" });
+      await writer.append({
+        ...matchingMessage,
+        sender_entity_id: otherSender,
+        content: "別の送信者",
+      });
+      await harness.streamWriter.append({ ...matchingMessage, content: "別の会話" });
+      clock.advance(1);
+      const newest = await writer.append({
+        ...matchingMessage,
+        kind: "agent_msg",
+        content: "الحد الأخير",
+      });
+      clock.advance(1);
+      await writer.append({ ...matchingMessage, content: "Después del intervalo" });
+      await writer.append({
+        kind: "internal_event",
+        content: {
+          event: QUARANTINED_USER_ENTRY_EVENT,
+          source_stream_entry_id: inactive.id,
+        },
+      });
+
+      const query = {
+        session_id: sessionId,
+        sender_entity_id: sender,
+        kinds,
+        since: new Date(inactive.timestamp).toISOString(),
+        until: new Date(newest.timestamp).toISOString(),
+        limit: 2,
+      };
+      const [firstTied, secondTied] = [inactive.id, tied.id].sort().reverse();
+      const firstPage = await dispatch(query);
+      expect(firstPage).toMatchObject({
+        ok: true,
+        output: {
+          records: [{ id: newest.id }, { id: firstTied }],
+          remaining_count: 1,
+          next_cursor: { ts: tied.timestamp, entryId: firstTied },
+        },
+      });
+      if (!firstPage.ok) throw new Error(firstPage.error);
+      const cursor = (firstPage.output as { next_cursor: StreamCursor }).next_cursor;
+      const lastPage = await dispatch({ ...query, cursor });
+      expect(lastPage).toMatchObject({
+        ok: true,
+        output: {
+          records: [{ id: secondTied }],
+          remaining_count: 0,
+          next_cursor: null,
+        },
+      });
+      expect(inactive.id === firstTied ? firstPage : lastPage).toMatchObject({
+        output: {
+          records: expect.arrayContaining([
+            {
+              id: inactive.id,
+              kind: inactive.kind,
+              timestamp: inactive.timestamp,
+              sender_entity_id: sender,
+              sender_display_name: senderName,
+              audience,
+              active: false,
+              content: head,
+              content_total_chars: text.length,
+              frame_anomaly_labels: [],
+              disclosure: expect.stringContaining("relationship_private"),
+              disclosure_label: {
+                disclosure_class: "relationship_private",
+                origin_audience_entity_ids: [privateTo],
+                private_to_entity_ids: [privateTo],
+                public_to_entity_ids: [],
+              },
+            },
+          ]),
+        },
+      });
+      expect(
+        await dispatcher.dispatch({
+          toolName: "tool.stream.get",
+          input: { stream_entry_id: inactive.id },
+          origin: "autonomous",
+        }),
+      ).toMatchObject({
+        ok: true,
+        output: { entry: { id: inactive.id, text, active: false } },
+      });
+      expect(await dispatch({ ...query, limit: 21 })).toMatchObject({
+        ok: false,
+        errorCode: "TOOL_INPUT_INVALID",
+      });
+    } finally {
+      writer.close();
       await harness.cleanup();
     }
   });

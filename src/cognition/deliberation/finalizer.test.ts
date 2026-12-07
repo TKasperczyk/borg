@@ -692,12 +692,14 @@ describe("runFinalizer emission tools", () => {
     // the API reject the whole request ("tools: Tool names must be unique."), which killed every
     // autonomous wake for two days while user turns -- which take only the live-turn menu --
     // kept working.
+    const streamList = fakeTool("tool.stream.list", ["autonomous", "deliberator"]);
     const dispatcher = createDispatcher(tempDirs, [
       fakeTool("tool.ownRecords.list", ["autonomous", "deliberator"]),
       fakeTool("tool.openQuestions.ruminations", ["autonomous", "deliberator"]),
       fakeTool("tool.journal.append", ["autonomous"]),
       fakeTool("tool.episodic.get", ["autonomous", "deliberator"]),
       fakeTool("tool.stream.get", ["autonomous", "deliberator"]),
+      streamList,
     ]);
 
     const names = resolveFinalizerNonTerminalTools({
@@ -708,12 +710,13 @@ describe("runFinalizer emission tools", () => {
     expect(names).toContain("tool.openQuestions.ruminations");
     expect(names).toContain("tool.episodic.get");
     expect(names).toContain("tool.stream.get");
+    expect(names).toContain(streamList.name);
     expect(new Set(names).size).toBe(names.length);
     const conversational = resolveFinalizerNonTerminalTools({ dispatcher, turnOrigin: "user" }).map(
       (tool) => tool.name,
     );
     expect(conversational).toEqual(
-      expect.arrayContaining(["tool.episodic.get", "tool.stream.get"]),
+      expect.arrayContaining(["tool.episodic.get", "tool.stream.get", streamList.name]),
     );
     expect(new Set(conversational).size).toBe(conversational.length);
   });

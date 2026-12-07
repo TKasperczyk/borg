@@ -133,7 +133,7 @@ describe("cognitionInputForTurnInput", () => {
     expect(input).not.toContain("written and never read back");
   });
 
-  it("scopes the named read to the thinking lane and refuses the sending inference", () => {
+  it("explains how to browse past messages and look for delivery evidence", () => {
     const input = cognitionInputForTurnInput({
       userMessage: "",
       autonomyTrigger: {
@@ -150,15 +150,12 @@ describe("cognitionInputForTurnInput", () => {
       },
     });
 
-    // The caveat names two lanes (already done, already sent) and the remedy covers one.
-    // tool.ownRecords.list holds thoughts and journal only, and no read tool on any turn
-    // reads outbound posts, so an empty browse must not be readable as "I did not send".
-    expect(input).toContain("That read covers the thinking lane only.");
-    expect(input).toContain("no read tool on this turn reaches my outbound posts");
-    expect(input).toContain("is not evidence that I did not");
+    expect(input).toContain("For what I sent, tool.stream.list browses a session by time");
+    expect(input).toContain("tool.stream.get opens a listed record");
+    expect(input).toContain("I check recorded delivery outcomes");
   });
 
-  it("keeps the send-lane boundary on every anchored wake, not one trigger kind", () => {
+  it("mentions the stream read on every anchored wake", () => {
     for (const sourceName of ["executive_focus_due", "open_question_dormant", "idle_check"]) {
       const input = cognitionInputForTurnInput({
         userMessage: "",
@@ -175,7 +172,7 @@ describe("cognitionInputForTurnInput", () => {
         },
       });
 
-      expect(input).toContain("no read tool on this turn reaches my outbound posts");
+      expect(input).toContain("tool.stream.list");
     }
   });
 

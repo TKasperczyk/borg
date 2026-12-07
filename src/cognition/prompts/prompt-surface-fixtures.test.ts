@@ -32,6 +32,10 @@ import {
 } from "../deliberation/autonomous-finalizer-tools.js";
 import { OUTBOUND_POST_TOOL_NAME } from "../../tools/internal/outbound-post-name.js";
 import { REFLECTION_INTERVAL_TOOL_NAMES } from "../../tools/internal/reflection-interval.js";
+import {
+  STREAM_LIST_TOOL_MENU_SUMMARY,
+  STREAM_LIST_TOOL_NAME,
+} from "../../tools/internal/stream-list.js";
 import { REFLECTION_HOUR_MS } from "../../autonomy/reflection-interval.js";
 import { OWN_RECORDS_PAGE_END_CLAIM } from "../../tools/internal/own-records-page-end-claim.js";
 import {
@@ -1048,6 +1052,7 @@ function makeAutonomousRelationalContext(): DeliberationContext {
         menuSummary:
           "Read the full text of one stream record by id; use when an excerpt was cut. Includes origin, lifecycle, and disclosure labels.",
       },
+      { name: STREAM_LIST_TOOL_NAME, menuSummary: STREAM_LIST_TOOL_MENU_SUMMARY },
       {
         name: "tool.episodic.search",
         menuSummary: "Search episodic memory by relevance.",

@@ -5,6 +5,10 @@ import type { ToolDefinition, ToolDispatcher } from "../../tools/dispatcher.js";
 import { OUTBOUND_POST_TOOL_NAME } from "../../tools/internal/outbound-post-name.js";
 import { OWN_RECORDS_PAGE_END_CLAIM } from "../../tools/internal/own-records-page-end-claim.js";
 import { REFLECTION_INTERVAL_TOOL_NAMES } from "../../tools/internal/reflection-interval.js";
+import {
+  STREAM_LIST_TOOL_MENU_SUMMARY,
+  STREAM_LIST_TOOL_NAME,
+} from "../../tools/internal/stream-list.js";
 import { exposesOutboundTool, type TurnOrigin } from "../types.js";
 
 export const LIVE_TURN_READ_FINALIZER_TOOL_NAMES = [
@@ -12,12 +16,14 @@ export const LIVE_TURN_READ_FINALIZER_TOOL_NAMES = [
   "tool.openQuestions.ruminations",
   "tool.episodic.get",
   "tool.stream.get",
+  STREAM_LIST_TOOL_NAME,
 ] as const;
 
 export const LIVE_TURN_READ_FINALIZER_TOOL_MENU = [
   "<borg_live_turn_read_tools>",
   "Read tools available inside every live turn, including ordinary user turns:",
   "- tool.episodic.get and tool.stream.get: Read the full text of one record by id; use when an excerpt was cut. The record carries origin and disclosure labels.",
+  `- ${STREAM_LIST_TOOL_NAME}: ${STREAM_LIST_TOOL_MENU_SUMMARY}`,
   `- tool.ownRecords.list: Browse my own durable thoughts, journal, and goal dispositions globally by inclusive origin-time range; the optional session filter applies to thoughts and journal. ${OWN_RECORDS_PAGE_END_CLAIM}`,
   "- tool.openQuestions.ruminations: Browse the rumination notes my offline mind-maintenance wrote against my open questions, by inclusive created-at range and optionally one question id. A note outlives its question, so this reaches ones I later resolved and ones the loop abandoned for me -- which it does only on a pass where it did not ask me, when a question's still-open passes reach the no-traction threshold and no episode created after it cites it; nothing else in my turn carries those notes, and a pass can write none, so an empty range counts notes, not passes.",
   "I may use these at my own initiative when I need to check what I thought or noticed at an earlier time. They read records by id or browse structural time ranges.",
@@ -38,6 +44,7 @@ export const AUTONOMOUS_INTERIOR_FINALIZER_TOOL_NAMES = [
   "tool.episodic.search",
   "tool.episodic.get",
   "tool.stream.get",
+  STREAM_LIST_TOOL_NAME,
   "tool.semantic.walk",
   "tool.promptSurface.changes",
   "tool.scheduledWakes.create",

@@ -32,6 +32,7 @@ import {
 } from "../cognition/lifecycle/turn-phase/shared-state-phase.js";
 import { SHARED_STATE_TOOL_NAME } from "../cognition/shared-state/constants.js";
 import { createStreamGetTool } from "../tools/internal/stream-get.js";
+import { createStreamListTool } from "../tools/internal/stream-list.js";
 import {
   StreamReader,
   StreamWriter,
@@ -215,6 +216,25 @@ describe("peer frame anomaly annotations", () => {
     expect(output.entry?.text).toBe(source.content);
     expect(output.entry?.frame_anomalies).toEqual(annotations);
     expect(output.entry?.disclosure_label.private_to_entity_ids).toEqual(label.privateToEntityIds);
+
+    const listTool = createStreamListTool({
+      dataDir,
+      entryIndex,
+      entityRepository: { get: () => null },
+      sourceStreamAudienceDisclosureResolver: { resolveStreamEntryLabel: () => label },
+    });
+    const page = await listTool.invoke(
+      { session_id: DEFAULT_SESSION_ID, kinds: ["user_msg"] },
+      { sessionId: createSessionId(), origin: "autonomous" },
+    );
+    expect(page.records).toMatchObject([
+      {
+        id: source.id,
+        frame_anomaly_labels: [expectedLabel],
+        disclosure: output.entry?.disclosure,
+        disclosure_label: output.entry?.disclosure_label,
+      },
+    ]);
 
     const evidence: EvidenceItem = {
       id: "recalled",

@@ -1139,6 +1139,79 @@ export class StreamEntryIndexRepository {
     return rows.map((row) => this.recordFromRow(row));
   }
 
+  listSessionEntriesInRange(input: {
+    sessionId: SessionId;
+    sinceTs?: number;
+    untilTs?: number;
+    senderEntityId?: EntityId;
+    kinds?: readonly StreamEntryKind[];
+    cursor?: StreamCursor;
+    limit: number;
+  }): {
+    records: Array<{
+      entry_id: StreamEntryId;
+      timestamp: number;
+      sender_entity_id: EntityId | null;
+      active: boolean;
+    }>;
+    remainingCount: number;
+  } {
+    const filters = ["session_id = ?"];
+    const values: (string | number)[] = [input.sessionId];
+
+    if (input.sinceTs !== undefined) {
+      filters.push("timestamp >= ?");
+      values.push(input.sinceTs);
+    }
+
+    if (input.untilTs !== undefined) {
+      filters.push("timestamp <= ?");
+      values.push(input.untilTs);
+    }
+
+    if (input.senderEntityId !== undefined) {
+      filters.push("sender_entity_id = ?");
+      values.push(input.senderEntityId);
+    }
+
+    if (input.kinds !== undefined) {
+      filters.push(`kind IN (${input.kinds.map(() => "?").join(", ")})`);
+      values.push(...input.kinds);
+    }
+
+    if (input.cursor !== undefined) {
+      filters.push("(timestamp, entry_id) < (?, ?)");
+      values.push(input.cursor.ts, input.cursor.entryId);
+    }
+
+    // Count the matching suffix on the same snapshot as the page.
+    const rows = this.db
+      .prepare(
+        `SELECT entry_id, timestamp, sender_entity_id, active, COUNT(*) OVER () AS match_count
+         FROM stream_entry_index
+         WHERE ${filters.join(" AND ")}
+         ORDER BY timestamp DESC, entry_id DESC
+         LIMIT ?`,
+      )
+      .all(...values, input.limit) as Array<{
+      entry_id: StreamEntryId;
+      timestamp: number;
+      sender_entity_id: EntityId | null;
+      active: number;
+      match_count: number;
+    }>;
+
+    return {
+      records: rows.map(({ entry_id, timestamp, sender_entity_id, active }) => ({
+        entry_id,
+        timestamp,
+        sender_entity_id,
+        active: active !== 0,
+      })),
+      remainingCount: (rows[0]?.match_count ?? 0) - rows.length,
+    };
+  }
+
   lookupSessionEntriesByKind(input: {
     sessionId: SessionId;
     kind: StreamEntryKind;

@@ -63,6 +63,7 @@ import {
   createEpisodicRecentTool,
   createEpisodicGetTool,
   createStreamGetTool,
+  createStreamListTool,
   createEpisodicSearchTool,
   createGoalsRetireTool,
   createGoalsBlockTool,
@@ -229,6 +230,14 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
               options.sourceStreamAudienceDisclosureResolver.resolveStreamEntryLabel(entry),
           };
         },
+      }),
+    )
+    .register(
+      createStreamListTool({
+        dataDir: options.dataDir,
+        entryIndex: options.entryIndex,
+        entityRepository: options.entityRepository,
+        sourceStreamAudienceDisclosureResolver: options.sourceStreamAudienceDisclosureResolver,
       }),
     )
     .register(

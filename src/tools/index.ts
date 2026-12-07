@@ -14,6 +14,7 @@ export {
   createEpisodicRecentTool,
   createEpisodicGetTool,
   createStreamGetTool,
+  createStreamListTool,
   createEpisodicSearchTool,
   createGoalsRetireTool,
   createGoalsBlockTool,
