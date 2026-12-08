@@ -31,6 +31,7 @@ import {
   type SemanticNode,
 } from "../../memory/semantic/index.js";
 import { streamEntryIdSchema, type StreamEntry } from "../../stream/index.js";
+import { toTraceJsonValue } from "../../tracing/tracer.js";
 import { dedupePreservingOrder } from "../../util/collections.js";
 import { BudgetExceededError } from "../../util/errors.js";
 import { epochMsToIso } from "../../util/iso-instant.js";
@@ -49,7 +50,7 @@ import type {
 import {
   buildOverseerFlagAuditPayload,
   gateMisattributionFlag,
-  gateTemporalDriftRepair,
+  gateRepairResolvable,
   overseerFlagAuditPayloadSchema,
   overseerFlagKindSchema,
   overseerFlagPayloadSchema,
@@ -471,6 +472,31 @@ function computeSinceTimestamp(ctx: OfflineContext): number {
   return Math.max(priorAuditTs, lookbackTs);
 }
 
+// A flag the plan drops leaves no review item and no audit row. The trace is the
+// only place its content survives, so the operator can read what was raised and
+// why it could not be filed (2026-12-08: two identity flags were lost with
+// nothing recorded but an error message). The flag itself is payload-gated.
+function traceRejectedFlag(
+  ctx: OfflineContext,
+  target: OverseerTarget,
+  flag: z.infer<typeof overseerFlagPayloadSchema>,
+  reason: string,
+): void {
+  if (ctx.tracer?.enabled !== true) {
+    return;
+  }
+
+  ctx.tracer.emit("overseer.flag.rejected", {
+    turnId: ctx.runId,
+    target_type: target.type,
+    target_id: target.id,
+    kind: flag.kind,
+    confidence: flag.confidence,
+    reason,
+    rejected_flag: toTraceJsonValue(flag),
+  });
+}
+
 function buildChange(item: OverseerPlan["items"][number]): OfflineChange {
   return {
     process: "overseer",
@@ -714,6 +740,7 @@ export class OverseerProcess implements OfflineProcess<OverseerPlan> {
               candidateStats.proposed += 1;
 
               if (flag.confidence < 0.5) {
+                traceRejectedFlag(ctx, target, flag, "LOW-CONFIDENCE");
                 candidateStats.rejected += 1;
                 continue;
               }
@@ -728,6 +755,7 @@ export class OverseerProcess implements OfflineProcess<OverseerPlan> {
                 const suppression = gateMisattributionFlag(flag, sourceBundle, target.type);
 
                 if (suppression !== null) {
+                  traceRejectedFlag(ctx, target, flag, suppression.reason);
                   suppressedFlags.push(suppression);
                   candidateStats.rejected += 1;
                   continue;
@@ -788,13 +816,19 @@ export class OverseerProcess implements OfflineProcess<OverseerPlan> {
                     ? { target_type: "semantic_node", target_id: target.id, ...baseItem }
                     : { target_type: "semantic_edge", target_id: target.id, ...baseItem };
 
-              if (item.kind === "temporal_drift") {
-                const suppression = gateTemporalDriftRepair(
+              if (item.kind !== "misattribution") {
+                const suppression = gateRepairResolvable(
                   flag,
-                  buildTemporalDriftRepairRefs(item, { kind: "offline", process: this.name }),
+                  item.kind,
+                  buildRepairRefs({
+                    item,
+                    proposedProvenance: { kind: "offline", process: this.name },
+                    reviewedAssistantStreamEntryIds: [],
+                  }),
                 );
 
                 if (suppression !== null) {
+                  traceRejectedFlag(ctx, target, flag, suppression.reason);
                   suppressedFlags.push(suppression);
                   candidateStats.rejected += 1;
                   continue;
@@ -884,11 +918,17 @@ export class OverseerProcess implements OfflineProcess<OverseerPlan> {
           reason: item.reason,
         });
       } catch (error) {
-        // The queue now refuses refs its handler could never resolve. A flag that
-        // slips past the plan-time gates (or a kind without one) must not abort
-        // the whole apply or, worse, enqueue a permanently-throwing item -- record
-        // it where maintenance reports surface errors and move on.
-        applyErrors.push(offlineProcessError(this.name, error));
+        // The queue refuses refs its handler could never resolve. A flag that
+        // slips past the plan-time gates must not abort the whole apply or,
+        // worse, enqueue a permanently-throwing item -- record it, with the
+        // record it was raised on, where maintenance reports surface errors and
+        // move on.
+        applyErrors.push(
+          offlineProcessError(this.name, error, {
+            target_type: item.target_type,
+            target_id: item.target_id,
+          }),
+        );
         continue;
       }
 

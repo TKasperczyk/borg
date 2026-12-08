@@ -5,6 +5,12 @@ import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
 import { RecordCorrectionService } from "../../memory/lifecycle-ops/correct-record.js";
 import type { ReviewOpenQuestionExtractorLike } from "../../memory/self/index.js";
 import { StreamReader } from "../../stream/index.js";
+import {
+  CallbackTracer,
+  type TurnTraceData,
+  type TurnTraceEventName,
+  type TurnTracer,
+} from "../../tracing/tracer.js";
 import { FixedClock, ManualClock } from "../../util/clock.js";
 import { createEntityId, createMaintenanceRunId, createStreamEntryId } from "../../util/ids.js";
 
@@ -2249,5 +2255,149 @@ describe("overseer process", () => {
     expect(result.candidate_stats).toMatchObject({ proposed: 1, accepted: 0, rejected: 1 });
     expect(harness.reviewQueueRepository.getOpen()).toEqual([]);
     expect(requestPrompt(llm)).toContain("a temporal_drift flag without it is discarded");
+  });
+
+  async function identityFlagHarness(
+    flags: (ids: { valueId: string; episodeId: string }) => unknown[],
+  ) {
+    const nowMs = 10 * 24 * 60 * 60 * 1_000;
+    const traceEvents: Array<{ event: TurnTraceEventName; data: TurnTraceData }> = [];
+    const tracer: TurnTracer = {
+      enabled: true,
+      includePayloads: true,
+      emit: (event, data) => {
+        traceEvents.push({ event, data });
+      },
+    };
+    const llm = new FakeLLMClient();
+    const harness = await createOfflineTestHarness({
+      clock: new FixedClock(nowMs),
+      llmClient: llm,
+      tracer,
+      configOverrides: maxChecksConfig(),
+    });
+    cleanup.push(harness.cleanup);
+    const value = harness.valuesRepository.add({
+      label: "groundedness",
+      description: "Stay grounded in evidence.",
+      priority: 5,
+      provenance: { kind: "manual" },
+    });
+    const episode = await harness.episodicRepository.createEpisode(
+      createEpisodeFixture(
+        { title: "Identity target", created_at: nowMs - 1_000, updated_at: nowMs - 1_000 },
+        [1, 0, 0, 0],
+      ),
+    );
+    llm.pushResponse(createOverseerResponse(flags({ valueId: value.id, episodeId: episode.id })));
+    const process = new OverseerProcess({
+      reviewQueueRepository: harness.reviewQueueRepository,
+      registry: harness.registry,
+    });
+
+    return { harness, value, episode, process, traceEvents };
+  }
+
+  it("suppresses an identity flag whose repair the resolver could never apply and traces it", async () => {
+    // 2026-12-08: two identity flags were lost at enqueue ("Invalid input") with
+    // nothing recorded about what they said. The plan now rejects such a flag with
+    // the queue's own schema and leaves its content in the trace.
+    const unnamed = {
+      kind: "identity_inconsistency",
+      reason: "This episode sits badly with a stated value.",
+      confidence: 0.8,
+    };
+    const { harness, episode, process, traceEvents } = await identityFlagHarness(({ valueId }) => [
+      unnamed,
+      {
+        kind: "identity_inconsistency",
+        reason: "The value should be reinforced.",
+        confidence: 0.8,
+        repair_target_type: "value",
+        repair_target_id: valueId,
+        repair_op: "reinforce",
+      },
+    ]);
+
+    const result = await process.run(harness.createContext(), { dryRun: false });
+
+    expect(result.errors).toEqual([]);
+    expect(result.changes).toEqual([]);
+    expect(result.candidate_stats).toMatchObject({ proposed: 2, accepted: 0, rejected: 2 });
+    expect(harness.reviewQueueRepository.getOpen()).toEqual([]);
+    const rejected = traceEvents.filter((entry) => entry.event === "overseer.flag.rejected");
+    expect(rejected).toHaveLength(2);
+    expect(rejected[0]?.data).toMatchObject({
+      target_type: "episode",
+      target_id: episode.id,
+      kind: "identity_inconsistency",
+      confidence: 0.8,
+      reason: "REPAIR-NOT-RESOLVABLE",
+      rejected_flag: unnamed,
+    });
+
+    // A sink without payload tracing keeps the target and the reason code, never the flag text.
+    const redacted: Array<Record<string, unknown>> = [];
+    new CallbackTracer({ sink: (entry) => redacted.push(entry) }).emit(
+      "overseer.flag.rejected",
+      rejected[0]!.data,
+    );
+    expect(redacted[0]).toMatchObject({ target_id: episode.id, reason: "REPAIR-NOT-RESOLVABLE" });
+    expect(redacted[0]).not.toHaveProperty("rejected_flag");
+  });
+
+  it("files an identity flag whose repair the resolver can apply, and names the record when the queue refuses one", async () => {
+    const { harness, value, episode, process, traceEvents } = await identityFlagHarness(
+      ({ valueId, episodeId }) => [
+        {
+          kind: "identity_inconsistency",
+          reason: "This episode contradicts the value.",
+          confidence: 0.8,
+          repair_target_type: "value",
+          repair_target_id: valueId,
+          repair_op: "contradict",
+          evidence_episode_ids: [episodeId],
+        },
+      ],
+    );
+    const ctx = harness.createContext();
+    const plan = await process.plan(ctx);
+
+    expect(plan.suppressed_flags).toEqual([]);
+    expect(plan.items).toHaveLength(1);
+    expect(traceEvents.filter((entry) => entry.event === "overseer.flag.rejected")).toEqual([]);
+
+    // A flag that reaches apply with refs the queue refuses is reported with its record.
+    const refused = await process.apply(ctx, {
+      ...plan,
+      items: plan.items.map((item) => ({ ...item, evidence_episode_ids: undefined })),
+    });
+
+    expect(refused.changes).toEqual([]);
+    expect(refused.errors).toEqual([
+      expect.objectContaining({
+        code: "REVIEW_QUEUE_REFS_INVALID",
+        target_type: "episode",
+        target_id: episode.id,
+      }),
+    ]);
+    expect(harness.reviewQueueRepository.getOpen()).toEqual([]);
+
+    const filed = await process.apply(ctx, plan);
+
+    expect(filed.errors).toEqual([]);
+    expect(harness.reviewQueueRepository.getOpen()).toEqual([
+      expect.objectContaining({
+        kind: "identity_inconsistency",
+        refs: expect.objectContaining({
+          target_type: "value",
+          target_id: value.id,
+          repair_op: "contradict",
+          evidence_episode_ids: [episode.id],
+          source_target_type: "episode",
+          source_target_id: episode.id,
+        }),
+      }),
+    ]);
   });
 });

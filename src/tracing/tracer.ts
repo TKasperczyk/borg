@@ -179,6 +179,7 @@ export type TurnTraceEventName =
   | "review_resolver.completed"
   | "review_resolver.degraded"
   | "reflector.candidate.completed"
+  | "overseer.flag.rejected"
   | "review_queue.completed"
   | "semantic_extractor.started"
   | "semantic_extractor.degraded"
@@ -312,6 +313,7 @@ export const PAYLOAD_GATED_TRACE_KEYS: ReadonlySet<string> = new Set([
   "rawToolInput",
   "record",
   "recall_intents",
+  "rejected_flag",
   "reformulated_query",
   "resolved_query",
   "response",

@@ -186,7 +186,7 @@ export const TRACE_EVENT_TAXONOMY = {
     "semantic_insert.skipped",
     "semantic_node.status.transitioned",
   ],
-  offline: ["offline_process.started", "offline_process.completed"],
+  offline: ["offline_process.started", "offline_process.completed", "overseer.flag.rejected"],
   maintenance: [
     "maintenance_snapshot.completed",
     "storage.optimize.completed",
