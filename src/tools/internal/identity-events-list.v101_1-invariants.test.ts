@@ -43,6 +43,7 @@ function createHarnessToolDispatcher(
     retrievalPipeline: harness.retrievalPipeline,
     episodicRepository: harness.episodicRepository,
     semanticNodeRepository: harness.semanticNodeRepository,
+    semanticEdgeRepository: harness.semanticEdgeRepository,
     semanticGraph,
     commitmentRepository: harness.commitmentRepository,
     entityRepository: harness.entityRepository,

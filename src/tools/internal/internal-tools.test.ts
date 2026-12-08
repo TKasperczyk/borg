@@ -42,6 +42,7 @@ import { ManualClock } from "../../util/clock.js";
 import { SessionsRepository } from "../../sessions/index.js";
 import { AutonomousOutboundPolicy } from "../../outbound/index.js";
 import { createOutboundPostTool } from "./outbound-post.js";
+import { SEMANTIC_GET_TOOL_NAME } from "./semantic-get.js";
 import { STREAM_LIST_TOOL_NAME } from "./stream-list.js";
 import type { ToolDispatchCall } from "../dispatcher.js";
 import { estimatePromptTokens } from "../../util/token-estimate.js";
@@ -126,6 +127,7 @@ function createHarnessToolDispatcher(
     retrievalPipeline: harness.retrievalPipeline,
     episodicRepository: harness.episodicRepository,
     semanticNodeRepository: harness.semanticNodeRepository,
+    semanticEdgeRepository: harness.semanticEdgeRepository,
     semanticGraph,
     commitmentRepository: harness.commitmentRepository,
     entityRepository: harness.entityRepository,
@@ -254,6 +256,7 @@ describe("internal tools", () => {
           input: (id) => ({ session_id: id }),
           errorCode: "SESSION_NOT_FOUND",
         },
+        { name: "semantic.get", prefix: "semn_", input: (id) => ({ node_id: id }) },
         {
           name: "semantic.walk",
           prefix: "semn_",
@@ -470,7 +473,7 @@ describe("internal tools", () => {
           errorCode: "OUTBOUND_POST_TARGET_IS_CURRENT_SESSION",
         },
       ];
-      expect(new Set(cases.map((test) => test.name)).size).toBe(15);
+      expect(new Set(cases.map((test) => test.name)).size).toBe(16);
       const questionCount = harness.db.prepare("SELECT COUNT(*) AS n FROM open_questions").get()!.n;
       for (const test of cases) {
         const label = `${test.name}: ${test.compound ?? "single failure"}`;
@@ -1126,6 +1129,7 @@ describe("internal tools", () => {
       for (const [toolName, input, field] of [
         ["tool.episodic.get", { episode_id: createEpisodeId() }, "episode"],
         ["tool.stream.get", { stream_entry_id: createStreamEntryId() }, "entry"],
+        [SEMANTIC_GET_TOOL_NAME, { node_id: createSemanticNodeId() }, "node"],
       ] as const) {
         expect(
           await dispatcher.dispatch({
@@ -1136,6 +1140,100 @@ describe("internal tools", () => {
           }),
         ).toMatchObject({ ok: true, output: { [field]: null } });
       }
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("reads a private semantic node globally and counts edges by relation, direction and validity", async () => {
+    const harness = await createOfflineTestHarness();
+    try {
+      const sourceAudience = createEntityId();
+      const source = await harness.episodicRepository.createEpisode(
+        createEpisodeFixture({ audience_entity_id: sourceAudience, shared: false }),
+      );
+      const { semanticNodeRepository, semanticEdgeRepository } = harness;
+      const evidenceEpisodeIds = [source.id];
+      const node = await semanticNodeRepository.insert(
+        createSemanticNodeFixture({
+          description: "合成の記録。 السجل التجريبي.",
+          source_episode_ids: evidenceEpisodeIds,
+        }),
+      );
+      const supporter = await semanticNodeRepository.insert(
+        createSemanticNodeFixture({ source_episode_ids: evidenceEpisodeIds }),
+      );
+      const now = harness.clock.now();
+      const supports = "supports";
+      const relatedTo = "related_to";
+      const inbound = {
+        from_node_id: supporter.id,
+        to_node_id: node.id,
+        relation: supports,
+        evidence_episode_ids: evidenceEpisodeIds,
+      } as const;
+      const supportingEdge = semanticEdgeRepository.addEdge(
+        createSemanticEdgeFixture({ ...inbound, valid_from: now }),
+      );
+      semanticEdgeRepository.addEdge(
+        createSemanticEdgeFixture({ ...inbound, valid_from: now - 1, valid_to: now }),
+      );
+      const outbound = {
+        from_node_id: node.id,
+        to_node_id: supporter.id,
+        evidence_episode_ids: evidenceEpisodeIds,
+      };
+      semanticEdgeRepository.addEdge(
+        createSemanticEdgeFixture({ ...outbound, relation: supports, valid_from: now + 1 }),
+      );
+      semanticEdgeRepository.addEdge(
+        createSemanticEdgeFixture({ ...outbound, relation: relatedTo }),
+      );
+
+      const dispatcher = createHarnessToolDispatcher(harness);
+      const turn = {
+        sessionId: createSessionId(),
+        origin: "deliberator" as const,
+        audienceEntityId: createEntityId(),
+      };
+      const input = { node_id: node.id };
+      const read = await dispatcher.dispatch({
+        ...turn,
+        toolName: SEMANTIC_GET_TOOL_NAME,
+        input,
+      });
+      expect(read.ok ? read.output : read).toEqual({
+        node: expect.objectContaining({
+          id: node.id,
+          description: node.description,
+          status: node.status,
+          created_at: node.created_at,
+          created_at_iso: new Date(node.created_at).toISOString(),
+          disclosure_label: {
+            disclosure_class: "relationship_private",
+            origin_audience_entity_ids: [sourceAudience],
+            private_to_entity_ids: [sourceAudience],
+            public_to_entity_ids: [],
+          },
+        }),
+        edge_counts: [
+          { relation: relatedTo, direction: "out", total_count: 1, valid_count: 1 },
+          { relation: supports, direction: "in", total_count: 2, valid_count: 1 },
+          { relation: supports, direction: "out", total_count: 1, valid_count: 0 },
+        ],
+      });
+      const walk = {
+        ...turn,
+        toolName: "tool.semantic.walk",
+        input: { ...input, relation: supports },
+      };
+      expect(await dispatcher.dispatch(walk)).toMatchObject({ ok: true, output: { steps: [] } });
+      expect(
+        await dispatcher.dispatch({ ...walk, input: { ...walk.input, direction: "in" } }),
+      ).toMatchObject({
+        ok: true,
+        output: { steps: [{ node: { id: supporter.id }, edgePath: [{ id: supportingEdge.id }] }] },
+      });
     } finally {
       await harness.cleanup();
     }

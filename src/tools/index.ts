@@ -32,6 +32,7 @@ export {
   createScheduledWakesCancelTool,
   createScheduledWakesCreateTool,
   createScheduledWakesListTool,
+  createSemanticGetTool,
   createSemanticWalkTool,
   createSkillsListTool,
 } from "./internal/index.js";

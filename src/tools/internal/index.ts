@@ -18,5 +18,6 @@ export { createPromptSurfaceChangesTool } from "./prompt-surface-changes.js";
 export { createScheduledWakesCancelTool } from "./scheduled-wakes-cancel.js";
 export { createScheduledWakesCreateTool } from "./scheduled-wakes-create.js";
 export { createScheduledWakesListTool } from "./scheduled-wakes-list.js";
+export { createSemanticGetTool } from "./semantic-get.js";
 export { createSemanticWalkTool } from "./semantic-walk.js";
 export { createSkillsListTool } from "./skills-list.js";

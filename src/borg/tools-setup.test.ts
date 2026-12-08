@@ -7,6 +7,7 @@ import {
 } from "../offline/test-support.js";
 import { ManualClock } from "../util/clock.js";
 import { createEntityId, createEpisodeId, DEFAULT_SESSION_ID } from "../util/ids.js";
+import { SEMANTIC_GET_TOOL_NAME } from "../tools/internal/semantic-get.js";
 import { buildToolDispatcher } from "./tools-setup.js";
 import type { CognitionRecallSearchOptions } from "../retrieval/pipeline.js";
 
@@ -74,6 +75,7 @@ describe("buildToolDispatcher", () => {
       retrievalPipeline: { recallEpisodesForCognition } as never,
       episodicRepository: { getMany } as never,
       semanticNodeRepository: { get: vi.fn(async () => root) } as never,
+      semanticEdgeRepository: { countByRelationAndDirection: vi.fn(() => []) },
       semanticGraph: { walk: vi.fn(async () => steps) } as never,
       commitmentRepository: {} as never,
       entityRepository: {} as never,
@@ -89,6 +91,10 @@ describe("buildToolDispatcher", () => {
       promptSurfaceHistoryRepository: {} as never,
       createStreamWriter: vi.fn() as never,
       clock: new ManualClock(1_000),
+    });
+    expect(dispatcher.getDefinition(SEMANTIC_GET_TOOL_NAME)).toMatchObject({
+      allowedOrigins: ["autonomous", "deliberator"],
+      writeScope: "read",
     });
     const tool = dispatcher.getDefinition("tool.semantic.walk");
     expect(tool?.timeoutClass).toBe("search");

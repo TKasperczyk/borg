@@ -1,18 +1,15 @@
 import { z } from "zod";
 import {
-  readRecordEvidenceContexts,
-  recordEvidenceContext,
-  recordEvidenceShape,
   renderRecordEvidenceObject,
   type RecordEvidenceReader,
 } from "../../memory/common/record-evidence.js";
-import { EVIDENCE_GUIDANCE, evidencePromptFields } from "../../memory/common/evidence-prompt.js";
+import { EVIDENCE_GUIDANCE } from "../../memory/common/evidence-prompt.js";
 
 import {
   semanticEdgeSchema,
   semanticNodeIdSchema,
-  semanticNodeSchema,
   semanticRelationSchema,
+  semanticWalkDirectionSchema,
   type SemanticWalkOptions,
   type SemanticWalkStep,
 } from "../../memory/semantic/index.js";
@@ -23,27 +20,23 @@ import {
   unknownMemoryDisclosureLabel,
 } from "../../retrieval/index.js";
 import type { ToolDefinition, ToolInvocationContext } from "../dispatcher.js";
+import {
+  renderSemanticNodes,
+  semanticNodeOutputSchema,
+  type SemanticToolNode,
+} from "./semantic-node-output.js";
 
 const semanticWalkInputSchema = z.object({
   node_id: semanticNodeIdSchema,
   relation: semanticRelationSchema,
+  direction: semanticWalkDirectionSchema
+    .optional()
+    .describe("Direction relative to node_id. Omit to use the relation's default."),
   depth: z.number().int().positive().max(4).optional(),
   maxNodes: z.number().int().positive().max(32).optional(),
   asOf: z.number().finite().optional(),
 });
 
-const semanticWalkNodeOutputSchema = semanticNodeSchema
-  .omit({
-    embedding: true,
-  })
-  .extend({
-    annotations: recordEvidenceShape.annotations,
-    annotations_omitted: recordEvidenceShape.annotations_omitted,
-    self_correction_count: recordEvidenceShape.self_correction_count,
-    partial_source_visibility: z.boolean().optional(),
-    source_visibility_fraction: z.number().min(0).max(1).optional(),
-    disclosure_label: memoryDisclosureLabelMetadataSchema,
-  });
 const semanticWalkEdgeOutputSchema = semanticEdgeSchema.extend({
   disclosure_label: memoryDisclosureLabelMetadataSchema,
 });
@@ -52,62 +45,20 @@ const semanticWalkOutputSchema = z.object({
   evidence_guidance: z.string().optional(),
   steps: z.array(
     z.object({
-      node: semanticWalkNodeOutputSchema,
+      node: semanticNodeOutputSchema,
       edgePath: z.array(semanticWalkEdgeOutputSchema),
     }),
   ),
 });
-
-type SemanticWalkNodeWithDisclosure = SemanticWalkStep["node"] & {
-  partial_source_visibility?: boolean;
-  source_visibility_fraction?: number;
-  disclosureLabel?: MemoryDisclosureLabel;
-};
 
 type SemanticWalkEdgeWithDisclosure = SemanticWalkStep["edgePath"][number] & {
   disclosureLabel?: MemoryDisclosureLabel;
 };
 
 type SemanticWalkStepWithDisclosure = Omit<SemanticWalkStep, "node" | "edgePath"> & {
-  node: SemanticWalkNodeWithDisclosure;
+  node: SemanticToolNode;
   edgePath: SemanticWalkEdgeWithDisclosure[];
 };
-
-function toSemanticWalkNodeOutput(
-  node: SemanticWalkNodeWithDisclosure,
-): z.infer<typeof semanticWalkNodeOutputSchema> {
-  return {
-    id: node.id,
-    kind: node.kind,
-    label: node.label,
-    description: node.description,
-    domain: node.domain,
-    aliases: node.aliases,
-    observation_metadata: node.observation_metadata,
-    confidence: node.confidence,
-    source_episode_ids: node.source_episode_ids,
-    created_at: node.created_at,
-    updated_at: node.updated_at,
-    last_verified_at: node.last_verified_at,
-    archived: node.archived,
-    superseded_by: node.superseded_by,
-    status: node.status,
-    // superseded_by only carries a node id; corrections also land as edge or
-    // stream-entry refs, so a walk without it reports the status without the
-    // handle that would resolve what did it.
-    corrected_by: node.corrected_by,
-    superseded_at: node.superseded_at,
-    ...(node.partial_source_visibility === undefined
-      ? {}
-      : { partial_source_visibility: node.partial_source_visibility }),
-    ...(node.source_visibility_fraction === undefined
-      ? {}
-      : { source_visibility_fraction: node.source_visibility_fraction }),
-    disclosure_label: memoryDisclosureLabelMetadata(
-      node.disclosureLabel ?? unknownMemoryDisclosureLabel(),
-    ),
-  };
-}
 
 function toSemanticWalkEdgeOutput(
   edge: SemanticWalkEdgeWithDisclosure,
@@ -139,7 +90,8 @@ export function createSemanticWalkTool(
 > {
   return {
     name: "tool.semantic.walk",
-    description: "Walk the semantic graph from a node across one relation family.",
+    description:
+      "Walk the semantic graph from a node across one relation family. Returns the nodes reached, not the start node; tool.semantic.get reads a node by id.",
     menuSummary: "Walk semantic memory from a known node.",
     allowedOrigins: ["autonomous", "deliberator"],
     writeScope: "read",
@@ -155,6 +107,7 @@ export function createSemanticWalkTool(
         input.node_id,
         {
           relations: [input.relation],
+          direction: input.direction,
           depth: input.depth ?? 2,
           maxNodes: input.maxNodes ?? 16,
           asOf: input.asOf,
@@ -162,33 +115,16 @@ export function createSemanticWalkTool(
         context,
       );
 
-      const contexts = await readRecordEvidenceContexts(
+      const nodes = await renderSemanticNodes(
+        steps.map(({ node }) => node),
         options.recordEvidenceReader,
-        steps.map(({ node }) => ({
-          record_type: "semantic_node",
-          record_id: node.id,
-        })),
-        {
-          readLoadedText: ({ record_id }) =>
-            steps.find(({ node }) => node.id === record_id)?.node.description,
-        },
       );
       return renderRecordEvidenceObject({
         evidence_guidance: EVIDENCE_GUIDANCE,
-        steps: steps.map((step) => {
-          return {
-            node: {
-              ...toSemanticWalkNodeOutput(step.node),
-              ...evidencePromptFields(
-                recordEvidenceContext(contexts, {
-                  record_type: "semantic_node",
-                  record_id: step.node.id,
-                }),
-              ),
-            },
-            edgePath: step.edgePath.map(toSemanticWalkEdgeOutput),
-          };
-        }),
+        steps: steps.map((step, index) => ({
+          node: nodes[index]!,
+          edgePath: step.edgePath.map(toSemanticWalkEdgeOutput),
+        })),
       });
     },
   };

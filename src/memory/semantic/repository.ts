@@ -47,6 +47,7 @@ import {
   semanticRelationSchema,
   semanticNodeStatusSchema,
   type SemanticEdge,
+  type SemanticEdgeCount,
   type SemanticEdgeListOptions,
   type SemanticNode,
   type SemanticNodeCorrectionRef,
@@ -64,6 +65,8 @@ import type { SemanticMutationRecorder } from "./mutation-journal.js";
 import { retireContradictionEdges } from "./contradiction-retirement.js";
 
 export type SemanticMutationOptions = { mutationRecorder?: SemanticMutationRecorder };
+
+const SEMANTIC_EDGE_VALID_AT = "valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)";
 
 const semanticEdgeInvalidationInputSchema = z.object({
   at: z.number().finite(),
@@ -1926,6 +1929,29 @@ export class SemanticEdgeRepository {
     ];
   }
 
+  countByRelationAndDirection(id: SemanticNodeId): SemanticEdgeCount[] {
+    const now = this.clock.now();
+    return this.db
+      .prepare(
+        `
+          SELECT relation, direction, COUNT(*) AS total_count,
+                 COUNT(CASE WHEN ${SEMANTIC_EDGE_VALID_AT} THEN 1 END) AS valid_count
+          FROM (
+            SELECT relation, 'in' AS direction, valid_from, valid_to
+            FROM semantic_edges
+            WHERE to_node_id = ?
+            UNION ALL
+            SELECT relation, 'out' AS direction, valid_from, valid_to
+            FROM semantic_edges
+            WHERE from_node_id = ?
+          )
+          GROUP BY relation, direction
+          ORDER BY relation, direction
+        `,
+      )
+      .all(now, now, id, id) as SemanticEdgeCount[];
+  }
+
   listEdges(options: SemanticEdgeListOptions = {}): SemanticEdge[] {
     if (options.relation !== undefined) {
       semanticRelationSchema.parse(options.relation);
@@ -1958,10 +1984,8 @@ export class SemanticEdgeRepository {
     if (options.includeInvalid !== true) {
       const asOf = options.asOf ?? this.clock.now();
 
-      filters.push("valid_from <= ?");
-      values.push(asOf);
-      filters.push("(valid_to IS NULL OR valid_to > ?)");
-      values.push(asOf);
+      filters.push(SEMANTIC_EDGE_VALID_AT);
+      values.push(asOf, asOf);
     }
 
     const whereClause = filters.length === 0 ? "" : `WHERE ${filters.join(" AND ")}`;

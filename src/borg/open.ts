@@ -261,6 +261,7 @@ export async function openBorgDependencies(
       retrievalPipeline: repositories.retrievalPipeline,
       episodicRepository: repositories.episodicRepository,
       semanticNodeRepository: repositories.semanticNodeRepository,
+      semanticEdgeRepository: repositories.semanticEdgeRepository,
       semanticGraph: repositories.semanticGraph,
       commitmentRepository: repositories.commitmentRepository,
       entityRepository: repositories.entityRepository,

@@ -284,6 +284,7 @@ So when my current knowledge differs from what those past decisions assumed, I r
 - tool.stream.get: Read the full text of one stream record by id; use when an excerpt was cut. Includes origin, lifecycle, and disclosure labels.
 - tool.stream.list: List raw stream records by session and time, with short previews and IDs to open with tool.stream.get.
 - tool.episodic.search: Search episodic memory by relevance.
+- tool.semantic.get: Read a semantic node by id, with its status, disclosure label, and edge counts by relation and direction.
 - tool.semantic.walk: Walk semantic memory from a known node.
 - tool.promptSurface.changes: Review structural prompt-surface changes.
 - tool.scheduledWakes.create: Schedule a one-time wake for my future self.

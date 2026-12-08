@@ -33,6 +33,10 @@ import {
 import { OUTBOUND_POST_TOOL_NAME } from "../../tools/internal/outbound-post-name.js";
 import { REFLECTION_INTERVAL_TOOL_NAMES } from "../../tools/internal/reflection-interval.js";
 import {
+  SEMANTIC_GET_TOOL_MENU_SUMMARY,
+  SEMANTIC_GET_TOOL_NAME,
+} from "../../tools/internal/semantic-get.js";
+import {
   STREAM_LIST_TOOL_MENU_SUMMARY,
   STREAM_LIST_TOOL_NAME,
 } from "../../tools/internal/stream-list.js";
@@ -1057,6 +1061,7 @@ function makeAutonomousRelationalContext(): DeliberationContext {
         name: "tool.episodic.search",
         menuSummary: "Search episodic memory by relevance.",
       },
+      { name: SEMANTIC_GET_TOOL_NAME, menuSummary: SEMANTIC_GET_TOOL_MENU_SUMMARY },
       {
         name: "tool.semantic.walk",
         menuSummary: "Walk semantic memory from a known node.",

@@ -36,6 +36,7 @@ const cases = [
     },
     3,
   ],
+  ["semantic.get", { node_id: ids.semantic_node }, 1],
   ["semantic.walk", { node_id: ids.semantic_node, relation: "supports" }, 1],
   [
     "openQuestions.create",
@@ -216,7 +217,7 @@ describe("internal tool record ID boundary", () => {
     expect(changed.map((tool) => tool.name).sort()).toEqual(
       [...new Set(cases.map(([name]) => `tool.${name}`))].sort(),
     );
-    expect(changed.flatMap((tool) => tool.recordIdInputs!).length).toBe(24);
+    expect(changed.flatMap((tool) => tool.recordIdInputs!).length).toBe(25);
     const structuredOutput: ToolDefinition = {
       name: "EmitSyntheticReflection",
       description: "Synthetic structured reflection output.",

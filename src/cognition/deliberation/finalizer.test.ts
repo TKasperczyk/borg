@@ -16,6 +16,7 @@ import { createEpisodeFixture, createRetrievalScoreFixture } from "../../offline
 import { StreamWriter } from "../../stream/index.js";
 import { ToolDispatcher, type ToolDefinition, type ToolOrigin } from "../../tools/index.js";
 import { createEpisodicSearchTool } from "../../tools/internal/episodic-search.js";
+import { SEMANTIC_GET_TOOL_NAME } from "../../tools/internal/semantic-get.js";
 import { FixedClock } from "../../util/clock.js";
 import { DEFAULT_SESSION_ID, createEntityId } from "../../util/ids.js";
 import {
@@ -699,6 +700,7 @@ describe("runFinalizer emission tools", () => {
       fakeTool("tool.journal.append", ["autonomous"]),
       fakeTool("tool.episodic.get", ["autonomous", "deliberator"]),
       fakeTool("tool.stream.get", ["autonomous", "deliberator"]),
+      fakeTool(SEMANTIC_GET_TOOL_NAME, ["autonomous", "deliberator"]),
       streamList,
     ]);
 
@@ -710,13 +712,19 @@ describe("runFinalizer emission tools", () => {
     expect(names).toContain("tool.openQuestions.ruminations");
     expect(names).toContain("tool.episodic.get");
     expect(names).toContain("tool.stream.get");
+    expect(names).toContain(SEMANTIC_GET_TOOL_NAME);
     expect(names).toContain(streamList.name);
     expect(new Set(names).size).toBe(names.length);
     const conversational = resolveFinalizerNonTerminalTools({ dispatcher, turnOrigin: "user" }).map(
       (tool) => tool.name,
     );
     expect(conversational).toEqual(
-      expect.arrayContaining(["tool.episodic.get", "tool.stream.get", streamList.name]),
+      expect.arrayContaining([
+        "tool.episodic.get",
+        "tool.stream.get",
+        streamList.name,
+        SEMANTIC_GET_TOOL_NAME,
+      ]),
     );
     expect(new Set(conversational).size).toBe(conversational.length);
   });

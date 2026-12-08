@@ -57,6 +57,14 @@ export const semanticNodeKindSchema = z.string().regex(/^[a-z][a-z0-9_]*$/, {
 });
 export const semanticNodeStatusSchema = z.enum(SEMANTIC_NODE_STATUSES);
 export const semanticRelationSchema = z.enum(SEMANTIC_RELATIONS);
+const semanticEdgeDirectionSchema = z.enum(["in", "out"]);
+export const semanticWalkDirectionSchema = z.enum([...semanticEdgeDirectionSchema.options, "both"]);
+export const semanticEdgeCountSchema = z.object({
+  relation: semanticRelationSchema,
+  direction: semanticEdgeDirectionSchema,
+  total_count: z.number().int().positive(),
+  valid_count: z.number().int().nonnegative(),
+});
 export const invalidationProcessSchema = z.enum(INVALIDATION_PROCESSES);
 export const semanticNodeCorrectionRefSchema = z.union([
   semanticNodeIdSchema,
@@ -160,6 +168,7 @@ export type SemanticNodeKind = (typeof SEMANTIC_NODE_KINDS)[number] | (string & 
 export type SemanticRelation = z.infer<typeof semanticRelationSchema>;
 export type InvalidationProcess = z.infer<typeof invalidationProcessSchema>;
 export type SemanticEdge = z.infer<typeof semanticEdgeSchema>;
+export type SemanticEdgeCount = z.infer<typeof semanticEdgeCountSchema>;
 export type SemanticEdgePatch = z.infer<typeof semanticEdgePatchSchema>;
 
 export type SemanticNodeSearchOptions = {
@@ -196,7 +205,7 @@ export type SemanticEdgeListOptions = {
 
 export type SemanticWalkOptions = {
   relations?: readonly SemanticRelation[];
-  direction?: "out" | "in" | "both";
+  direction?: z.infer<typeof semanticWalkDirectionSchema>;
   depth?: number;
   maxNodes?: number;
   asOf?: number;

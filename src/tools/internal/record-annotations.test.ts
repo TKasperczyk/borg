@@ -10,10 +10,11 @@ import {
   recordTestAnnotation,
   recordTestAnnotationWithMalformedHistory,
 } from "../../offline/evidence-test-support.js";
-import { DEFAULT_SESSION_ID } from "../../util/ids.js";
+import { createSemanticNodeId, DEFAULT_SESSION_ID } from "../../util/ids.js";
 import { createEpisodicGetTool } from "./episodic-get.js";
 import { createEpisodicSearchTool } from "./episodic-search.js";
 import { createEpisodicRecentTool } from "./episodic-recent.js";
+import { createSemanticGetTool } from "./semantic-get.js";
 import { createSemanticWalkTool } from "./semantic-walk.js";
 import { formatAutonomyTriggerContext } from "../../cognition/autonomy-trigger.js";
 import { RECORD_ANNOTATION_GUIDANCE } from "../../memory/common/record-evidence.js";
@@ -190,32 +191,57 @@ describe("audited record context in live tools and wakes", () => {
     for (const row of payload.related_episodes ?? [])
       expect(row.annotations?.[0]?.text).toBe(correction);
   });
-  it("walk attaches a node-only correction while preserving archived/status labels and unannotated source episodes", async () => {
+  it("get and walk render the same archived node with its correction and annotation", async () => {
     h = await createOfflineTestHarness();
     const source = await h.episodicRepository.createEpisode(createEpisodeFixture());
-    const node = createSemanticNodeFixture({
-      source_episode_ids: [source.id],
-      archived: true,
-      status: "superseded",
-    });
+    const { semanticNodeRepository, semanticEdgeRepository } = h;
+    const supersedingNodeId = createSemanticNodeId();
+    const supersededAt = h.clock.now();
+    const node = await semanticNodeRepository.insert(
+      createSemanticNodeFixture({
+        source_episode_ids: [source.id],
+        archived: true,
+        status: "superseded",
+        superseded_by: supersedingNodeId,
+        corrected_by: supersedingNodeId,
+        superseded_at: supersededAt,
+      }),
+    );
     recordTestAnnotation(h.identityEventRepository, node.id, correction, {
       recordType: "semantic_node",
     });
-    const tool = createSemanticWalkTool({
+    const walk = createSemanticWalkTool({
       recordEvidenceReader: h,
       walkGraph: async () => [{ node, edgePath: [] }],
     });
-    const result = tool.outputSchema.parse(
-      await tool.invoke({ node_id: node.id, relation: "supports" }, invocation),
+    const get = createSemanticGetTool({
+      recordEvidenceReader: h,
+      readNode: (id) => semanticNodeRepository.get(id),
+      semanticEdgeRepository,
+    });
+    const input = { node_id: node.id };
+    const walked = walk.outputSchema.parse(
+      await walk.invoke({ ...input, relation: "supports" }, invocation),
     );
-    expect(result.steps[0]?.node).toMatchObject({
+    const result = get.outputSchema.parse(await get.invoke(input, invocation));
+    expect(result).toEqual({
+      node: walked.steps[0]?.node,
+      evidence_guidance: RECORD_ANNOTATION_GUIDANCE,
+      edge_counts: [],
+    });
+    expect(result.node).toMatchObject({
       id: node.id,
       description: node.description,
       archived: true,
-      status: "superseded",
+      status: node.status,
+      corrected_by: supersedingNodeId,
+      superseded_at: supersededAt,
+      superseded_at_iso: new Date(supersededAt).toISOString(),
+      disclosure_label: { disclosure_class: "unknown" },
       annotations: [{ text: correction }],
     });
-    expect(result.steps[0]?.node).not.toHaveProperty("lifecycle");
+    expect(result.node).not.toHaveProperty("lifecycle");
+    expect(result.node).not.toHaveProperty("embedding");
     expect(
       h.identityEventRepository.listAnnotationsForTargets([
         { record_type: "episode", record_id: source.id },

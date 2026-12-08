@@ -48,6 +48,7 @@ import {
 } from "../retrieval/index.js";
 import type {
   SemanticEdge,
+  SemanticEdgeRepository,
   SemanticGraph,
   SemanticNode,
   SemanticNodeRepository,
@@ -80,6 +81,7 @@ import {
   createScheduledWakesCancelTool,
   createScheduledWakesCreateTool,
   createScheduledWakesListTool,
+  createSemanticGetTool,
   createSemanticWalkTool,
   createSkillsListTool,
 } from "../tools/index.js";
@@ -97,6 +99,7 @@ export type BuildToolDispatcherOptions = {
   retrievalPipeline: RetrievalPipeline;
   episodicRepository: EpisodicRepository;
   semanticNodeRepository: SemanticNodeRepository;
+  semanticEdgeRepository: Pick<SemanticEdgeRepository, "countByRelationAndDirection">;
   semanticGraph: SemanticGraph;
   commitmentRepository: CommitmentRepository;
   entityRepository: EntityRepository;
@@ -308,6 +311,23 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
             options.sourceStreamAudienceDisclosureResolver,
           ),
         clock: options.clock,
+      }),
+    )
+    .register(
+      createSemanticGetTool({
+        recordEvidenceReader: options.recordEvidenceReader,
+        semanticEdgeRepository: options.semanticEdgeRepository,
+        readNode: async (id) => {
+          const node = await options.semanticNodeRepository.get(id);
+          if (node === null) return null;
+          return {
+            ...node,
+            disclosureLabel: await resolveMemoryDisclosureLabelForEpisodeIds(
+              options.episodicRepository,
+              node.source_episode_ids,
+            ),
+          };
+        },
       }),
     )
     .register(
