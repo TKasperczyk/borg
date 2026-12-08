@@ -313,6 +313,7 @@ export function canonicalizeOpenQuestionWithSharedStateEntry(input: {
   openQuestionId: OpenQuestionId;
   entry: SharedStateEntry;
   repository: CanonicalizeOpenQuestionRepository;
+  provenance?: Provenance;
   tracer?: LifecycleTracer;
   turnId?: string;
 }): LifecycleOperationResult<{ question: OpenQuestion | null }> {
@@ -348,9 +349,10 @@ export function canonicalizeOpenQuestionWithSharedStateEntry(input: {
     resolutionEvidenceStreamEntryIds: input.entry.last_updated_stream_entry_ids,
     resolutionNote: `resolved_by_artifact_entry_id=${input.entry.id}`,
     resolvedByArtifactEntryId: input.entry.id,
+    provenance: input.provenance ?? SHARED_STATE_RECONCILIATION_PROVENANCE,
     tracer: input.tracer,
     turnId: input.turnId,
-    traceSourcePath: "shared_state_reconciliation",
+    traceSourcePath: SHARED_STATE_RECONCILIATION_PROVENANCE.process,
     traceDecisionReason: "canonicalized_by_shared_state",
   });
 }

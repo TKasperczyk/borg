@@ -17,6 +17,7 @@ import {
   markSemanticSuperseded,
   resolveOpenQuestionWithEvidence,
   resolveOpenQuestionThroughIdentityService,
+  SHARED_STATE_RECONCILIATION_PROVENANCE,
   supersedeCommitment,
 } from "./index.js";
 import { IdentityCasMismatchError } from "../../util/errors.js";
@@ -231,7 +232,10 @@ describe("lifecycle ops", () => {
         resolution_evidence_stream_entry_ids: entry.last_updated_stream_entry_ids,
         resolution_note: `resolved_by_artifact_entry_id=${entry.id}`,
       },
-      { resolvedByArtifactEntryId: entry.id },
+      {
+        resolvedByArtifactEntryId: entry.id,
+        auditContext: { provenance: SHARED_STATE_RECONCILIATION_PROVENANCE },
+      },
     );
   });
 

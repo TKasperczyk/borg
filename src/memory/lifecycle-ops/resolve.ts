@@ -25,6 +25,7 @@ export function resolveOpenQuestionWithEvidence(input: {
   resolutionEvidenceStreamEntryIds?: readonly StreamEntryId[];
   resolutionNote: string;
   resolvedByArtifactEntryId?: SharedStateEntryId | null;
+  provenance?: Provenance;
   tracer?: LifecycleTracer;
   turnId?: string;
   traceSourcePath?: string;
@@ -64,6 +65,7 @@ export function resolveOpenQuestionWithEvidence(input: {
       },
       {
         resolvedByArtifactEntryId: input.resolvedByArtifactEntryId,
+        auditContext: input.provenance === undefined ? undefined : { provenance: input.provenance },
       },
     );
   } catch (error) {

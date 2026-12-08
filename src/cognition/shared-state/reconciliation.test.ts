@@ -20,6 +20,8 @@ import {
   createSemanticNodesTableSchema,
 } from "../../memory/semantic/repository.js";
 import { semanticMigrations } from "../../memory/semantic/migrations.js";
+import { identityMigrations } from "../../memory/identity/migrations.js";
+import { IdentityEventRepository } from "../../memory/identity/repository.js";
 import { OpenQuestionsRepository, selfMigrations } from "../../memory/self/index.js";
 import { LanceDbStore } from "../../storage/lancedb/index.js";
 import { composeMigrations, openDatabase } from "../../storage/sqlite/index.js";
@@ -56,6 +58,7 @@ import {
   SemanticRevisionVerdictCache,
 } from "./reconciliation.js";
 import { SHARED_STATE_COMMITMENT_CANONICALIZATION_TYPES } from "./commitment-canonicalization.js";
+import { RECONCILIATION_PROVENANCE } from "./reconciliation-summary.js";
 
 const CANONICALIZABLE_COMMITMENT_TYPES = SHARED_STATE_COMMITMENT_CANONICALIZATION_TYPES;
 const NON_CANONICALIZABLE_COMMITMENT_TYPES = [
@@ -1263,8 +1266,77 @@ describe("reconcileSharedStateCanonicalizations", () => {
       },
       {
         resolvedByArtifactEntryId: entry.id,
+        auditContext: { provenance: RECONCILIATION_PROVENANCE },
       },
     );
+  });
+
+  it("commits an open question resolution and its identity event together", () => {
+    const db = openDatabase(":memory:", {
+      migrations: composeMigrations(selfMigrations, identityMigrations),
+    });
+    const identityEvents = new IdentityEventRepository({ db });
+    const openQuestionsRepository = new OpenQuestionsRepository({
+      db,
+      identityEventRepository: identityEvents,
+    });
+
+    try {
+      const question = openQuestionsRepository.add({
+        question: "Has the decision been finalized?",
+        urgency: 0.6,
+        related_episode_ids: [createEpisodeId()],
+        source: "reflection",
+      });
+      const entry = makeLockedSharedStateEntry({
+        canonicalizes: {
+          goal_ids: [],
+          commitment_ids: [],
+          action_ids: [],
+          open_question_ids: [question.id],
+        },
+      });
+      const reconcile = () =>
+        reconcileSharedStateCanonicalizations({
+          entries: [entry],
+          repositories: { openQuestionsRepository },
+        });
+      const eventFilter = { recordType: "open_question", recordId: question.id } as const;
+      const auditError = new Error("Identity event insert failed");
+      vi.spyOn(identityEvents, "record").mockImplementationOnce(() => {
+        throw auditError;
+      });
+
+      expect(reconcile()).toMatchObject({
+        open_questions_resolved_succeeded: 0,
+        errors: [{ channel: "open_question", id: question.id, message: auditError.message }],
+      });
+      expect(openQuestionsRepository.get(question.id)).toEqual(question);
+      expect(identityEvents.list(eventFilter)).toEqual([]);
+
+      expect(reconcile()).toMatchObject({ open_questions_resolved_succeeded: 1, errors: [] });
+      const resolved = openQuestionsRepository.get(question.id);
+      expect(resolved).toMatchObject({
+        status: "resolved",
+        resolved_by_artifact_entry_id: entry.id,
+        resolution_evidence_stream_entry_ids: entry.last_updated_stream_entry_ids,
+        resolution_note: `resolved_by_artifact_entry_id=${entry.id}`,
+      });
+      const events = identityEvents.list(eventFilter);
+      expect(events).toMatchObject([
+        {
+          action: "resolve",
+          old_value: question,
+          new_value: resolved,
+          provenance: RECONCILIATION_PROVENANCE,
+          review_item_id: null,
+        },
+      ]);
+      expect(reconcile()).toMatchObject({ open_questions_resolved_skipped: 1, errors: [] });
+      expect(identityEvents.list(eventFilter)).toEqual(events);
+    } finally {
+      db.close();
+    }
   });
 
   it("suppresses action completion side effects when explicitly canonicalizing linked open questions", () => {

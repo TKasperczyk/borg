@@ -50,6 +50,7 @@ import {
   type TraitRecord,
   type ValueRecord,
 } from "../self/types.js";
+import { identityEventAction } from "../self/shared/identity-events.js";
 
 import { IdentityEventRepository } from "./repository.js";
 import { IdentityGuard, type IdentityGuardState } from "./guard.js";
@@ -137,15 +138,6 @@ function openQuestionGuardState(current: OpenQuestion): IdentityGuardState {
   return {
     state: current.status === "open" ? "established" : "candidate",
   };
-}
-
-function identityEventAction(
-  defaultAction: string,
-  options: IdentityUpdateOptions,
-): "correction_apply" | string {
-  return options.reviewItemId === null || options.reviewItemId === undefined
-    ? defaultAction
-    : "correction_apply";
 }
 
 function openQuestionCreationProvenance(
@@ -937,23 +929,14 @@ export class IdentityService {
       };
     }
 
-    const record = this.options.identityEventRepository.runInTransaction(() => {
-      const resolved = this.options.openQuestionsRepository.resolve(openQuestionId, resolution, {
-        expectedVersion: expectedRecordVersion(current),
-      });
-
-      this.options.identityEventRepository.record({
-        record_type: "open_question",
-        record_id: openQuestionId,
-        action: identityEventAction("resolve", options),
-        old_value: current,
-        new_value: resolved,
-        reason: options.reason ?? null,
+    const record = this.options.openQuestionsRepository.resolve(openQuestionId, resolution, {
+      expectedVersion: expectedRecordVersion(current),
+      auditContext: {
+        identityEventRepository: this.options.identityEventRepository,
         provenance,
-        review_item_id: options.reviewItemId ?? null,
-      });
-
-      return resolved;
+        reason: options.reason,
+        reviewItemId: options.reviewItemId,
+      },
     });
 
     return {

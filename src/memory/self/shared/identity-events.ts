@@ -2,6 +2,15 @@ import { type IdentityEventRepository } from "../../identity/repository.js";
 
 type IdentityEventInput = Parameters<IdentityEventRepository["record"]>[0];
 
+export function identityEventAction(
+  defaultAction: string,
+  options: { reviewItemId?: number | null },
+): string {
+  return options.reviewItemId === null || options.reviewItemId === undefined
+    ? defaultAction
+    : "correction_apply";
+}
+
 export function recordIdentityEvent(
   repository: IdentityEventRepository | undefined,
   input: IdentityEventInput,

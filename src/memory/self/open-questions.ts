@@ -13,7 +13,11 @@ import {
   type ResolutionCorrectionWriter,
 } from "./resolution-corrections.js";
 import type { IdentityEventRepository } from "../identity/repository.js";
-import { recordIdentityEvent } from "./shared/identity-events.js";
+import {
+  identityEventAction,
+  recordIdentityEvent,
+  runIdentityWrite,
+} from "./shared/identity-events.js";
 import { createHash } from "node:crypto";
 
 import { z } from "zod";
@@ -135,6 +139,12 @@ export type OpenQuestionEmbeddingFailureDetails = {
 
 export type OpenQuestionResolveOptions = IdentityCasOptions & {
   resolvedByArtifactEntryId?: SharedStateEntryId | null;
+  auditContext?: {
+    provenance: Provenance;
+    reason?: string | null;
+    reviewItemId?: number | null;
+    identityEventRepository?: IdentityEventRepository;
+  };
 };
 
 export type OpenQuestionRumination = {
@@ -2449,58 +2459,23 @@ export class OpenQuestionsRepository {
 
     const resolvedAt = this.clock.now();
     const expectedVersion = expectedRecordVersion(existing, options);
-    // Rumination counters describe the active open lifecycle. Terminal states
-    // keep their own timestamps/events, so reset the active-loop metadata.
-    const result = this.db
-      .prepare(
-        `
-          UPDATE open_questions
-          SET status = 'resolved', resolution_evidence_episode_ids = ?,
-              resolution_evidence_stream_entry_ids = ?, resolution_disclosure_label = ?,
-              resolution_note = ?, resolution_corrections = '[]', resolved_at = ?,
-              resolution_version = record_version + 1,
-              abandoned_reason = NULL, abandoned_at = NULL, last_touched = ?,
-              resolved_by_artifact_entry_id = ?,
-              unresolved_rumination_ticks = 0, last_ruminated_at = NULL,
-              consecutive_refusals = 0, last_rumination_attempt_outcome = NULL,
-              last_rumination_attempt_at = NULL, refusal_backoff_until = NULL,
-              record_version = record_version + 1
-          WHERE id = ? AND record_version = ?
-        `,
-      )
-      .run(
-        serializeJsonValue(resolutionEvidenceEpisodeIds),
-        serializeJsonValue(resolutionEvidenceStreamEntryIds),
-        serializeJsonValue(input.resolution_disclosure_label ?? unknownMemoryDisclosureLabel()),
-        input.resolution_note,
-        resolvedAt,
-        resolvedAt,
-        options.resolvedByArtifactEntryId ?? null,
-        id,
-        expectedVersion,
-      );
-    assertIdentityCasUpdated({
-      result,
-      recordType: "open_question",
-      recordId: id,
-      expectedVersion,
-    });
-
+    const disclosureLabel = input.resolution_disclosure_label ?? unknownMemoryDisclosureLabel();
+    const artifactEntryId = options.resolvedByArtifactEntryId ?? null;
+    const nextVersion = nextRecordVersion(expectedVersion);
     const resolved: OpenQuestion = {
       ...existing,
-      record_version: nextRecordVersion(expectedVersion),
+      record_version: nextVersion,
       status: "resolved",
       resolution_evidence_episode_ids: resolutionEvidenceEpisodeIds,
       resolution_evidence_stream_entry_ids: resolutionEvidenceStreamEntryIds,
-      resolution_disclosure_label:
-        input.resolution_disclosure_label ?? unknownMemoryDisclosureLabel(),
+      resolution_disclosure_label: disclosureLabel,
       resolution_note: input.resolution_note,
-      resolution_version: nextRecordVersion(expectedVersion),
+      resolution_version: nextVersion,
       resolution_corrections: [],
       resolved_at: resolvedAt,
       abandoned_reason: null,
       abandoned_at: null,
-      resolved_by_artifact_entry_id: options.resolvedByArtifactEntryId ?? null,
+      resolved_by_artifact_entry_id: artifactEntryId,
       last_touched: resolvedAt,
       unresolved_rumination_ticks: 0,
       last_ruminated_at: null,
@@ -2509,6 +2484,63 @@ export class OpenQuestionsRepository {
       last_rumination_attempt_at: null,
       refusal_backoff_until: null,
     };
+
+    const audit = options.auditContext;
+    const identityEvents =
+      audit === undefined
+        ? undefined
+        : (audit.identityEventRepository ?? this.options.identityEventRepository);
+    runIdentityWrite(identityEvents, () => {
+      // Rumination counters describe the active open lifecycle. Terminal states
+      // keep their own timestamps/events, so reset the active-loop metadata.
+      const result = this.db
+        .prepare(
+          `
+            UPDATE open_questions
+            SET status = 'resolved', resolution_evidence_episode_ids = ?,
+                resolution_evidence_stream_entry_ids = ?, resolution_disclosure_label = ?,
+                resolution_note = ?, resolution_corrections = '[]', resolved_at = ?,
+                resolution_version = record_version + 1,
+                abandoned_reason = NULL, abandoned_at = NULL, last_touched = ?,
+                resolved_by_artifact_entry_id = ?,
+                unresolved_rumination_ticks = 0, last_ruminated_at = NULL,
+                consecutive_refusals = 0, last_rumination_attempt_outcome = NULL,
+                last_rumination_attempt_at = NULL, refusal_backoff_until = NULL,
+                record_version = record_version + 1
+            WHERE id = ? AND record_version = ?
+          `,
+        )
+        .run(
+          serializeJsonValue(resolutionEvidenceEpisodeIds),
+          serializeJsonValue(resolutionEvidenceStreamEntryIds),
+          serializeJsonValue(disclosureLabel),
+          input.resolution_note,
+          resolvedAt,
+          resolvedAt,
+          artifactEntryId,
+          id,
+          expectedVersion,
+        );
+      assertIdentityCasUpdated({
+        result,
+        recordType: "open_question",
+        recordId: id,
+        expectedVersion,
+      });
+
+      if (audit !== undefined) {
+        recordIdentityEvent(identityEvents, {
+          record_type: "open_question",
+          record_id: id,
+          action: identityEventAction("resolve", audit),
+          old_value: existing,
+          new_value: resolved,
+          reason: audit.reason,
+          provenance: audit.provenance,
+          review_item_id: audit.reviewItemId,
+        });
+      }
+    });
 
     this.scheduleQuestionVectorUpsert(resolved, "metadata_sync", {
       skipIfMissing: true,
