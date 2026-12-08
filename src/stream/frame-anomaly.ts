@@ -20,6 +20,7 @@ export const frameAnomalyAnnotationEventSchema = z.object({
   kind: z.string(),
   confidence: z.number().min(0).max(1),
   rationale: z.string(),
+  recheck_note: z.string().min(1).optional(),
   classifier_model: z.string().nullable(),
   classifier_turn_id: z.string().nullable(),
   classifier_source_event_id: streamEntryIdSchema.nullable(),
@@ -49,11 +50,16 @@ export function frameAnomalyAnnotationFromEntry(
     return null;
   const parsed = frameAnomalyAnnotationEventSchema.safeParse(entry.content);
   if (!parsed.success || parsed.data.source_session_id !== entry.session_id) return null;
+  const { kind, confidence, recheck_note: recheckNote } = parsed.data;
+  const classification = `${kind} (${confidence})`;
   return {
     ...parsed.data,
     annotation_entry_id: entry.id,
     timestamp: entry.timestamp,
-    label: `frame anomaly suspected: ${parsed.data.kind} (${parsed.data.confidence})`,
+    label:
+      recheckNote === undefined
+        ? `frame anomaly suspected: ${classification}`
+        : `frame check re-run: ${classification}; ${recheckNote}`,
   };
 }
 
