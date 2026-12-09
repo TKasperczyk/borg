@@ -38,6 +38,10 @@ import {
 } from "../../tools/internal/observed-event-get.js";
 import { GOAL_GET_TOOL_MENU_SUMMARY, GOAL_GET_TOOL_NAME } from "../../tools/internal/goals-get.js";
 import {
+  OPEN_QUESTION_GET_TOOL_MENU_SUMMARY,
+  OPEN_QUESTION_GET_TOOL_NAME,
+} from "../../tools/internal/open-questions-get.js";
+import {
   SELF_DECISION_GET_TOOL_MENU_SUMMARY,
   SELF_DECISION_GET_TOOL_NAME,
 } from "../../tools/internal/self-decision-get.js";
@@ -1074,6 +1078,7 @@ function makeAutonomousRelationalContext(): DeliberationContext {
       { name: OBSERVED_EVENT_GET_TOOL_NAME, menuSummary: OBSERVED_EVENT_GET_TOOL_MENU_SUMMARY },
       { name: SELF_DECISION_GET_TOOL_NAME, menuSummary: SELF_DECISION_GET_TOOL_MENU_SUMMARY },
       { name: GOAL_GET_TOOL_NAME, menuSummary: GOAL_GET_TOOL_MENU_SUMMARY },
+      { name: OPEN_QUESTION_GET_TOOL_NAME, menuSummary: OPEN_QUESTION_GET_TOOL_MENU_SUMMARY },
       {
         name: "tool.semantic.walk",
         menuSummary: "Walk semantic memory from a known node.",

@@ -38,6 +38,44 @@ export function epochMsToIso(value: unknown): string | null {
   return new Date(value).toISOString();
 }
 
+// An epoch that reaches the model as a bare 13-digit integer cannot be read as a date without
+// in-head arithmetic. Key on the schema's own `_at`/`_ts`/`_until` naming convention, never on
+// the value's magnitude, and add an `_iso` sibling instead of replacing: the raw field stays
+// authoritative and a misnamed non-timestamp costs one ignorable key rather than a corrupted one.
+// Used where a payload keeps stored values as stored (autonomous wake payloads, and the objects
+// a by-id reader shows exactly as a wake does).
+export function annotateEpochFields(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(annotateEpochFields);
+  }
+
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+
+  const source = value as Record<string, unknown>;
+  const annotated: Record<string, unknown> = {};
+
+  for (const [key, entry] of Object.entries(source)) {
+    annotated[key] = annotateEpochFields(entry);
+
+    // A deadline is an instant like the others: without the sibling it reaches the page as a bare
+    // thirteen-digit number beside stamps that are spelled out.
+    if (!key.endsWith("_at") && !key.endsWith("_ts") && !key.endsWith("_until")) {
+      continue;
+    }
+
+    const siblingKey = `${key}_iso`;
+    const iso = epochMsToIso(entry);
+
+    if (iso !== null && !(siblingKey in source)) {
+      annotated[siblingKey] = iso;
+    }
+  }
+
+  return annotated;
+}
+
 // Model-facing schema for a time the model must PRODUCE. The wire type is a
 // string (an ISO-8601 date-time with an explicit zone), parsed to epoch
 // milliseconds here so every downstream consumer keeps numeric time. A raw

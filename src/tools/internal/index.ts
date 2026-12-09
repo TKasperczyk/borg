@@ -14,6 +14,7 @@ export { createOpenQuestionsCreateTool } from "./open-questions-create.js";
 export { createOpenQuestionsResolveTool } from "./open-questions-resolve.js";
 export { createOpenQuestionsCorrectResolutionTool } from "./open-questions-correct-resolution.js";
 export { createOpenQuestionsRuminationsTool } from "./open-questions-ruminations.js";
+export { createOpenQuestionsGetTool } from "./open-questions-get.js";
 export { createOwnRecordsListTool } from "./own-records-list.js";
 export { createOutboundPostTool, OUTBOUND_POST_TOOL_NAME } from "./outbound-post.js";
 export { createPromptSurfaceChangesTool } from "./prompt-surface-changes.js";

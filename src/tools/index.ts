@@ -27,6 +27,7 @@ export {
   createOpenQuestionsResolveTool,
   createOpenQuestionsCorrectResolutionTool,
   createOpenQuestionsRuminationsTool,
+  createOpenQuestionsGetTool,
   createOwnRecordsListTool,
   createOutboundPostTool,
   OUTBOUND_POST_TOOL_NAME,

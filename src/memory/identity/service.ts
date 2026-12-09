@@ -206,6 +206,12 @@ export class IdentityService {
     return this.options.identityEventRepository.listGoalDispositionsInRange(input);
   }
 
+  findStatusTransition(
+    input: Parameters<IdentityEventRepository["findStatusTransition"]>[0],
+  ): ReturnType<IdentityEventRepository["findStatusTransition"]> {
+    return this.options.identityEventRepository.findStatusTransition(input);
+  }
+
   addValue(input: Parameters<ValuesRepository["add"]>[0]): ValueRecord {
     const decision = this.guard.evaluateChange({
       current: null,

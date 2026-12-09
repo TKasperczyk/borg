@@ -73,6 +73,7 @@ const cases = [
     3,
   ],
   ["openQuestions.ruminations", { ...range, open_question_id: ids.open_question }, 1],
+  ["openQuestions.get", { open_question_id: ids.open_question }, 1],
   ["goals.retire", { goal_id: ids.goal, disposition: "superseded", reason: "合成の理由" }, 1],
   [
     "goals.block",
@@ -220,7 +221,7 @@ describe("internal tool record ID boundary", () => {
     expect(changed.map((tool) => tool.name).sort()).toEqual(
       [...new Set(cases.map(([name]) => `tool.${name}`))].sort(),
     );
-    expect(changed.flatMap((tool) => tool.recordIdInputs!).length).toBe(28);
+    expect(changed.flatMap((tool) => tool.recordIdInputs!).length).toBe(29);
     const structuredOutput: ToolDefinition = {
       name: "EmitSyntheticReflection",
       description: "Synthetic structured reflection output.",

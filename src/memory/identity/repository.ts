@@ -375,6 +375,50 @@ export class IdentityEventRepository {
     return rows.map(mapRow);
   }
 
+  /**
+   * The newest logged write that moved one record into `status` and left `stamp` under `stampKey`
+   * in its new value: the write behind a status the record still holds with that stamp. Read from
+   * the recorded values, never the action name or the writer, so a write logged under any action
+   * counts. Null when that write logged no event, which some write paths do not.
+   */
+  findStatusTransition(input: {
+    recordType: IdentityRecordType;
+    recordId: string;
+    status: string;
+    stampKey: string;
+    stamp: number;
+  }): IdentityEvent | null {
+    // Bound as a JSON path, so the key is held to a plain field name.
+    const stampKey = z
+      .string()
+      .regex(/^[a-z_]+$/)
+      .parse(input.stampKey);
+    const row = this.db
+      .prepare(
+        `
+          SELECT *
+          FROM identity_events
+          WHERE record_type = ?
+            AND record_id = ?
+            AND json_extract(new_value_json, '$.status') = ?
+            AND COALESCE(json_extract(old_value_json, '$.status'), '') != ?
+            AND json_extract(new_value_json, ?) = ?
+          ORDER BY ts DESC, id DESC
+          LIMIT 1
+        `,
+      )
+      .get(
+        identityRecordTypeSchema.parse(input.recordType),
+        input.recordId,
+        input.status,
+        input.status,
+        `$.${stampKey}`,
+        z.number().finite().parse(input.stamp),
+      ) as Record<string, unknown> | undefined;
+
+    return row === undefined ? null : mapRow(row);
+  }
+
   findByReviewKey(input: {
     reviewItemId: number;
     recordType: IdentityRecordType;

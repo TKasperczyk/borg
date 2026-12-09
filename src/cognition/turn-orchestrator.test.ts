@@ -26,6 +26,7 @@ import type { ExecutiveStepsRepository } from "../executive/index.js";
 import { LIVE_TURN_READ_FINALIZER_TOOL_NAMES } from "./deliberation/autonomous-finalizer-tools.js";
 import { GOAL_GET_TOOL_NAME, GOAL_PROGRESS_NOTES_PAGE_CHARS } from "../tools/internal/goals-get.js";
 import { OBSERVED_EVENT_GET_TOOL_NAME } from "../tools/internal/observed-event-get.js";
+import { OPEN_QUESTION_GET_TOOL_NAME } from "../tools/internal/open-questions-get.js";
 import { REFLECTION_INTERVAL_TOOL_NAMES } from "../tools/internal/reflection-interval.js";
 import { SELF_DECISION_GET_TOOL_NAME } from "../tools/internal/self-decision-get.js";
 import { Deliberator, type SelfSnapshot } from "./deliberation/deliberator.js";
@@ -3812,6 +3813,76 @@ describe("TurnOrchestrator evidence ledger", () => {
               progress_notes: progressNotes.slice(-GOAL_PROGRESS_NOTES_PAGE_CHARS),
               progress_notes_total_chars: progressNotes.length,
               progress_notes_next_cursor: progressNotes.length - GOAL_PROGRESS_NOTES_PAGE_CHARS,
+            },
+          },
+        });
+      } finally {
+        await borg.close();
+      }
+    },
+  );
+
+  it.each(["user", "autonomous"] as const)(
+    "reads a question named only by id with its full resolution note on %s turns",
+    async (origin) => {
+      const tempDir = mkdtempSync(join(tmpdir(), "borg-question-reader-"));
+      tempDirs.push(tempDir);
+      const llm = new FakeLLMClient();
+      const borg = await openTestBorg(tempDir, llm, new ManualClock(1_800_000_180_000), undefined, {
+        configOverrides: { deliberation: { finalizerSurfaceVariant: "compact" } },
+      });
+
+      try {
+        const { deps } = borg as unknown as { deps: BorgDependencies };
+        const offline = { kind: "offline", process: "ruminator" } as const;
+        const named = deps.openQuestionsRepository.add({
+          question: "合成の問い。".repeat(40),
+          urgency: 0.4,
+          source: "ruminator",
+          provenance: offline,
+        });
+        const note = "解決の記録。".repeat(700);
+        const resolution = deps.identityService.resolveOpenQuestion(
+          named.id,
+          { resolution_note: note, resolution_evidence_stream_entry_ids: [createStreamEntryId()] },
+          offline,
+          { throughReview: true },
+        );
+        expect(resolution.status).toBe("applied");
+        deps.openQuestionsRepository.add({
+          question: `Does the note on ${named.id} hold up?`,
+          urgency: 0.6,
+          source: "ruminator",
+          provenance: offline,
+        });
+        const call = {
+          id: "toolu_question_read",
+          name: OPEN_QUESTION_GET_TOOL_NAME,
+          input: { open_question_id: named.id },
+        };
+        llm.pushResponse(createTurnPlanResponse());
+        llm.pushResponse(createFinalizerToolResponse(call));
+        llm.pushResponse(createEmitAnswerResponse("I read the question."));
+        llm.pushResponse(createClosureResponseAuditResponse());
+        llm.pushResponse(createEmptyReflectionResponse());
+
+        const result = await borg.turn({
+          origin,
+          sessionId: createSessionId(),
+          audience: "Destination",
+          stakes: "high",
+          userMessage: "Review the question.",
+        });
+        expect(result.toolCalls.find((toolCall) => toolCall.callId === call.id)).toMatchObject({
+          name: OPEN_QUESTION_GET_TOOL_NAME,
+          ok: true,
+          output: {
+            open_question: {
+              id: named.id,
+              status: "resolved",
+              question: named.question,
+              resolution_note: note,
+              closing_event: { action: "resolve", provenance: offline },
             },
           },
         });

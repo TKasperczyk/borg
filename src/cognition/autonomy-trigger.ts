@@ -5,7 +5,7 @@ import {
   OPEN_QUESTION_REFUSAL_STATE_KEY,
   OPEN_QUESTION_REFUSAL_STATE_NOTE,
 } from "../memory/self/open-question-refusal.js";
-import { epochMsToIso } from "../util/iso-instant.js";
+import { annotateEpochFields } from "../util/iso-instant.js";
 import { isPlainRecord } from "../util/guards.js";
 import { goalIdHelpers, type GoalId } from "../util/ids.js";
 import {
@@ -67,46 +67,6 @@ export type AutonomyTriggerContext = {
     score_basis?: ExecutiveGoalScoreBasis;
   };
 };
-
-// sort_ts is rendered as a calendar instant below; every other epoch in a
-// trigger payload reaches the model as a bare 13-digit integer, which no amount
-// of reasoning turns into a date without in-head arithmetic. f5e54b6 moved the
-// write side to calendar dates for exactly this reason -- this is the read side
-// of the same argument. Key on the schema's own `_at`/`_ts` naming convention,
-// never on the value's magnitude, and add a sibling instead of replacing: the
-// raw field stays authoritative and a misnamed non-timestamp costs one ignorable
-// key rather than a corrupted one.
-function annotateEpochFields(value: unknown): unknown {
-  if (Array.isArray(value)) {
-    return value.map(annotateEpochFields);
-  }
-
-  if (value === null || typeof value !== "object") {
-    return value;
-  }
-
-  const source = value as Record<string, unknown>;
-  const annotated: Record<string, unknown> = {};
-
-  for (const [key, entry] of Object.entries(source)) {
-    annotated[key] = annotateEpochFields(entry);
-
-    // A deadline is an instant like the others: without the sibling it reaches the page as a bare
-    // thirteen-digit number beside stamps that are spelled out.
-    if (!key.endsWith("_at") && !key.endsWith("_ts") && !key.endsWith("_until")) {
-      continue;
-    }
-
-    const siblingKey = `${key}_iso`;
-    const iso = epochMsToIso(entry);
-
-    if (iso !== null && !(siblingKey in source)) {
-      annotated[siblingKey] = iso;
-    }
-  }
-
-  return annotated;
-}
 
 // The identity-event log records writes that went through the audited identity
 // service; several repository writers bump a record's record_version without
@@ -732,6 +692,8 @@ function renderAutonomyTriggerContext(context: AutonomyTriggerContext): string {
   const secondaryDueGoals = context.payload.secondary_due_goals;
   const hasGoalBatch = Array.isArray(secondaryDueGoals) && secondaryDueGoals.length > 0;
   const { secondary_due_goals: _secondaryDueGoals, ...primaryPayload } = context.payload;
+  // sort_ts is rendered as a calendar instant below; every other epoch in the payload gets an ISO
+  // sibling here.
   const packet = JSON.parse(
     renderEvidencePromptJson(
       {

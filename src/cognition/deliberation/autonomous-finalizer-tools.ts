@@ -7,6 +7,10 @@ import {
   OBSERVED_EVENT_GET_TOOL_MENU_SUMMARY,
   OBSERVED_EVENT_GET_TOOL_NAME,
 } from "../../tools/internal/observed-event-get.js";
+import {
+  OPEN_QUESTION_GET_TOOL_MENU_SUMMARY,
+  OPEN_QUESTION_GET_TOOL_NAME,
+} from "../../tools/internal/open-questions-get.js";
 import { OUTBOUND_POST_TOOL_NAME } from "../../tools/internal/outbound-post-name.js";
 import { OWN_RECORDS_PAGE_END_CLAIM } from "../../tools/internal/own-records-page-end-claim.js";
 import { REFLECTION_INTERVAL_TOOL_NAMES } from "../../tools/internal/reflection-interval.js";
@@ -34,6 +38,7 @@ export const LIVE_TURN_READ_FINALIZER_TOOL_NAMES = [
   OBSERVED_EVENT_GET_TOOL_NAME,
   SELF_DECISION_GET_TOOL_NAME,
   GOAL_GET_TOOL_NAME,
+  OPEN_QUESTION_GET_TOOL_NAME,
 ] as const;
 
 export const LIVE_TURN_READ_FINALIZER_TOOL_MENU = [
@@ -45,6 +50,7 @@ export const LIVE_TURN_READ_FINALIZER_TOOL_MENU = [
   `- ${OBSERVED_EVENT_GET_TOOL_NAME}: ${OBSERVED_EVENT_GET_TOOL_MENU_SUMMARY}`,
   `- ${SELF_DECISION_GET_TOOL_NAME}: ${SELF_DECISION_GET_TOOL_MENU_SUMMARY}`,
   `- ${GOAL_GET_TOOL_NAME}: ${GOAL_GET_TOOL_MENU_SUMMARY}`,
+  `- ${OPEN_QUESTION_GET_TOOL_NAME}: ${OPEN_QUESTION_GET_TOOL_MENU_SUMMARY}`,
   `- tool.ownRecords.list: Browse my own durable thoughts, journal, and goal dispositions globally by inclusive origin-time range; the optional session filter applies to thoughts and journal. ${OWN_RECORDS_PAGE_END_CLAIM}`,
   "- tool.openQuestions.ruminations: Browse the rumination notes my offline mind-maintenance wrote against my open questions, by inclusive created-at range and optionally one question id. A note outlives its question, so this reaches ones I later resolved and ones the loop abandoned for me -- which it does only on a pass where it did not ask me, when a question's still-open passes reach the no-traction threshold and no episode created after it cites it; nothing else in my turn carries those notes, and a pass can write none, so an empty range counts notes, not passes.",
   "I may use these at my own initiative when I need to check what I thought or noticed at an earlier time. They read records by id or browse structural time ranges.",

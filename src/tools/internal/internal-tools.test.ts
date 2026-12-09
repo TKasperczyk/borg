@@ -25,13 +25,16 @@ import {
   QUARANTINED_USER_ENTRY_EVENT,
   StreamEntryIndexRepository,
   StreamReader,
+  StreamWatermarkRepository,
   StreamWriter,
   type StreamCursor,
 } from "../../stream/index.js";
 import { SourceStreamAudienceDisclosureResolver } from "../../memory/common/index.js";
 import {
+  combineMemoryDisclosureLabels,
   memoryDisclosureLabelMetadata,
   relationshipPrivateMemoryDisclosureLabel,
+  selfPrivateMemoryDisclosureLabel,
 } from "../../memory/common/disclosure-label.js";
 import { resolveFinalizerNonTerminalTools } from "../../cognition/deliberation/autonomous-finalizer-tools.js";
 import { toWellFormedUtf16 } from "../../util/utf16-boundary.js";
@@ -49,6 +52,10 @@ import { SessionsRepository } from "../../sessions/index.js";
 import { AutonomousOutboundPolicy } from "../../outbound/index.js";
 import { createOutboundPostTool } from "./outbound-post.js";
 import { GOAL_GET_TOOL_NAME, GOAL_PROGRESS_NOTES_PAGE_CHARS } from "./goals-get.js";
+import { OPEN_QUESTION_GET_TOOL_NAME } from "./open-questions-get.js";
+import { RESOLUTION_CORRECTION_TOOL_NAME } from "../../memory/self/resolution-corrections.js";
+import { createOpenQuestionDormantTrigger } from "../../autonomy/triggers/open-question-dormant.js";
+import { annotateEpochFields } from "../../util/iso-instant.js";
 import { SEMANTIC_GET_TOOL_NAME } from "./semantic-get.js";
 import { STREAM_LIST_TOOL_NAME } from "./stream-list.js";
 import type { ToolDispatchCall } from "../dispatcher.js";
@@ -59,10 +66,13 @@ import {
   createEntityId,
   createEpisodeId,
   createGoalId,
+  createMaintenanceRunId,
+  createOpenQuestionId,
   createScheduledWakeId,
   createSemanticNodeId,
   createSessionId,
   createStreamEntryId,
+  type OpenQuestionId,
   type SessionId,
   type StreamEntryId,
 } from "../../util/ids.js";
@@ -1484,6 +1494,269 @@ describe("internal tools", () => {
         progress_notes_total_chars: 0,
         progress_notes_next_cursor: null,
       });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("reads an open question in any status by id with its full note, corrections, closing write, review and refusal state", async () => {
+    const clock = new ManualClock(1_000_000);
+    const harness = await createOfflineTestHarness({ clock });
+    try {
+      const { openQuestionsRepository: questions, identityService } = harness;
+      const episode = await harness.episodicRepository.createEpisode(createEpisodeFixture());
+      const goal = harness.goalsRepository.add({
+        description: "問いの目標。",
+        priority: 1,
+        provenance: { kind: "manual" },
+      });
+      // A review link whose item is not in the queue: the repository labels it missing.
+      const reviewId = 4_242;
+      const audience = createEntityId();
+      const nodeId = createSemanticNodeId();
+      const offline = { kind: "offline", process: "ruminator" } as const;
+      // The offline pass writes its own decisions this way.
+      const ownPass = { throughReview: true };
+      const text = "合成の長い問い。".repeat(200) + " سؤال تجريبي؟";
+      const held = questions.add({
+        question: text,
+        urgency: 0.7,
+        source: "contradiction",
+        review_id: reviewId,
+        goal_id: goal.id,
+        audience_entity_id: audience,
+        related_episode_ids: [episode.id],
+        related_semantic_node_ids: [nodeId],
+        provenance: { kind: "system" },
+        last_touched: clock.now() - 100_000,
+      });
+      questions.recordRumination({
+        open_question_id: held.id,
+        note: "合成の反芻。",
+        source_process: "ruminator",
+        provenance: offline,
+      });
+      const refusedAt = clock.now() - 10_000;
+      const backoffMs = 60_000;
+      questions.recordRuminationAttemptForRun({
+        open_question_id: held.id,
+        source_run_id: createMaintenanceRunId(),
+        outcome: "refused",
+        attempted_at: refusedAt,
+        maxConsecutiveRefusals: 1,
+        refusalBackoffMs: backoffMs,
+      });
+
+      const addQuestion = (question: string) =>
+        questions.add({ question, urgency: 0.5, source: "ruminator", provenance: offline });
+      const resolve = (id: OpenQuestionId, note: string) => {
+        const result = identityService.resolveOpenQuestion(
+          id,
+          {
+            resolution_note: note,
+            resolution_evidence_episode_ids: [episode.id],
+            resolution_disclosure_label: relationshipPrivateMemoryDisclosureLabel([audience]),
+          },
+          offline,
+          ownPass,
+        );
+        if (result.status !== "applied") throw new Error("fixture resolution was not applied");
+        return result.record;
+      };
+      // Over 4,000 characters, as the longest live notes are: returned whole.
+      const note = "解決の記録。".repeat(700) + " ملاحظة.";
+      const answered = resolve(addQuestion("答えられた問い。").id, note);
+      const dispatcher = createHarnessToolDispatcher(harness);
+      const correction = {
+        correction_note: "訂正の内容。",
+        corrects_span: "解決の記録。",
+        evidence: [{ id: episode.id, basis: "own_read" }],
+      } as const;
+      const corrected = await dispatcher.dispatch({
+        toolName: RESOLUTION_CORRECTION_TOOL_NAME,
+        input: { open_question_id: answered.id, ...correction },
+        origin: "autonomous",
+        sessionId: DEFAULT_SESSION_ID,
+        audienceEntityId: createEntityId(),
+      });
+      expect(corrected.ok, JSON.stringify(corrected)).toBe(true);
+
+      // Resolved once with an audited write, reopened, then resolved by a write that logs nothing:
+      // the earlier write is not the one behind the current resolution.
+      const reopenedId = resolve(addQuestion("再び開かれた問い。").id, "最初の答え。").id;
+      clock.advance(1_000);
+      questions.reopenForReversal(reopenedId);
+      clock.advance(1_000);
+      questions.resolve(reopenedId, {
+        resolution_note: "記録のない答え。",
+        resolution_evidence_episode_ids: [episode.id],
+      });
+
+      const primary = addQuestion("主な問い。");
+      const duplicate = addQuestion("重複した問い。");
+      questions.recordRumination({
+        open_question_id: duplicate.id,
+        note: "重複の反芻。",
+        source_process: "ruminator",
+        provenance: offline,
+      });
+      const mergeReason = "duplicate_merge";
+      identityService.mergeOpenQuestionDuplicate(
+        primary.id,
+        duplicate.id,
+        {},
+        mergeReason,
+        offline,
+        ownPass,
+      );
+
+      const read = async (id: string, origin: ToolDispatchCall["origin"]) => {
+        const result = await dispatcher.dispatch({
+          toolName: OPEN_QUESTION_GET_TOOL_NAME,
+          input: { open_question_id: id },
+          origin,
+          sessionId: createSessionId(),
+          audienceEntityId: createEntityId(),
+        });
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+        return (result as { output: { open_question: Record<string, unknown> | null } }).output
+          .open_question;
+      };
+      const label = memoryDisclosureLabelMetadata(
+        relationshipPrivateMemoryDisclosureLabel([audience]),
+      );
+      const current = questions.get(held.id)!;
+
+      const openRead = await read(held.id, "deliberator");
+      expect(openRead).toEqual({
+        id: held.id,
+        record_version: current.record_version,
+        status: "open",
+        source: "contradiction",
+        urgency: 0.7,
+        question: text,
+        review: { id: reviewId, kind: null, status: "missing" },
+        goal_id: goal.id,
+        audience_entity_id: audience,
+        related_episode_ids: [episode.id],
+        related_semantic_node_ids: [nodeId],
+        provenance: { kind: "system" },
+        created_at: new Date(held.created_at).toISOString(),
+        last_touched: new Date(held.last_touched).toISOString(),
+        resolved_at: null,
+        resolution_version: null,
+        resolution_note: null,
+        resolution_evidence_episode_ids: [],
+        resolution_evidence_stream_entry_ids: [],
+        resolution_disclosure: null,
+        resolution_disclosure_label: null,
+        resolved_by_artifact_entry_id: null,
+        abandoned_at: null,
+        abandoned_reason: null,
+        merged_into: null,
+        closing_event: null,
+        unresolved_rumination_ticks: 0,
+        last_ruminated_at: null,
+        recorded_rumination_notes: 1,
+        refusal_state: {
+          consecutive_refusals: 1,
+          last_rumination_attempt_outcome: "refused",
+          last_rumination_attempt_at: refusedAt,
+          last_rumination_attempt_at_iso: new Date(refusedAt).toISOString(),
+          refusal_backoff_until: refusedAt + backoffMs,
+          refusal_backoff_until_iso: new Date(refusedAt + backoffMs).toISOString(),
+        },
+        disclosure: expect.stringContaining("relationship_private"),
+        disclosure_label: label,
+      });
+
+      // review and refusal_state are the dormant-question wake's own objects.
+      const [wake] = await createOpenQuestionDormantTrigger({
+        openQuestionsRepository: questions,
+        watermarkRepository: new StreamWatermarkRepository({ db: harness.db, clock }),
+        dormantMs: 50_000,
+        clock,
+      }).scan();
+      const wakeRow = annotateEpochFields(wake!.payload) as Record<string, unknown>;
+      expect(wakeRow.open_question_id).toBe(held.id);
+      expect(openRead!.review).toEqual(wakeRow.review);
+      expect(openRead!.refusal_state).toEqual(wakeRow.refusal_state);
+
+      const answeredRead = await read(answered.id, "autonomous");
+      const answeredRecord = questions.get(answered.id)!;
+      expect(answeredRead).toMatchObject({
+        status: "resolved",
+        resolved_at: new Date(answeredRecord.resolved_at!).toISOString(),
+        resolution_version: answeredRecord.resolution_version,
+        resolution_note: note,
+        resolution_evidence_episode_ids: [episode.id],
+        resolution_disclosure: expect.stringContaining("relationship_private"),
+        resolution_disclosure_label: label,
+        resolution_correction_count: 1,
+        resolution_corrections: [
+          {
+            seq: 1,
+            text: correction.correction_note,
+            corrects_span: correction.corrects_span,
+            evidence: correction.evidence,
+            writer: { path: "tool", turn_kind: "autonomous" },
+            created_at_iso: expect.any(String),
+            disclosure: expect.any(String),
+          },
+        ],
+        closing_event: {
+          action: "resolve",
+          provenance: offline,
+          review_item_id: null,
+          occurred_at: new Date(answeredRecord.resolved_at!).toISOString(),
+        },
+        recorded_rumination_notes: 0,
+      });
+      expect(answeredRead).not.toHaveProperty("refusal_state");
+      // The record's label combines the question's, the note's and the correction's; the note's
+      // own label sits right after the note.
+      expect(answeredRead!.disclosure_label).toEqual(
+        memoryDisclosureLabelMetadata(
+          combineMemoryDisclosureLabels([
+            selfPrivateMemoryDisclosureLabel(),
+            relationshipPrivateMemoryDisclosureLabel([audience]),
+            answeredRecord.resolution_corrections![0]!.disclosure_label,
+          ]),
+        ),
+      );
+      const keys = Object.keys(answeredRead!);
+      expect(
+        keys.slice(keys.indexOf("resolution_note"), keys.indexOf("resolution_note") + 3),
+      ).toEqual(["resolution_note", "resolution_disclosure", "resolution_disclosure_label"]);
+      expect(await read(reopenedId, "deliberator")).toMatchObject({
+        status: "resolved",
+        resolution_note: "記録のない答え。",
+        closing_event: null,
+      });
+
+      expect(await read(duplicate.id, "autonomous")).toMatchObject({
+        status: "abandoned",
+        abandoned_reason: mergeReason,
+        abandoned_at: expect.any(String),
+        resolution_note: null,
+        resolution_disclosure: null,
+        merged_into: primary.id,
+        closing_event: { action: "abandon", provenance: offline },
+        recorded_rumination_notes: 0,
+      });
+      expect(await read(primary.id, "autonomous")).toMatchObject({
+        status: "open",
+        recorded_rumination_notes: 1,
+      });
+
+      for (const origin of ["autonomous", "deliberator"] as const) {
+        expect(await read(createOpenQuestionId(), origin)).toBeNull();
+      }
+      for (const turnOrigin of ["user", "autonomous"] as const) {
+        expect(
+          resolveFinalizerNonTerminalTools({ dispatcher, turnOrigin }).map((tool) => tool.name),
+        ).toContain(OPEN_QUESTION_GET_TOOL_NAME);
+      }
     } finally {
       await harness.cleanup();
     }

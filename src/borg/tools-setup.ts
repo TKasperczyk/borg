@@ -81,6 +81,7 @@ import {
   createOpenQuestionsResolveTool,
   createOpenQuestionsCorrectResolutionTool,
   createOpenQuestionsRuminationsTool,
+  createOpenQuestionsGetTool,
   createOwnRecordsListTool,
   createPromptSurfaceChangesTool,
   createScheduledWakesCancelTool,
@@ -438,6 +439,12 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
         countRuminations: (id) => options.openQuestionsRepository.countRuminations(id),
         mergeTombstonePrimaryId: (id) =>
           options.openQuestionsRepository.mergeTombstonePrimaryId(id),
+      }),
+    )
+    .register(
+      createOpenQuestionsGetTool({
+        openQuestionsRepository: options.openQuestionsRepository,
+        identityService: options.identityService,
       }),
     )
     .register(
