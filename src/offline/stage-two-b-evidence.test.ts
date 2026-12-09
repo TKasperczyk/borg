@@ -122,8 +122,8 @@ async function renderSurface(
       omitted_count: 0,
       rows: [],
     });
-  if (surface === "ruminator")
-    return r.buildResolutionPrompt!(
+  if (surface === "ruminator") {
+    const resolution = r.buildResolutionPrompt!(
       {
         id: "oq_synthetic",
         question: "Synthetic question?",
@@ -138,6 +138,8 @@ async function renderSurface(
       [],
       5,
     );
+    return dev ? resolution : resolution.prompt;
+  }
   const content =
     targetType === "episode"
       ? (episodes[0] ?? originals[0]!)
@@ -194,7 +196,7 @@ async function renderSurface(
 }
 
 describe("stage 2b prompt envelopes", () => {
-  it.each(surfaces)(
+  it.each(surfaces.filter((surface) => surface !== "ruminator"))(
     "%s ordinary empty and populated prompts are byte-identical to cc7877c4",
     async (surface) => {
       for (const episodes of [[], originals]) {
@@ -205,6 +207,23 @@ describe("stage 2b prompt envelopes", () => {
       }
     },
   );
+  it("preserves the ruminator's question, candidates and evidence bytes from cc7877c4", async () => {
+    const start = "\n\nOpen question:\n\n";
+    const recordSections = (prompt: string, notesHeading: string) => {
+      expect(prompt).toContain(start);
+      expect(prompt).toContain(notesHeading);
+      return prompt.slice(prompt.indexOf(start), prompt.indexOf(notesHeading));
+    };
+    for (const episodes of [[], originals]) {
+      const actual = await renderSurface("ruminator", episodes);
+      const baseline = await renderSurface("ruminator", episodes, true);
+      expect(recordSections(actual, "\n\nEarlier rumination status notes")).toBe(
+        recordSections(baseline, "\n\nRecent rumination notes"),
+      );
+      expect(actual).not.toContain("annotations");
+      expect(actual).not.toContain("__borg_evidence");
+    }
+  });
   it.each(["episode", "semantic_edge"] as const)(
     "overseer ordinary %s target is byte-identical to cc7877c4",
     async (kind) => {

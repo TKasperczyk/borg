@@ -9,6 +9,7 @@ import {
   getLlmErrorStopReason,
   isStructuredToolCallError,
   type LLMClient,
+  type LLMCompleteOptions,
   type LLMToolDefinition,
   toToolInputSchema,
 } from "../../llm/index.js";
@@ -80,12 +81,15 @@ const GROWTH_MARKER_CONFIDENCE_CEILING = 0.6;
 const RECENT_RUMINATIONS_PER_QUESTION = 3;
 const CONNECTED_OPEN_QUESTION_CANDIDATE_LIMIT = 8;
 const RUMINATOR_DUPLICATE_CANDIDATES_PER_QUESTION = 12;
+const EVIDENCE_STATUS_GUIDANCE =
+  "I report what the supplied evidence supports, which tensions remain open, and what observable evidence would settle the question.";
 
 export const RUMINATOR_SYSTEM_PROMPT = [
   "I return to my open questions with time to think.",
   "I weigh what has accumulated since I last visited a question: what now pulls toward an answer, what still resists, and what has shifted even when the question remains open.",
   "When the evidence genuinely settles a question, I resolve it plainly and write what that resolution changes for me.",
-  "When the question is not settled, I keep it open with articulated reasoning: the live tensions, what evidence would settle it, and any movement in my understanding.",
+  "When a question remains open, I give a short first-person evidence status.",
+  EVIDENCE_STATUS_GUIDANCE,
   "I notice when questions connect: when two uncertainties are the same uncertainty, or when movement on one question changes another.",
   "Groundedness is a value, not a cage. I invent no evidence and cite only what is supplied, but I do not stay timid when the evidence is enough.",
 ].join(" ");
@@ -350,7 +354,7 @@ const ruminationResponseToolSchema = z.object({
   outcome: z.enum(["resolved", "still_open"]),
   resolution_note: z.string().min(1).nullable().optional(),
   growth_marker: ruminatorGrowthMarkerResponseSchema.optional(),
-  reasoning: z.string().min(1).nullable().optional(),
+  evidence_status: z.string().min(1).nullable().optional(),
   tensions: z
     .array(z.string().min(1))
     .describe(
@@ -365,7 +369,7 @@ const ruminationResponseToolSchema = z.object({
 function createRuminationResponseParseSchema(onDrop?: TensionScaffoldingDropObserver) {
   return ruminationResponseToolSchema.extend({
     resolution_note: wireSafeRuminationTextSchema.nullable().optional(),
-    reasoning: wireSafeRuminationTextSchema.nullable().optional(),
+    evidence_status: wireSafeRuminationTextSchema.nullable().optional(),
     tensions: createTolerantTensionsSchema(onDrop).optional(),
   });
 }
@@ -376,7 +380,7 @@ const resolvedRuminationResponseSchema = z.object({
 });
 const stillOpenRuminationResponseSchema = z.object({
   outcome: z.literal("still_open"),
-  reasoning: wireSafeRuminationTextSchema,
+  evidence_status: wireSafeRuminationTextSchema,
   tensions: tolerantTensionsSchema.default([]),
   connected_open_question_ids: z.array(openQuestionIdSchema).default([]),
 });
@@ -387,7 +391,7 @@ const RUMINATOR_TOOL_NAME = "EmitRuminatorDecisions";
 export const RUMINATOR_TOOL = {
   name: RUMINATOR_TOOL_NAME,
   description:
-    "Emit either a grounded open-question resolution or a still-open deliberation note with tensions and connected questions.",
+    "Emit either a grounded open-question resolution or a short first-person evidence status. For a question that remains open, report what the evidence supports, the live tensions, and what observable evidence would settle it, with links to connected questions.",
   inputSchema: toToolInputSchema(ruminationResponseToolSchema),
 } satisfies LLMToolDefinition;
 
@@ -543,7 +547,7 @@ type RuminatorReversal = {
   marker_id?: z.infer<typeof growthMarkerIdSchema>;
 };
 
-function renderRecentRuminationNotes(ruminations: readonly OpenQuestionRumination[]): string {
+function renderEarlierStatusNotes(ruminations: readonly OpenQuestionRumination[]): string {
   if (ruminations.length === 0) {
     return "[]";
   }
@@ -599,9 +603,29 @@ function renderConnectedOpenQuestionCandidates(candidates: readonly OpenQuestion
     .join("\n");
 }
 
-function buildResolutionEvidence(
-  renderedEvidence: readonly { episode: Episode; score: number }[],
-): string {
+type ResolutionEvidence = { episode: Episode; score: number };
+
+export function selectResolutionEvidence<T extends ResolutionEvidence>(
+  episodes: readonly T[],
+  question: OpenQuestion,
+) {
+  const freshEvidence = episodes
+    .filter(({ episode }) => episode.updated_at > question.last_touched)
+    .sort(
+      (left, right) =>
+        right.score - left.score || right.episode.updated_at - left.episode.updated_at,
+    );
+  const strongest = freshEvidence[0];
+  if (strongest === undefined) return null;
+
+  const renderedEvidence = [
+    strongest,
+    ...episodes.filter(({ episode }) => episode.id !== strongest.episode.id).slice(0, 2),
+  ] as const;
+  return { freshEvidence, renderedEvidence };
+}
+
+function buildResolutionEvidence(renderedEvidence: readonly ResolutionEvidence[]): string {
   return renderEvidencePromptLines([
     EVIDENCE_GUIDANCE,
     ...renderedEvidence.map((result) =>
@@ -620,7 +644,7 @@ function buildResolutionPrompt(
   recordedRuminationNotes: number,
   connectedCandidates: readonly OpenQuestion[],
   staleNoTractionTicks: number,
-): string {
+) {
   const questionRow = {
     id: question.id,
     question: question.question,
@@ -631,24 +655,79 @@ function buildResolutionPrompt(
     ...memoryDisclosurePayloadFields(openQuestionMemoryDisclosureLabel(question)),
   };
 
-  return [
-    "I turn over this open question using only the evidence and recent self-private rumination notes below.",
-    `I emit my result by calling the ${RUMINATOR_TOOL_NAME} tool exactly once.`,
-    "I choose outcome=resolved only when the evidence genuinely settles the question.",
-    "I choose outcome=still_open when the question should remain open, and then I state the reasoning, live tensions, connected open questions, and what evidence would settle it.",
-    `unresolved_rumination_ticks counts still_open outcomes on this question: recorded notes and completed dormant-question wakes; recording a note for a still_open result now makes it one higher, while a note-less scheduling stamp does not. It is only a count -- the rumination notes below are the record of my thinking, and they survive the question closing. It feeds exactly one decision: the ruminator dismisses a question whose ticks have reached ${staleNoTractionTicks} when no episode created after it cites it. That dismissal is deterministic and taken without asking me, and reaching the count on its own does not cause it. I never choose resolved to keep a question from being dismissed. It is not the same quantity as recorded_rumination_notes and the two can sit far apart: merging a duplicate question into this one hands over that question's notes without handing over its ticks, and notes written before the counter existed are in the record with nothing counted for them.`,
-    "For connected_open_question_ids, I cite only ids from Connected open-question candidates. I use [] when none of those prompt-visible questions genuinely connects.",
-    "I only include a growth_marker on a resolved outcome when the evidence clearly shows new understanding.",
-    `${SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE} I apply this to resolution_note, reasoning, tensions, and any growth_marker text fields.`,
-    "Open question:",
-    JSON.stringify(questionRow),
-    "Connected open-question candidates:",
-    renderConnectedOpenQuestionCandidates(connectedCandidates),
-    "Evidence:",
-    evidence,
-    `Recent rumination notes -- the ${recentRuminations.length} most recent of the ${recordedRuminationNotes} recorded on this question; the rest are in the store, unshown rather than absent. Where a note counts itself as the Nth pass, it counts the line of notes it was written in: a merge runs two such lines through one record, so recorded_rumination_notes is the count of this question's notes and the prose in a note is not.`,
-    renderRecentRuminationNotes(recentRuminations),
-  ].join("\n\n");
+  const sections = {
+    instructions: [
+      "I assess this open question using only the supplied evidence and the earlier self-private status notes below.",
+      `I emit my result by calling the ${RUMINATOR_TOOL_NAME} tool exactly once.`,
+      "I choose outcome=resolved only when the evidence genuinely settles the question.",
+      "I choose outcome=still_open when the question remains open and put a short first-person summary in evidence_status.",
+      EVIDENCE_STATUS_GUIDANCE,
+      `unresolved_rumination_ticks counts still_open outcomes on this question: recorded notes and completed dormant-question wakes; recording a note for a still_open result now makes it one higher, while a note-less scheduling stamp does not. Earlier status notes remain available after the question closes. The count feeds exactly one decision: the ruminator dismisses a question whose ticks have reached ${staleNoTractionTicks} when no episode created after it cites it. That dismissal is deterministic and taken without asking me, and reaching the count on its own does not cause it. I never choose resolved to keep a question from being dismissed. It is not the same quantity as recorded_rumination_notes and the two can sit far apart: merging a duplicate question into this one hands over that question's notes without handing over its ticks, and notes written before the counter existed are in the record with nothing counted for them.`,
+      "For connected_open_question_ids, I cite only ids from Connected open-question candidates. I use [] when none of those prompt-visible questions genuinely connects.",
+      "I only include a growth_marker on a resolved outcome when the evidence clearly shows new understanding.",
+      `${SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE} I apply this to resolution_note, evidence_status, tensions, and any growth_marker text fields.`,
+    ].join("\n\n"),
+    openQuestion: `Open question:\n\n${JSON.stringify(questionRow)}`,
+    connectedOpenQuestions: `Connected open-question candidates:\n\n${renderConnectedOpenQuestionCandidates(connectedCandidates)}`,
+    evidence: `Evidence:\n\n${evidence}`,
+    earlierStatusNotes: [
+      `Earlier rumination status notes -- the ${recentRuminations.length} most recent of the ${recordedRuminationNotes} recorded on this question. The rest are in the store. Where a note counts itself as the Nth pass, it counts the line of notes it was written in: a merge runs two such lines through one record, so recorded_rumination_notes is the count of this question's notes and the prose in a note is not.`,
+      renderEarlierStatusNotes(recentRuminations),
+    ].join("\n\n"),
+  };
+  return {
+    prompt: Object.values(sections).join("\n\n"),
+    sectionChars: Object.fromEntries(
+      Object.entries(sections).map(([section, text]) => [section, text.length]),
+    ),
+  };
+}
+
+export async function prepareResolutionRequest(
+  ctx: Pick<OfflineContext, "config" | "openQuestionsRepository" | "identityEventRepository"> & {
+    episodicRepository: Pick<OfflineContext["episodicRepository"], "getMany" | "getLifecycleMany">;
+  },
+  question: OpenQuestion,
+  renderedEvidence: readonly ResolutionEvidence[],
+  allOpenQuestions: readonly OpenQuestion[],
+) {
+  const decoratedEpisodes = await withEpisodeEvidenceContext(
+    ctx,
+    renderedEvidence.map(({ episode }) => episode),
+  );
+  const evidenceBlock = buildResolutionEvidence(
+    renderedEvidence.map((result, index) => ({
+      ...result,
+      episode: decoratedEpisodes[index]!,
+    })),
+  );
+  const recentRuminations = ctx.openQuestionsRepository.listRecentRuminations(question.id, {
+    limit: RECENT_RUMINATIONS_PER_QUESTION,
+  });
+  const recordedRuminationNotes = ctx.openQuestionsRepository.countRuminations(question.id);
+  const connectedCandidates = connectedOpenQuestionCandidates(question, allOpenQuestions);
+  const { prompt, sectionChars } = buildResolutionPrompt(
+    question,
+    evidenceBlock,
+    recentRuminations,
+    recordedRuminationNotes,
+    connectedCandidates,
+    ctx.config.offline.ruminator.staleNoTractionTicks,
+  );
+
+  return {
+    request: {
+      model: ctx.config.anthropic.models.background,
+      system: RUMINATOR_SYSTEM_PROMPT,
+      messages: [{ role: "user", content: prompt }],
+      tools: [RUMINATOR_TOOL],
+      tool_choice: { type: "tool", name: RUMINATOR_TOOL_NAME },
+      max_tokens: RUMINATOR_MAX_OUTPUT_TOKENS,
+      budget: "offline-ruminator",
+    } satisfies LLMCompleteOptions,
+    windowQuestionIds: [question.id, ...connectedCandidates.map(({ id }) => id)],
+    sectionChars: { system: RUMINATOR_SYSTEM_PROMPT.length, ...sectionChars },
+  };
 }
 
 function invalidResolutionResponse(error: unknown): unknown {
@@ -676,7 +755,7 @@ function invalidResolutionResponse(error: unknown): unknown {
   return error;
 }
 
-function parseResolutionResponse(input: unknown, onDrop?: TensionScaffoldingDropObserver) {
+export function parseResolutionResponse(input: unknown, onDrop?: TensionScaffoldingDropObserver) {
   const parsed = createRuminationResponseParseSchema(onDrop).parse(input);
 
   if (parsed.outcome === "resolved") {
@@ -1178,14 +1257,8 @@ async function planResolution(
   selectedQuestionIds: readonly string[],
 ): Promise<RuminatorPlan["items"][number] | null> {
   const retrieval = await searchResolutionEvidence(ctx, question, maxQuestionsPerRun, dryRun);
-  const freshEvidence = retrieval.episodes.filter(
-    (result) => result.episode.updated_at > question.last_touched,
-  );
-  const strongEvidence = freshEvidence.sort(
-    (left, right) => right.score - left.score || right.episode.updated_at - left.episode.updated_at,
-  )[0];
-
-  if (strongEvidence === undefined) {
+  const selection = selectResolutionEvidence(retrieval.episodes, question);
+  if (selection === null) {
     emitOpenQuestionResolutionAttempt(ctx, {
       oqId: question.id,
       sourcePath: "retrieval_evidence_match",
@@ -1197,7 +1270,7 @@ async function planResolution(
 
   // Recompute over the fresh global evidence set instead of trusting one top hit.
   const mergedFreshConfidence = computeRetrievalConfidence({
-    episodes: freshEvidence,
+    episodes: selection.freshEvidence,
     contradictionPresent: false,
     nowMs: ctx.clock.now(),
     expectedCount: retrieval.expectedCount,
@@ -1220,15 +1293,10 @@ async function planResolution(
     decisionReason: "confidence_and_fresh_evidence",
   });
 
-  const renderedEvidence = [
-    strongEvidence,
-    ...retrieval.episodes
-      .filter((result) => result.episode.id !== strongEvidence.episode.id)
-      .slice(0, 2),
-  ];
-  const citedEvidence = renderedEvidence;
+  const { renderedEvidence } = selection;
+  const [strongEvidence, ...supportingEvidence] = renderedEvidence;
   const sourceDisclosureLabel = combineMemoryDisclosureLabels(
-    citedEvidence.map((result) => memoryDisclosureLabelFromEpisodeAccess(result.episode)),
+    renderedEvidence.map((result) => memoryDisclosureLabelFromEpisodeAccess(result.episode)),
   );
   // Persist cited evidence ids deterministically: the strong (primary) episode first, then the
   // remaining cited ids deduped and sorted. The prompt below stays in relevance order and the
@@ -1236,37 +1304,13 @@ async function planResolution(
   // persisted resolution/growth marker is stable across runs.
   const citedEvidenceEpisodeIds = [
     strongEvidence.episode.id,
-    ...[
-      ...new Set(
-        citedEvidence
-          .map((result) => result.episode.id)
-          .filter((episodeId) => episodeId !== strongEvidence.episode.id),
-      ),
-    ].sort(),
+    ...[...new Set(supportingEvidence.map(({ episode }) => episode.id))].sort(),
   ];
-  const decoratedEpisodes = await withEpisodeEvidenceContext(
+  const { request, windowQuestionIds } = await prepareResolutionRequest(
     ctx,
-    renderedEvidence.map((result) => result.episode),
-  );
-  const evidenceBlock = buildResolutionEvidence(
-    renderedEvidence.map((result, index) => ({
-      ...result,
-      episode: decoratedEpisodes[index]!,
-    })),
-  );
-
-  const recentRuminations = ctx.openQuestionsRepository.listRecentRuminations(question.id, {
-    limit: RECENT_RUMINATIONS_PER_QUESTION,
-  });
-  const recordedRuminationNotes = ctx.openQuestionsRepository.countRuminations(question.id);
-  const connectedCandidates = connectedOpenQuestionCandidates(question, allOpenQuestions);
-  const prompt = buildResolutionPrompt(
     question,
-    evidenceBlock,
-    recentRuminations,
-    recordedRuminationNotes,
-    connectedCandidates,
-    ctx.config.offline.ruminator.staleNoTractionTicks,
+    renderedEvidence,
+    allOpenQuestions,
   );
   let response: RuminationResponse;
 
@@ -1279,23 +1323,10 @@ async function planResolution(
           ctx,
           `resolution:${question.id}`,
           selectedQuestionIds,
-          [question.id, ...connectedCandidates.map((candidate) => candidate.id)],
-          prompt,
+          windowQuestionIds,
+          request.messages[0]!.content,
         ),
-        request: {
-          model: ctx.config.anthropic.models.background,
-          system: RUMINATOR_SYSTEM_PROMPT,
-          messages: [
-            {
-              role: "user",
-              content: prompt,
-            },
-          ],
-          tools: [RUMINATOR_TOOL],
-          tool_choice: { type: "tool", name: RUMINATOR_TOOL_NAME },
-          max_tokens: RUMINATOR_MAX_OUTPUT_TOKENS,
-          budget: "offline-ruminator",
-        },
+        request,
         toolName: RUMINATOR_TOOL_NAME,
         parse: (input) => parseResolutionResponse(input, onTensionScaffoldingDrop),
       })
@@ -1311,7 +1342,7 @@ async function planResolution(
       oqId: question.id,
       sourcePath: "offline_ruminator",
       decision: "planned_still_open",
-      decisionReason: "llm_still_open_deliberation",
+      decisionReason: "llm_still_open_evidence_status",
     });
 
     return {
@@ -1319,7 +1350,7 @@ async function planResolution(
       question_id: question.id,
       previous: question,
       next_unresolved_rumination_ticks: nextUnresolvedRuminationTicks,
-      rumination_note: response.reasoning.trim(),
+      rumination_note: response.evidence_status.trim(),
       tensions: response.tensions
         .map((tension) => tension.trim())
         .filter((value) => value.length > 0),

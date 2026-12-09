@@ -19,6 +19,7 @@ import {
   OAUTH_USER_AGENT,
   callStructuredTool,
   getLlmErrorStopDetails,
+  getLlmErrorStopReason,
   createOAuthFetch,
   rejectsSamplingParameters,
   supportsForcedToolUse,
@@ -2311,12 +2312,11 @@ describe("llm", () => {
   });
 
   it.each(["complete", "converse", "streamComplete", "streamConverse"] as const)(
-    "retries one refusal with the unchanged request and summed usage: %s",
+    "retries one refusal without details with the unchanged request and summed usage: %s",
     async (method) => {
       const refused = createMessageBody({
         stop_reason: "refusal",
         content: [],
-        stop_details: { type: "refusal", category: "cyber", explanation: "Declined: cyber." },
       });
       const success = createMessageBody();
       const streaming = method === "streamComplete" || method === "streamConverse";
@@ -2368,19 +2368,54 @@ describe("llm", () => {
           retry_transport: "unary",
           stopReason: "refusal",
           stopReasonClassification: { kind: "refusal", raw: "refusal" },
-          stopDetailsCategory: "cyber",
         }),
       );
-      // This tracer takes no payloads, so the provider's prose about the request is not traced.
-      expect(emit.mock.calls[0]?.[1]).not.toHaveProperty("stopDetailsExplanation");
+      expect(emit.mock.calls[0]?.[1]).not.toHaveProperty("stopDetailsCategory");
       expect(usageSink).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ input_tokens: 24, output_tokens: 14 }),
       );
     },
   );
 
-  it("carries each refused response's own details: the retried one on the retry, the last on the error", async () => {
-    const first = { type: "refusal" as const, category: "cyber" as const, explanation: "First." };
+  it("traces a named policy refusal as a completion from the first request", async () => {
+    const category = "test_policy";
+    const explanation = "Declined by the provider.";
+    const create = vi.fn().mockResolvedValue({
+      ...createMessageBody({ stop_reason: "refusal", content: [] }),
+      stop_details: { type: "refusal", category, explanation },
+    });
+    const emit = vi.fn();
+    const client = new AnthropicLLMClient({ client: { messages: { create } } });
+    await expect(
+      callStructuredTool({
+        llmClient: client,
+        trace: {
+          tracer: { enabled: true, includePayloads: true, emit },
+          turnId: "turn_test",
+          label: "policy-refusal",
+        },
+        request: STATUS_RETRY_REQUEST,
+        toolName: "Emit",
+        parse: (input) => input,
+      }),
+    ).rejects.toMatchObject({ kind: "llm_failed" });
+    expect(create).toHaveBeenCalledOnce();
+    expect(emit.mock.calls.map(([event]) => event)).toEqual([
+      "llm_call.started",
+      "llm_call.completed",
+    ]);
+    expect(emit).toHaveBeenLastCalledWith(
+      "llm_call.completed",
+      expect.objectContaining({
+        stopReason: "refusal",
+        stopDetailsCategory: category,
+        stopDetailsExplanation: explanation,
+      }),
+    );
+  });
+
+  it("retries an explanation-only refusal and carries each response's own details", async () => {
+    const first = { type: "refusal" as const, category: null, explanation: "First." };
     const second = { type: "refusal" as const, category: "bio" as const, explanation: "Second." };
     const create = vi
       .fn()
@@ -2408,7 +2443,7 @@ describe("llm", () => {
     expect(retry).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         kind: "refusal",
-        stop_details: { category: "cyber", explanation: "First." },
+        stop_details: { category: first.category, explanation: first.explanation },
       }),
     );
     expect(error).toMatchObject({
@@ -2480,10 +2515,10 @@ describe("llm", () => {
         budget: "test",
         onTransportRetry: retry,
       };
-      const response =
+      const call =
         method === "streamComplete"
-          ? await client.streamComplete(request)
-          : await client.streamConverse({
+          ? client.streamComplete(request)
+          : client.streamConverse({
               ...request,
               messages: request.messages.map(({ role, content }) => ({
                 role,
@@ -2491,16 +2526,13 @@ describe("llm", () => {
               })),
             });
 
-      expect(response).toMatchObject({ stop_reason: "end_turn" });
+      await expect(call).rejects.toMatchObject({
+        stopReason: "refusal",
+        stopDetails: { category: details.category, explanation: details.explanation },
+      });
       expect(stream).toHaveBeenCalledOnce();
-      expect(create).toHaveBeenCalledOnce();
-      expect(retry).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          kind: "refusal",
-          retry_transport: "unary",
-          stop_details: { category: "cyber", explanation: "Streamed." },
-        }),
-      );
+      expect(create).not.toHaveBeenCalled();
+      expect(retry).not.toHaveBeenCalled();
     },
   );
 
@@ -2543,20 +2575,15 @@ describe("llm", () => {
         budget: "test",
         onTransportRetry: retry,
       }),
-    ).resolves.toMatchObject({ stop_reason: "end_turn" });
+    ).rejects.toMatchObject({
+      stopReason: "refusal",
+      stopDetails: { category: late.category, explanation: late.explanation },
+    });
 
-    // Still handled as a refusal and retried once, with the details of the last delta that had
-    // readable ones: not the message's own, and not erased by the later deltas.
-    expect(create).toHaveBeenCalledOnce();
-    expect(retry).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        kind: "refusal",
-        stop_details: { category: "cyber", explanation: "Late." },
-      }),
-    );
-    // Both responses are accounted for, the refused one included.
+    expect(create).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
     expect(usageSink).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ input_tokens: 24, output_tokens: 14 }),
+      expect.objectContaining({ input_tokens: 12, output_tokens: 7 }),
     );
     expect(refused.stop_details).toEqual(early);
   });
@@ -2592,6 +2619,54 @@ describe("llm", () => {
     ).resolves.toMatchObject({ stop_reason: "end_turn", text: "Hello" });
     expect(create).not.toHaveBeenCalled();
     expect(retry).not.toHaveBeenCalled();
+  });
+
+  it.each(["refusal", "end_turn"] as const)(
+    "single-attempt mode stops after a %s response with no tool call",
+    async (stopReason) => {
+      const create = vi.fn().mockResolvedValue(createMessageBody({ stop_reason: stopReason }));
+      const onTransportRetry = vi.fn();
+      const onToolChoiceTranslated = vi.fn();
+      const client = new AnthropicLLMClient({ client: { messages: { create } } });
+      const tool = {
+        name: "Emit",
+        description: "Emit",
+        inputSchema: { type: "object" as const, properties: {} },
+      };
+      const outputStopReason = await client
+        .complete({
+          ...STATUS_RETRY_REQUEST,
+          model: "claude-opus-5-5",
+          tools: [tool],
+          tool_choice: { type: "tool", name: tool.name },
+          singleAttempt: true,
+          onTransportRetry,
+          onToolChoiceTranslated,
+        })
+        .then(
+          (result) => result.stop_reason,
+          (error) => getLlmErrorStopReason(error).raw,
+        );
+
+      expect(outputStopReason).toBe(stopReason);
+      expect(create).toHaveBeenCalledOnce();
+      expect(create.mock.calls[0]?.[0].tool_choice).toEqual({ type: "auto" });
+      expect(onTransportRetry).not.toHaveBeenCalled();
+      expect(onToolChoiceTranslated).toHaveBeenCalledWith(
+        expect.objectContaining({ retry_fired: false, attempt: 1 }),
+      );
+    },
+  );
+
+  it("single-attempt mode stops after a gateway status", async () => {
+    const create = vi.fn().mockRejectedValue(statusOnlyError(503));
+    const onTransportRetry = vi.fn();
+    const client = new AnthropicLLMClient({ client: { messages: { create } } });
+    await expect(
+      client.complete({ ...STATUS_RETRY_REQUEST, singleAttempt: true, onTransportRetry }),
+    ).rejects.toBeInstanceOf(LLMError);
+    expect(create).toHaveBeenCalledOnce();
+    expect(onTransportRetry).not.toHaveBeenCalled();
   });
 
   it("shares one refusal allowance across forced-tool reminder attempts", async () => {

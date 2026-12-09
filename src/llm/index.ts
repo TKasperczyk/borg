@@ -318,6 +318,8 @@ type LLMCallOptions = {
   // calls enforce it only after a cut, preserving their normal reminder/repair
   // paths. Transport recovery does not consume this allowance.
   outputLimitRepairBudget?: { remainingCalls: number; enforceLimit?: boolean };
+  // Limit the Anthropic client to one provider attempt, including compatibility and auth recovery.
+  singleAttempt?: boolean;
   temperature?: number;
   thinking?: ThinkingConfigParam;
   // Request-level effort (output_config.effort), independent of an explicit
@@ -1081,11 +1083,11 @@ function rethrowRetryableLlmTransportErrorAtTopLevel(error: unknown): void {
 export class LLMRefusalError extends LLMError {
   readonly stopReason = "refusal";
   readonly stopReasonClassification = classifyLlmStopReason(this.stopReason);
-  // What the provider said about the refusal that used up the allowance. Declared, not initialised:
+  // What the provider said about the terminal refusal. Declared, not initialised:
   // a refusal the provider gave no details for has no such property, not one holding undefined.
   declare readonly stopDetails?: LLMRefusalStopDetails;
   constructor(stopDetails?: LLMRefusalStopDetails) {
-    super("Anthropic refused the request after the logical call's refusal retry was exhausted", {
+    super("Anthropic refused the request", {
       code: "LLM_REFUSAL_EXHAUSTED",
     });
     if (stopDetails !== undefined) {
@@ -1098,6 +1100,7 @@ export class LLMRefusalError extends LLMError {
 }
 
 type AnthropicCallState = {
+  allowRetries: boolean;
   refusalRetries: number;
   statusRetries: number;
   usage: LLMUsage;
@@ -1145,12 +1148,16 @@ async function runWithAnthropicTransportRetries(
       });
       const stopReasonClassification = classifyLlmStopReason(response.stop_reason);
       if (stopReasonClassification.kind !== "refusal") return response;
-      // Each refused response carries its own account of why. The retried one goes out with the
-      // retry event and the one that exhausts the allowance rides on the error.
-      // What the stream itself delivered is the provider's statement about this response, and it
-      // wins over whatever the accumulated message holds.
+      // The stream's own details win over the SDK's accumulated message. A named category is a
+      // policy decision on this request, so surface it directly on the terminal error.
       const stopDetails = progress.streamedStopDetails ?? readLlmRefusalStopDetails(response);
-      if (options.callState.refusalRetries >= 1) throw new LLMRefusalError(stopDetails);
+      if (
+        stopDetails?.category ||
+        !options.callState.allowRetries ||
+        options.callState.refusalRetries >= 1
+      ) {
+        throw new LLMRefusalError(stopDetails);
+      }
       options.signal?.throwIfAborted();
       options.callState.refusalRetries += 1;
       options.onRetry?.({
@@ -1162,6 +1169,8 @@ async function runWithAnthropicTransportRetries(
       });
       continue;
     } catch (error) {
+      if (!options.callState.allowRetries) throw error;
+
       // The SHALLOWEST typed transport verdict in the cause chain decides.
       // LLM_CONNECTION_FAILED is itself a retry verdict and must never
       // re-enter retries, even when a deeper cause carries a stall-class code.
@@ -2351,7 +2360,12 @@ export class AnthropicLLMClient implements LLMClient {
       if (error instanceof LLMRefusalError) throw error;
       rethrowRetryableLlmTransportErrorAtTopLevel(error);
 
-      if (!retrying && this.auth?.kind === "oauth" && isAuthenticationFailure(error)) {
+      if (
+        callState.allowRetries &&
+        !retrying &&
+        this.auth?.kind === "oauth" &&
+        isAuthenticationFailure(error)
+      ) {
         try {
           await this.refreshOauthClient();
         } catch (authError) {
@@ -2563,7 +2577,12 @@ export class AnthropicLLMClient implements LLMClient {
       if (error instanceof LLMRefusalError) throw error;
       rethrowRetryableLlmTransportErrorAtTopLevel(error);
 
-      if (!retrying && this.auth?.kind === "oauth" && isAuthenticationFailure(error)) {
+      if (
+        callState.allowRetries &&
+        !retrying &&
+        this.auth?.kind === "oauth" &&
+        isAuthenticationFailure(error)
+      ) {
         try {
           await this.refreshOauthClient();
         } catch (authError) {
@@ -2818,6 +2837,7 @@ export class AnthropicLLMClient implements LLMClient {
     run: (state: AnthropicCallState, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const state: AnthropicCallState = {
+      allowRetries: options.singleAttempt !== true,
       refusalRetries: 0,
       statusRetries: 0,
       usage: { input_tokens: 0, output_tokens: 0 },

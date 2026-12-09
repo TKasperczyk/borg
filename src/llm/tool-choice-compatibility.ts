@@ -90,6 +90,7 @@ export function translateForcedToolUse<Response>(args: {
     | "signal"
     | "onToolChoiceTranslated"
     | "outputLimitRepairBudget"
+    | "singleAttempt"
   >;
   provider?: "anthropic" | "openai";
   send: (context: {
@@ -133,7 +134,7 @@ export function translateForcedToolUse<Response>(args: {
       if (cut && options.outputLimitRepairBudget !== undefined) {
         options.outputLimitRepairBudget.enforceLimit = true;
       }
-      if (args.hasToolUse(first)) return first;
+      if (options.singleAttempt === true || args.hasToolUse(first)) return first;
       if (
         options.outputLimitRepairBudget !== undefined &&
         (cut ||

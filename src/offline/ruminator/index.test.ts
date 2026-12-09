@@ -31,12 +31,14 @@ import {
 import {
   RUMINATOR_DUPLICATE_TOOL,
   RUMINATOR_SYSTEM_PROMPT,
+  RUMINATOR_TOOL,
   RuminatorProcess,
+  parseResolutionResponse,
   ruminatorPlanSchema,
   unwrapTensionParameterScaffolding,
 } from "./index.js";
 
-const RUMINATOR_TOOL_NAME = "EmitRuminatorDecisions";
+const RUMINATOR_TOOL_NAME = RUMINATOR_TOOL.name;
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
 type OfflineTestHarnessOptions = NonNullable<Parameters<typeof createOfflineTestHarnessBase>[0]>;
@@ -98,7 +100,7 @@ function createRuminatorResponse(input: {
 }
 
 function createStillOpenRuminatorResponse(input: {
-  reasoning: string;
+  evidence_status: string;
   tensions: string[];
   connected_open_question_ids?: string[];
 }) {
@@ -113,7 +115,7 @@ function createStillOpenRuminatorResponse(input: {
         name: RUMINATOR_TOOL_NAME,
         input: {
           outcome: "still_open",
-          reasoning: input.reasoning,
+          evidence_status: input.evidence_status,
           tensions: input.tensions,
           connected_open_question_ids: input.connected_open_question_ids ?? [],
         },
@@ -422,10 +424,30 @@ describe("RuminatorProcess", () => {
     }
   });
 
-  it("persists still-open deliberations and renders recent rumination history", async () => {
+  it("requires evidence_status on the still-open branch", () => {
+    const outcome = "still_open";
+    const evidenceStatus = "I have timing evidence. A dated ownership record would settle it.";
+    expect(RUMINATOR_TOOL.inputSchema.properties).toHaveProperty("evidence_status");
+    expect(RUMINATOR_TOOL.inputSchema.properties).not.toHaveProperty("reasoning");
+    expect(() => parseResolutionResponse({ outcome, reasoning: evidenceStatus })).toThrow(
+      "evidence_status",
+    );
+    expect(parseResolutionResponse({ outcome, evidence_status: evidenceStatus })).toEqual({
+      outcome,
+      evidence_status: evidenceStatus,
+      tensions: [],
+      connected_open_question_ids: [],
+    });
+  });
+
+  it("stores an evidence status as a note and renders the earlier note", async () => {
     const clock = new FixedClock(3_000_000);
     const questionText = "What still explains the Atlas rollout tension?";
     const connectedQuestionText = "Is rollout ownership still unresolved?";
+    const earlierNote = "Earlier I saw timing as the live tension.";
+    const evidenceStatus =
+      "I have evidence for the rollout dates. Ownership remains open. A dated assignment would settle it.";
+    const tension = "Timing is documented and ownership remains unresolved.";
     const tracer = new CaptureTracer();
     const invalidConnectedOpenQuestionId = createOpenQuestionId();
     const llm = new FakeLLMClient();
@@ -478,18 +500,15 @@ describe("RuminatorProcess", () => {
       await harness.openQuestionsRepository.waitForPendingEmbeddings();
       llm.pushResponse(
         createStillOpenRuminatorResponse({
-          reasoning:
-            "The fresh evidence narrows the rollout tension, but it does not yet settle whether scheduling or ownership is the main cause.",
-          tensions: [
-            "Scheduling evidence points one way while ownership evidence remains unresolved.",
-          ],
+          evidence_status: evidenceStatus,
+          tensions: [tension],
           connected_open_question_ids: [connected.id, invalidConnectedOpenQuestionId],
         }),
       );
       llm.pushResponse(createDuplicateJudgmentResponse([]));
       harness.openQuestionsRepository.recordRumination({
         open_question_id: question.id,
-        note: "Earlier I saw timing as the live tension.",
+        note: earlierNote,
         tensions: ["Timing was visible, ownership was not."],
         evidence_episode_ids: [episode.id],
         source_process: "test",
@@ -501,11 +520,21 @@ describe("RuminatorProcess", () => {
       const prompt = String(llm.requests[0]?.messages[0]?.content ?? "");
 
       expect(llm.requests[0]?.system).toBe(RUMINATOR_SYSTEM_PROMPT);
+      expect(RUMINATOR_SYSTEM_PROMPT).toContain(
+        "When a question remains open, I give a short first-person evidence status.",
+      );
+      expect(prompt).toContain(
+        "I choose outcome=still_open when the question remains open and put a short first-person summary in evidence_status.",
+      );
+      expect(prompt).toContain(
+        "I report what the supplied evidence supports, which tensions remain open, and what observable evidence would settle the question.",
+      );
       expect(prompt).toContain("Connected open-question candidates:");
       expect(prompt).toContain(connected.id);
       expect(prompt).toContain("Is rollout ownership still unresolved?");
       expect(prompt).not.toContain(invalidConnectedOpenQuestionId);
-      expect(prompt).toContain("Earlier I saw timing as the live tension.");
+      expect(prompt).toContain("Earlier rumination status notes -- the 1 most recent of the 1");
+      expect(prompt).toContain(earlierNote);
       expect(prompt).toContain("disclosure_class=self_private");
       expect(plan.items).toEqual(
         expect.arrayContaining([
@@ -513,11 +542,8 @@ describe("RuminatorProcess", () => {
             action: "mark_unresolved",
             question_id: question.id,
             next_unresolved_rumination_ticks: 1,
-            rumination_note:
-              "The fresh evidence narrows the rollout tension, but it does not yet settle whether scheduling or ownership is the main cause.",
-            tensions: [
-              "Scheduling evidence points one way while ownership evidence remains unresolved.",
-            ],
+            rumination_note: evidenceStatus,
+            tensions: [tension],
             evidence_episode_ids: [episode.id],
             connected_open_question_ids: [connected.id, invalidConnectedOpenQuestionId],
           }),
@@ -535,8 +561,8 @@ describe("RuminatorProcess", () => {
         limit: 5,
       });
       expect(ruminations.map((rumination) => rumination.note)).toEqual([
-        "The fresh evidence narrows the rollout tension, but it does not yet settle whether scheduling or ownership is the main cause.",
-        "Earlier I saw timing as the live tension.",
+        evidenceStatus,
+        earlierNote,
       ]);
       expect(ruminations[0]).toMatchObject({
         connected_open_question_ids: [connected.id],
@@ -593,7 +619,10 @@ describe("RuminatorProcess", () => {
           {
             id: "toolu_1",
             name: RUMINATOR_TOOL_NAME,
-            input: { outcome: "still_open", reasoning: "I need more evidence to settle this." },
+            input: {
+              outcome: "still_open",
+              evidence_status: "I need more evidence to settle this.",
+            },
           },
         ],
       });
@@ -707,7 +736,7 @@ describe("RuminatorProcess", () => {
         registry: harness.registry,
       });
       const invalidResponse = {
-        ...createStillOpenRuminatorResponse({ reasoning: "Unused", tensions: [] }),
+        ...createStillOpenRuminatorResponse({ evidence_status: "Unused", tensions: [] }),
         tool_calls: [{ id: "toolu_invalid", name: RUMINATOR_TOOL_NAME, input: {} }],
       };
       let emitInvalidPayload = repair;
@@ -795,7 +824,7 @@ describe("RuminatorProcess", () => {
         createEpisodeFixture({ created_at: clock.now() - 1, significance: 0.95 }, [1, 0, 0, 0]),
       );
       call.mockResolvedValue(
-        createStillOpenRuminatorResponse({ reasoning: "まだ考えています", tensions: [] }),
+        createStillOpenRuminatorResponse({ evidence_status: "まだ考えています", tensions: [] }),
       );
       const completed = await process.plan(harness.createContext());
       expect(completed.scheduling.selected_question_ids).toContain(question.id);
@@ -984,7 +1013,8 @@ describe("RuminatorProcess", () => {
               name: RUMINATOR_TOOL_NAME,
               input: {
                 outcome: "still_open",
-                reasoning: "The evidence narrows the tension but does not settle the question.",
+                evidence_status:
+                  "The evidence narrows the tension but does not settle the question.",
                 tensions,
                 connected_open_question_ids: [],
               },
@@ -1071,7 +1101,7 @@ describe("RuminatorProcess", () => {
     async ({ tensions, expectedTensions, expectedDrop }) => {
       const clock = new FixedClock(3_000_000);
       const questionText = "What still explains the Atlas rollout tension?";
-      const reasoningText = "The evidence narrows the tension but does not settle the question.";
+      const evidenceStatus = "The evidence narrows the tension but does not settle the question.";
       const warn = vi.fn();
       const llm = new FakeLLMClient();
       const harness = await createOfflineTestHarness({
@@ -1121,7 +1151,7 @@ describe("RuminatorProcess", () => {
               name: RUMINATOR_TOOL_NAME,
               input: {
                 outcome: "still_open",
-                reasoning: reasoningText,
+                evidence_status: evidenceStatus,
                 tensions,
                 connected_open_question_ids: [],
               },
@@ -1144,7 +1174,7 @@ describe("RuminatorProcess", () => {
             expect.objectContaining({
               action: "mark_unresolved",
               question_id: question.id,
-              rumination_note: reasoningText,
+              rumination_note: evidenceStatus,
               tensions: expectedTensions,
             }),
           ]),
@@ -1163,7 +1193,7 @@ describe("RuminatorProcess", () => {
             `tension scaffolding dropped: 1; rumination_ids=${stored?.id}; open_question_ids=${question.id}`,
           ]),
         );
-        expect(stored?.note).toBe(reasoningText);
+        expect(stored?.note).toBe(evidenceStatus);
         expect(stored?.tensions).toEqual(expectedTensions);
         expect(harness.openQuestionsRepository.get(question.id)).toMatchObject({
           status: "open",
@@ -1177,10 +1207,10 @@ describe("RuminatorProcess", () => {
 
   it.each([
     {
-      label: "a parameter delimiter at the start of reasoning",
+      label: "a parameter delimiter at the start of an evidence status",
       toolInput: {
         outcome: "still_open",
-        reasoning: '<parameter name="reasoning">synthetic reasoning</parameter>',
+        evidence_status: '<parameter name="evidence_status">synthetic status</parameter>',
         tensions: ["Synthetic tension"],
         connected_open_question_ids: [],
       },
@@ -2027,7 +2057,7 @@ describe("RuminatorProcess", () => {
       clock.advance(100_000);
       llm.pushResponse(
         createStillOpenRuminatorResponse({
-          reasoning: "The evidence narrows the tension but does not settle it.",
+          evidence_status: "The evidence narrows the tension but does not settle it.",
           tensions: ["The threshold is close but the evidence is not in."],
         }),
       );
@@ -2111,7 +2141,7 @@ describe("RuminatorProcess", () => {
       clock.advance(100_000);
       llm.pushResponse(
         createStillOpenRuminatorResponse({
-          reasoning: "The evidence narrows the tension but does not settle it.",
+          evidence_status: "The evidence narrows the tension but does not settle it.",
           tensions: ["The tail is shown but the record is longer."],
         }),
       );
@@ -2123,7 +2153,7 @@ describe("RuminatorProcess", () => {
       // neither can drift from what the reader is actually holding.
       expect(prompt).toContain('"recorded_rumination_notes":5');
       expect(prompt).toContain("the 3 most recent of the 5 recorded on this question");
-      expect(prompt).toContain("unshown rather than absent");
+      expect(prompt).toContain("The rest are in the store.");
       expect(prompt).toContain("a merge runs two such lines through one record");
       expect(prompt).toContain("Atlas tail note 4");
       expect(prompt).toContain("Atlas tail note 2");

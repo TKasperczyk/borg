@@ -16,6 +16,7 @@
     "scripts/similarity-distributions/**/*.ts",
     "scripts/legacy-residue-report*.ts",
     "scripts/legacy-residue/**/*.ts",
+    "scripts/ruminator-single-call-check.ts",
     "scripts/replay-overseer.ts"
   ],
   "exclude": ["node_modules", "dist"]
