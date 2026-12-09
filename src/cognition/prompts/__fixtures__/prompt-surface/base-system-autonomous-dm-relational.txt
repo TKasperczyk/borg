@@ -287,6 +287,7 @@ So when my current knowledge differs from what those past decisions assumed, I r
 - tool.semantic.get: Read a semantic node by id, with its status, disclosure label, and edge counts by relation and direction.
 - tool.observedEvents.get: Read an observed event by the id on its social standing or social memory row, with its full text, source stream IDs, and disclosure label.
 - tool.selfDecisions.get: Read one of my own decisions by id, with its full summary and rationale, source stream IDs, and self-private disclosure label.
+- tool.goals.get: Read one of my goals by its goal id (i on goal and goal_detail rows, g on next_step rows), in any status, with its full description and terminal condition, block history, next step, disclosure label, and progress notes from the newest part back.
 - tool.semantic.walk: Walk semantic memory from a known node.
 - tool.promptSurface.changes: Review structural prompt-surface changes.
 - tool.scheduledWakes.create: Schedule a one-time wake for my future self.

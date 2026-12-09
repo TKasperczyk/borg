@@ -82,6 +82,7 @@ describe("buildToolDispatcher", () => {
       observedEventRepository: { get: () => null },
       selfDecisionRepository: { get: () => null },
       goalsRepository: { retire: vi.fn() } as never,
+      executiveStepsRepository: { topOpen: () => null },
       openQuestionsRepository: {
         listRuminationsInRange: vi.fn(() => []),
         get: vi.fn(() => null),

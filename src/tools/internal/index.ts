@@ -6,6 +6,7 @@ export { createStreamListTool } from "./stream-list.js";
 export { createEpisodicSearchTool } from "./episodic-search.js";
 export { createGoalsRetireTool } from "./goals-retire.js";
 export { createGoalsBlockTool, createGoalsUnblockTool } from "./goals-block.js";
+export { createGoalsGetTool } from "./goals-get.js";
 export { createIdentityEventsListForCognitionTool } from "./identity-events-list.js";
 export { createJournalAppendTool } from "./journal-append.js";
 export { createObservedEventGetTool } from "./observed-event-get.js";

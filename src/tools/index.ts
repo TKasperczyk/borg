@@ -19,6 +19,7 @@ export {
   createGoalsRetireTool,
   createGoalsBlockTool,
   createGoalsUnblockTool,
+  createGoalsGetTool,
   createIdentityEventsListForCognitionTool,
   createJournalAppendTool,
   createObservedEventGetTool,

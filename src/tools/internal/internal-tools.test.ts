@@ -30,6 +30,12 @@ import {
 } from "../../stream/index.js";
 import { SourceStreamAudienceDisclosureResolver } from "../../memory/common/index.js";
 import {
+  memoryDisclosureLabelMetadata,
+  relationshipPrivateMemoryDisclosureLabel,
+} from "../../memory/common/disclosure-label.js";
+import { resolveFinalizerNonTerminalTools } from "../../cognition/deliberation/autonomous-finalizer-tools.js";
+import { toWellFormedUtf16 } from "../../util/utf16-boundary.js";
+import {
   ToolDispatcher,
   createCommitmentsListTool,
   createEpisodicSearchTool,
@@ -42,6 +48,7 @@ import { ManualClock } from "../../util/clock.js";
 import { SessionsRepository } from "../../sessions/index.js";
 import { AutonomousOutboundPolicy } from "../../outbound/index.js";
 import { createOutboundPostTool } from "./outbound-post.js";
+import { GOAL_GET_TOOL_NAME, GOAL_PROGRESS_NOTES_PAGE_CHARS } from "./goals-get.js";
 import { SEMANTIC_GET_TOOL_NAME } from "./semantic-get.js";
 import { STREAM_LIST_TOOL_NAME } from "./stream-list.js";
 import type { ToolDispatchCall } from "../dispatcher.js";
@@ -51,11 +58,13 @@ import {
   createConsolidationFamilyId,
   createEntityId,
   createEpisodeId,
+  createGoalId,
   createScheduledWakeId,
   createSemanticNodeId,
   createSessionId,
   createStreamEntryId,
   type SessionId,
+  type StreamEntryId,
 } from "../../util/ids.js";
 
 const TYPESCRIPT_DEBUG_CONTEXT_KEY = deriveProceduralContextKey({
@@ -134,6 +143,7 @@ function createHarnessToolDispatcher(
     observedEventRepository: { get: () => null },
     selfDecisionRepository: harness.selfDecisionRepository,
     goalsRepository: harness.goalsRepository,
+    executiveStepsRepository: harness.executiveStepsRepository,
     openQuestionsRepository: harness.openQuestionsRepository,
     identityService: harness.identityService,
     skillRepository: harness.skillRepository,
@@ -1235,6 +1245,244 @@ describe("internal tools", () => {
       ).toMatchObject({
         ok: true,
         output: { steps: [{ node: { id: supporter.id }, edgePath: [{ id: supportingEdge.id }] }] },
+      });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("reads a goal in any status by id with its full row, sources, block state, next step and disclosure label", async () => {
+    const harness = await createOfflineTestHarness();
+    try {
+      const { goalsRepository, executiveStepsRepository, clock } = harness;
+      const provenance = { kind: "manual" } as const;
+      const audience = createEntityId();
+      const counterparty = createEntityId();
+      const description = "合成の目標。".repeat(60) + " هدف تجريبي.";
+      const terminalCondition = "完了の条件。".repeat(60);
+      const progressNotes = "最初の記録。";
+      const targetAt = clock.now() + 86_400_000;
+      const sourceText = "目標の出所となった発言。";
+      const source = await new StreamWriter({
+        dataDir: harness.tempDir,
+        sessionId: createSessionId(),
+        entryIndex: new StreamEntryIndexRepository({ db: harness.db, dataDir: harness.tempDir }),
+        clock,
+      }).append({ kind: "user_msg", content: sourceText });
+      const addGoal = (text: string, sourceStreamEntryIds?: readonly StreamEntryId[]) =>
+        goalsRepository.add({
+          description: text,
+          terminalCondition,
+          priority: 7,
+          targetAt,
+          audienceEntityId: audience,
+          counterpartyEntityId: counterparty,
+          progressNotes,
+          provenance,
+          sourceStreamEntryIds,
+        });
+      const goal = addGoal(description, [source.id]);
+      executiveStepsRepository.add({
+        goalId: goal.id,
+        description: "待機中の手順。",
+        kind: "think",
+        dueAt: clock.now() + 1_000,
+        provenance,
+      });
+      const doing = executiveStepsRepository.add({
+        goalId: goal.id,
+        description: "進行中の手順。".repeat(50),
+        kind: "act",
+        status: "doing",
+        provenance,
+      });
+      const blockReason = "試しましたが、まだ利用できません。";
+      const blocked = goalsRepository.block(
+        addGoal("止まった目標。").id,
+        {
+          blocker: { kind: "until", until: clock.now() + 3_600_000 },
+          attempt_status: "attempted_unavailable",
+          reason: blockReason,
+        },
+        provenance,
+      );
+      const retired = (["done", "abandoned", "superseded"] as const).map((disposition) => {
+        const result = goalsRepository.retire(
+          addGoal(`${disposition} の目標。`).id,
+          "合成の理由",
+          provenance,
+          disposition,
+        );
+        if (result.status !== "applied") throw new Error("fixture goal was not retired");
+        return result.goal;
+      });
+      const label = memoryDisclosureLabelMetadata(
+        relationshipPrivateMemoryDisclosureLabel([audience]),
+      );
+      const createdAt = new Date(goal.created_at).toISOString();
+      const dispatcher = createHarnessToolDispatcher(harness);
+      const read = async (input: unknown, origin: ToolDispatchCall["origin"]) => {
+        const result = await dispatcher.dispatch({
+          toolName: GOAL_GET_TOOL_NAME,
+          input,
+          origin,
+          sessionId: createSessionId(),
+          audienceEntityId: createEntityId(),
+        });
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+        return (result as { output: unknown }).output;
+      };
+
+      expect(await read({ goal_id: goal.id }, "deliberator")).toEqual({
+        goal: {
+          id: goal.id,
+          record_version: 1,
+          status: "active",
+          description,
+          terminal_condition: terminalCondition,
+          priority: 7,
+          created_at: createdAt,
+          last_progress_ts: createdAt,
+          target_at: new Date(targetAt).toISOString(),
+          target_assigned_at: createdAt,
+          counterparty_entity_id: counterparty,
+          owner_entity_id: null,
+          audience_entity_id: audience,
+          source_stream_entry_ids: [source.id],
+          block: null,
+          block_history: [],
+          next_step: {
+            id: doing.id,
+            kind: "act",
+            status: "doing",
+            description: doing.description,
+            due_at: null,
+            last_attempt_ts: null,
+            disclosure: expect.stringContaining("relationship_private"),
+            disclosure_label: label,
+          },
+          progress_notes: progressNotes,
+          progress_notes_total_chars: progressNotes.length,
+          progress_notes_next_cursor: null,
+          disclosure: expect.stringContaining("relationship_private"),
+          disclosure_label: label,
+        },
+      });
+      expect(await read({ goal_id: blocked.id }, "autonomous")).toMatchObject({
+        goal: {
+          status: "blocked",
+          block: { reason: blockReason, unblocked_at: null },
+          block_history: [{ reason: blockReason, unblocked_at: null }],
+          disclosure_label: label,
+        },
+      });
+      for (const [index, goalRecord] of retired.entries()) {
+        expect(
+          await read({ goal_id: goalRecord.id }, index % 2 === 0 ? "autonomous" : "deliberator"),
+        ).toMatchObject({
+          goal: {
+            id: goalRecord.id,
+            record_version: goalRecord.record_version,
+            status: goalRecord.status,
+            terminal_condition: terminalCondition,
+            source_stream_entry_ids: [],
+            progress_notes: goalRecord.progress_notes,
+            next_step: null,
+            disclosure_label: label,
+          },
+        });
+      }
+      expect(
+        await dispatcher.dispatch({
+          toolName: "tool.stream.get",
+          input: { stream_entry_id: source.id },
+          origin: "deliberator",
+          sessionId: createSessionId(),
+        }),
+      ).toMatchObject({ ok: true, output: { entry: { id: source.id, text: sourceText } } });
+      for (const origin of ["autonomous", "deliberator"] as const) {
+        expect(await read({ goal_id: createGoalId() }, origin)).toEqual({ goal: null });
+      }
+      for (const turnOrigin of ["user", "autonomous"] as const) {
+        expect(
+          resolveFinalizerNonTerminalTools({ dispatcher, turnOrigin }).map((tool) => tool.name),
+        ).toContain(GOAL_GET_TOOL_NAME);
+      }
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("pages a goal's progress notes from the newest part back", async () => {
+    const harness = await createOfflineTestHarness();
+    try {
+      const provenance = { kind: "manual" } as const;
+      const addGoal = (progressNotes: string | null) =>
+        harness.goalsRepository.add({
+          description: "記録の目標。",
+          priority: 1,
+          progressNotes,
+          provenance,
+        });
+      const dispatcher = createHarnessToolDispatcher(harness);
+      type NotesPage = {
+        progress_notes: string | null;
+        progress_notes_total_chars: number;
+        progress_notes_next_cursor: number | null;
+      };
+      const readNotes = async (goalId: string, cursor?: number): Promise<NotesPage> => {
+        const result = await dispatcher.dispatch({
+          toolName: GOAL_GET_TOOL_NAME,
+          input: {
+            goal_id: goalId,
+            ...(cursor === undefined ? {} : { progress_notes_cursor: cursor }),
+          },
+          origin: "autonomous",
+          sessionId: DEFAULT_SESSION_ID,
+        });
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+        return (result as { output: { goal: NotesPage } }).output.goal;
+      };
+      const readAll = async (goalId: string, notes: string) => {
+        const pages: NotesPage[] = [];
+        let cursor: number | undefined;
+        do {
+          const page = await readNotes(goalId, cursor);
+          expect(page.progress_notes_total_chars).toBe(notes.length);
+          expect(page.progress_notes!.length).toBeLessThanOrEqual(GOAL_PROGRESS_NOTES_PAGE_CHARS);
+          expect(page.progress_notes).toBe(
+            notes.slice(page.progress_notes_next_cursor ?? 0, cursor ?? notes.length),
+          );
+          expect(page.progress_notes).toBe(toWellFormedUtf16(page.progress_notes!));
+          pages.push(page);
+          cursor = page.progress_notes_next_cursor ?? undefined;
+        } while (cursor !== undefined);
+        expect(
+          pages
+            .map((page) => page.progress_notes)
+            .reverse()
+            .join(""),
+        ).toBe(notes);
+        return pages;
+      };
+
+      const log = Array.from(
+        { length: 900 },
+        (_, index) => `[${index}] 進捗の記録 تقدم ${index} 🧭`,
+      ).join("\n");
+      const logPages = await readAll(addGoal(log).id, log);
+      expect(logPages.length).toBeGreaterThan(2);
+      expect(logPages[0]!.progress_notes).toBe(log.slice(-GOAL_PROGRESS_NOTES_PAGE_CHARS));
+
+      // The first page's start falls inside an astral character and moves past it.
+      const astral = "🧭".repeat(3_000) + "x";
+      const astralPages = await readAll(addGoal(astral).id, astral);
+      expect(astralPages.map((page) => page.progress_notes_next_cursor)).toEqual([2_002, null]);
+
+      expect(await readNotes(addGoal(null).id)).toMatchObject({
+        progress_notes: null,
+        progress_notes_total_chars: 0,
+        progress_notes_next_cursor: null,
       });
     } finally {
       await harness.cleanup();

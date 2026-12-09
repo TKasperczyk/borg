@@ -50,6 +50,7 @@ function createHarnessToolDispatcher(
     observedEventRepository: { get: () => null },
     selfDecisionRepository: harness.selfDecisionRepository,
     goalsRepository: harness.goalsRepository,
+    executiveStepsRepository: harness.executiveStepsRepository,
     openQuestionsRepository: harness.openQuestionsRepository,
     identityService: harness.identityService,
     skillRepository: harness.skillRepository,

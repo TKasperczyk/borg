@@ -24,6 +24,7 @@ import type {
 import type { BorgDependencies } from "../borg/types.js";
 import type { ExecutiveStepsRepository } from "../executive/index.js";
 import { LIVE_TURN_READ_FINALIZER_TOOL_NAMES } from "./deliberation/autonomous-finalizer-tools.js";
+import { GOAL_GET_TOOL_NAME, GOAL_PROGRESS_NOTES_PAGE_CHARS } from "../tools/internal/goals-get.js";
 import { OBSERVED_EVENT_GET_TOOL_NAME } from "../tools/internal/observed-event-get.js";
 import { REFLECTION_INTERVAL_TOOL_NAMES } from "../tools/internal/reflection-interval.js";
 import { SELF_DECISION_GET_TOOL_NAME } from "../tools/internal/self-decision-get.js";
@@ -3747,6 +3748,73 @@ describe("TurnOrchestrator evidence ledger", () => {
             leaked_identifiers: expect.arrayContaining(identifiersInAnswer),
           }),
         );
+      } finally {
+        await borg.close();
+      }
+    },
+  );
+
+  it.each(["user", "autonomous"] as const)(
+    "opens a cut goal row by its page id on %s turns",
+    async (origin) => {
+      const tempDir = mkdtempSync(join(tmpdir(), "borg-goal-reader-"));
+      tempDirs.push(tempDir);
+      const llm = new FakeLLMClient();
+      const borg = await openTestBorg(tempDir, llm, new ManualClock(1_800_000_180_000), undefined, {
+        configOverrides: { deliberation: { finalizerSurfaceVariant: "compact" } },
+      });
+
+      try {
+        const { deps } = borg as unknown as { deps: BorgDependencies };
+        const description = "長い目標の説明。".repeat(80);
+        const terminalCondition = "完了の条件。".repeat(80);
+        const progressNotes = Array.from({ length: 600 }, (_, index) => `[${index}] 進捗。`).join(
+          "\n",
+        );
+        const goal = deps.goalsRepository.add({
+          description,
+          terminalCondition,
+          priority: 5,
+          progressNotes,
+          provenance: { kind: "manual" },
+        });
+        const call = {
+          id: "toolu_goal_read",
+          name: GOAL_GET_TOOL_NAME,
+          input: { goal_id: goal.id },
+        };
+        llm.pushResponse(createTurnPlanResponse());
+        llm.pushResponse(createFinalizerToolResponse(call));
+        llm.pushResponse(createEmitAnswerResponse("I read the goal."));
+        llm.pushResponse(createClosureResponseAuditResponse());
+        llm.pushResponse(createEmptyReflectionResponse());
+
+        const result = await borg.turn({
+          origin,
+          sessionId: createSessionId(),
+          audience: "Destination",
+          stakes: "high",
+          userMessage: "Review the goal.",
+        });
+        const planner = systemText(
+          llm.requests.find((request) => request.budget === "cognition-plan"),
+        );
+        expect(planner).toContain(`<goal_detail i="${goal.id}"`);
+        expect(planner).not.toContain(description);
+        expect(result.toolCalls.find((toolCall) => toolCall.callId === call.id)).toMatchObject({
+          name: GOAL_GET_TOOL_NAME,
+          ok: true,
+          output: {
+            goal: {
+              id: goal.id,
+              description,
+              terminal_condition: terminalCondition,
+              progress_notes: progressNotes.slice(-GOAL_PROGRESS_NOTES_PAGE_CHARS),
+              progress_notes_total_chars: progressNotes.length,
+              progress_notes_next_cursor: progressNotes.length - GOAL_PROGRESS_NOTES_PAGE_CHARS,
+            },
+          },
+        });
       } finally {
         await borg.close();
       }

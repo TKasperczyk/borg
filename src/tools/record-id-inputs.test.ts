@@ -28,6 +28,7 @@ const cases = [
   ["stream.get", { stream_entry_id: ids.stream_entry }, 1],
   ["observedEvents.get", { observed_event_id: ids.observed_event }, 1],
   ["selfDecisions.get", { decision_id: ids.self_decision }, 1],
+  ["goals.get", { goal_id: ids.goal }, 1],
   [
     "stream.list",
     {
@@ -219,7 +220,7 @@ describe("internal tool record ID boundary", () => {
     expect(changed.map((tool) => tool.name).sort()).toEqual(
       [...new Set(cases.map(([name]) => `tool.${name}`))].sort(),
     );
-    expect(changed.flatMap((tool) => tool.recordIdInputs!).length).toBe(27);
+    expect(changed.flatMap((tool) => tool.recordIdInputs!).length).toBe(28);
     const structuredOutput: ToolDefinition = {
       name: "EmitSyntheticReflection",
       description: "Synthetic structured reflection output.",

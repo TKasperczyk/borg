@@ -14,6 +14,7 @@ import type { Config } from "../config/index.js";
 import type { ToolDispatchCall } from "../tools/dispatcher.js";
 import type { TimeoutLoadSignals } from "../util/timeout-policy.js";
 import type { ScheduledWakesRepository } from "../autonomy/index.js";
+import type { ExecutiveStepsRepository } from "../executive/index.js";
 import type { PromptSurfaceHistoryRepository } from "../cognition/prompts/prompt-surface-history.js";
 import {
   combineMemoryDisclosureLabels,
@@ -36,7 +37,7 @@ import {
   type IdentityService,
 } from "../memory/identity/index.js";
 import type { SkillRepository } from "../memory/procedural/index.js";
-import type { GoalsRepository, OpenQuestionsRepository } from "../memory/self/index.js";
+import type { GoalRecord, GoalsRepository, OpenQuestionsRepository } from "../memory/self/index.js";
 import type { SelfDecisionRepository } from "../memory/self-decisions/index.js";
 import type { TrainOfThoughtRepository } from "../memory/train-of-thought/index.js";
 import {
@@ -72,6 +73,7 @@ import {
   createGoalsRetireTool,
   createGoalsBlockTool,
   createGoalsUnblockTool,
+  createGoalsGetTool,
   createIdentityEventsListForCognitionTool,
   createJournalAppendTool,
   createObservedEventGetTool,
@@ -110,6 +112,7 @@ export type BuildToolDispatcherOptions = {
   observedEventRepository: Pick<ObservedEventRepository, "get">;
   selfDecisionRepository: Pick<SelfDecisionRepository, "get">;
   goalsRepository: GoalsRepository;
+  executiveStepsRepository: Pick<ExecutiveStepsRepository, "topOpen">;
   openQuestionsRepository: OpenQuestionsRepository;
   identityService: IdentityService;
   skillRepository: SkillRepository;
@@ -214,6 +217,11 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
     tracer: options.budgetTracer,
   });
 
+  const disclosureLabelForGoal = (goal: GoalRecord) =>
+    options.sourceStreamAudienceDisclosureResolver
+      .resolveLabels({ goals: [goal] })
+      .goalLabelsById.get(goal.id) ?? goalMemoryDisclosureLabel(goal);
+
   toolDispatcher
     .register(
       createEpisodicGetTool({
@@ -259,6 +267,13 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
       }),
     )
     .register(createSelfDecisionGetTool({ selfDecisionRepository: options.selfDecisionRepository }))
+    .register(
+      createGoalsGetTool({
+        goalsRepository: options.goalsRepository,
+        executiveStepsRepository: options.executiveStepsRepository,
+        disclosureLabelForGoal,
+      }),
+    )
     .register(
       createEpisodicSearchTool({
         recordEvidenceReader: options.recordEvidenceReader,
@@ -428,28 +443,19 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
     .register(
       createGoalsRetireTool({
         goalsRepository: options.goalsRepository,
-        disclosureLabelForGoal: (goal) =>
-          options.sourceStreamAudienceDisclosureResolver
-            .resolveLabels({ goals: [goal] })
-            .goalLabelsById.get(goal.id) ?? goalMemoryDisclosureLabel(goal),
+        disclosureLabelForGoal,
       }),
     )
     .register(
       createGoalsBlockTool({
         goalsRepository: options.goalsRepository,
-        disclosureLabelForGoal: (goal) =>
-          options.sourceStreamAudienceDisclosureResolver
-            .resolveLabels({ goals: [goal] })
-            .goalLabelsById.get(goal.id) ?? goalMemoryDisclosureLabel(goal),
+        disclosureLabelForGoal,
       }),
     )
     .register(
       createGoalsUnblockTool({
         goalsRepository: options.goalsRepository,
-        disclosureLabelForGoal: (goal) =>
-          options.sourceStreamAudienceDisclosureResolver
-            .resolveLabels({ goals: [goal] })
-            .goalLabelsById.get(goal.id) ?? goalMemoryDisclosureLabel(goal),
+        disclosureLabelForGoal,
       }),
     )
     .register(
