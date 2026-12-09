@@ -43,6 +43,7 @@ import { estimatePromptTokens } from "../../../util/token-estimate.js";
 import { utf16SafePrefixEnd, utf16SafeSuffixStart } from "../../../util/utf16-boundary.js";
 import { renderAutonomousOutboundActionAvailabilitySection } from "../../../outbound/outbound-prompt.js";
 import {
+  autonomyTriggerGoalIds,
   formatAutonomyTriggerContext,
   renderAutonomyTriggerPresentation,
 } from "../../autonomy-trigger.js";
@@ -195,6 +196,8 @@ const PLANNER_GOAL_MEMBERSHIP_ORDER =
   "global_executive_score_desc_then_priority_desc_created_at_asc_id_asc";
 const PLANNER_GOAL_MEMBERSHIP_BUDGET_MARKER = "goal_index_not_enumerated_budget";
 const PLANNER_GOAL_EXPANDED_FIELD_CHARS = 240;
+// What a goal the wake names asks and when it closes; its log and score reason keep the default.
+const PLANNER_WAKE_GOAL_FIELD_CHARS = 4_000;
 const PLANNER_RECENT_GROWTH_LIMIT = 5;
 export const PLANNER_LIVED_EXPERIENCE_TARGET_TOKENS =
   4_000 +
@@ -539,18 +542,24 @@ function renderGoalIndexRows(
   return { rows, truncationCount };
 }
 
+function wakeGoalFieldBudget(wakeNamed: boolean): number {
+  return wakeNamed ? PLANNER_WAKE_GOAL_FIELD_CHARS : PLANNER_GOAL_EXPANDED_FIELD_CHARS;
+}
+
+function wakeGoalAttribute(wakeNamed: boolean): string {
+  return wakeNamed ? ' wake="true"' : "";
+}
+
 function renderExpandedGoalRow(
-  context: DeliberationContext,
   goal: SelfSnapshotGoal,
-  scoreById: ReadonlyMap<string, number>,
   candidateById: ReturnType<typeof goalCandidateById>,
   nowMs: number | undefined,
+  selected: boolean,
+  wakeNamed: boolean,
 ): { row: string; truncationCount: number } {
-  const description = headTailPlannerExcerpt(goal.description, PLANNER_GOAL_EXPANDED_FIELD_CHARS);
-  const terminal = headTailPlannerExcerpt(
-    goal.terminal_condition ?? "none",
-    PLANNER_GOAL_EXPANDED_FIELD_CHARS,
-  );
+  const fieldBudget = wakeGoalFieldBudget(wakeNamed);
+  const description = headTailPlannerExcerpt(goal.description, fieldBudget);
+  const terminal = headTailPlannerExcerpt(goal.terminal_condition ?? "none", fieldBudget);
   const progress = headTailPlannerExcerpt(
     goal.progress_notes ?? "none",
     PLANNER_GOAL_EXPANDED_FIELD_CHARS,
@@ -561,7 +570,7 @@ function renderExpandedGoalRow(
     PLANNER_GOAL_EXPANDED_FIELD_CHARS,
   );
   return {
-    row: `<goal_detail i="${escapeXmlAttribute(goal.id)}" s="${escapeXmlAttribute(goal.status)}"${(goal.block_history?.length ?? 0) === 0 && goal.status !== "blocked" ? "" : ` block_state="${escapeXmlSingleLineAttribute(goalDigestBlockStateText(goal, "detail"))}"`} sel="${context.executiveFocus?.selected_goal?.id === goal.id}" rv="${goal.record_version ?? "unknown"}" cat="${new Date(goal.created_at).toISOString()}" ca="${escapeXmlAttribute(relativeAge(goal.created_at, nowMs))}" pa="${escapeXmlAttribute(relativeAge(goal.last_progress_ts, nowMs))}" ta="${escapeXmlAttribute(relativeUntil(goal.target_at, nowMs))}" p="${goal.priority}" x="${(scoreById.get(goal.id) ?? 0).toFixed(4)}"${goal.counterparty_entity_id === null || goal.counterparty_entity_id === undefined ? "" : ` cp="${escapeXmlAttribute(goal.counterparty_entity_id)}"`} ${goalDisclosureAttributes(goal)} d="${escapeXmlSingleLineAttribute(description.text)}" tc="${escapeXmlSingleLineAttribute(terminal.text)}" pn="${escapeXmlSingleLineAttribute(progress.text)}"${candidate === undefined ? "" : ` sp="${candidate.components.priority.toFixed(4)}" sd="${candidate.components.deadline_pressure.toFixed(4)}" sc="${candidate.components.context_fit.toFixed(4)}" sdebt="${candidate.components.progress_debt.toFixed(4)}"`} er="${escapeXmlSingleLineAttribute(executiveReason.text)}" owner="${escapeXmlAttribute(goal.owner_entity_id ?? "none")}" audience="${escapeXmlAttribute(goal.audience_entity_id ?? "none")}" />`,
+    row: `<goal_detail i="${escapeXmlAttribute(goal.id)}" s="${escapeXmlAttribute(goal.status)}"${(goal.block_history?.length ?? 0) === 0 && goal.status !== "blocked" ? "" : ` block_state="${escapeXmlSingleLineAttribute(goalDigestBlockStateText(goal, "detail"))}"`} sel="${selected}"${wakeGoalAttribute(wakeNamed)} rv="${goal.record_version ?? "unknown"}" cat="${new Date(goal.created_at).toISOString()}" ca="${escapeXmlAttribute(relativeAge(goal.created_at, nowMs))}" pa="${escapeXmlAttribute(relativeAge(goal.last_progress_ts, nowMs))}" ta="${escapeXmlAttribute(relativeUntil(goal.target_at, nowMs))}" p="${goal.priority}" x="${(candidate?.score ?? 0).toFixed(4)}"${goal.counterparty_entity_id === null || goal.counterparty_entity_id === undefined ? "" : ` cp="${escapeXmlAttribute(goal.counterparty_entity_id)}"`} ${goalDisclosureAttributes(goal)} d="${escapeXmlSingleLineAttribute(description.text)}" tc="${escapeXmlSingleLineAttribute(terminal.text)}" pn="${escapeXmlSingleLineAttribute(progress.text)}"${candidate === undefined ? "" : ` sp="${candidate.components.priority.toFixed(4)}" sd="${candidate.components.deadline_pressure.toFixed(4)}" sc="${candidate.components.context_fit.toFixed(4)}" sdebt="${candidate.components.progress_debt.toFixed(4)}"`} er="${escapeXmlSingleLineAttribute(executiveReason.text)}" owner="${escapeXmlAttribute(goal.owner_entity_id ?? "none")}" audience="${escapeXmlAttribute(goal.audience_entity_id ?? "none")}" />`,
     truncationCount: [description, terminal, progress, executiveReason].filter(
       (entry) => entry.truncated,
     ).length,
@@ -571,12 +580,13 @@ function renderExpandedGoalRow(
 function renderExpandedGoalRows(
   context: DeliberationContext,
   goals: readonly SelfSnapshotGoal[],
-  scoreById: ReadonlyMap<string, number>,
   candidateById: ReturnType<typeof goalCandidateById>,
   nowMs: number | undefined,
+  wakeGoals: readonly SelfSnapshotGoal[],
 ): RenderedPlannerRows & {
   omissionCount: number;
   goalIds: SelfSnapshotGoal["id"][];
+  wakeGoalIds: ReadonlySet<SelfSnapshotGoal["id"]>;
   selectedGoalExpanded: boolean | null;
 } {
   const goalsById = new Map(goals.map((goal) => [goal.id, goal]));
@@ -594,6 +604,14 @@ function renderExpandedGoalRows(
     limit: PLANNER_GOAL_EXPANSION_LIMIT,
     selectedGoalId,
   });
+  const wakeGoalIds = new Set(wakeGoals.map((goal) => goal.id));
+  // A goal the wake names is expanded at any rank, even when the fitted index left it out.
+  for (const wakeGoal of wakeGoals) {
+    goalsById.set(wakeGoal.id, wakeGoal);
+    if (!expandedGoalIds.includes(wakeGoal.id)) {
+      expandedGoalIds.push(wakeGoal.id);
+    }
+  }
   const rows: string[] = [];
   let truncationCount = 0;
 
@@ -602,7 +620,13 @@ function renderExpandedGoalRows(
     if (goal === undefined) {
       continue;
     }
-    const rendered = renderExpandedGoalRow(context, goal, scoreById, candidateById, nowMs);
+    const rendered = renderExpandedGoalRow(
+      goal,
+      candidateById,
+      nowMs,
+      goalId === selectedGoalId,
+      wakeGoalIds.has(goalId),
+    );
     truncationCount += rendered.truncationCount;
     rows.push(rendered.row);
   }
@@ -610,8 +634,9 @@ function renderExpandedGoalRows(
   return {
     rows,
     truncationCount,
-    omissionCount: Math.max(0, rankedCandidateIds.length - rows.length),
+    omissionCount: rankedCandidateIds.filter((goalId) => !expandedGoalIds.includes(goalId)).length,
     goalIds: expandedGoalIds,
+    wakeGoalIds,
     selectedGoalExpanded: selectedGoalId === null ? null : expandedGoalIds.includes(selectedGoalId),
   };
 }
@@ -620,6 +645,7 @@ function renderExecutiveNextSteps(
   context: DeliberationContext,
   expandedGoalIds: readonly SelfSnapshotGoal["id"][],
   nowMs: number | undefined,
+  wakeGoalIds: ReadonlySet<SelfSnapshotGoal["id"]>,
 ): RenderedPlannerRows & { omissionCount: number } {
   const candidateSteps = context.executiveFocus?.candidate_steps;
   const topOpenSteps =
@@ -637,10 +663,11 @@ function renderExecutiveNextSteps(
     if (nextStep === undefined) {
       continue;
     }
-    const excerpt = headTailPlannerExcerpt(nextStep.description, PLANNER_GOAL_EXPANDED_FIELD_CHARS);
+    const wakeNamed = wakeGoalIds.has(goalId);
+    const excerpt = headTailPlannerExcerpt(nextStep.description, wakeGoalFieldBudget(wakeNamed));
     truncationCount += excerpt.truncated ? 1 : 0;
     rows.push(
-      `<next_step i="${escapeXmlAttribute(nextStep.id)}" g="${escapeXmlAttribute(nextStep.goal_id)}" sel="${selectedGoalId === goalId}" k="${escapeXmlAttribute(nextStep.kind)}" s="${escapeXmlAttribute(nextStep.status)}" due="${escapeXmlAttribute(relativeUntil(nextStep.due_at, nowMs))}" attempt="${escapeXmlAttribute(relativeAge(nextStep.last_attempt_ts, nowMs))}" ${compactDisclosureAttributes(disclosureFromMetadata(nextStep.disclosure_label, selfPrivateMemoryDisclosureLabel()))} d="${escapeXmlSingleLineAttribute(excerpt.text)}" />`,
+      `<next_step i="${escapeXmlAttribute(nextStep.id)}" g="${escapeXmlAttribute(nextStep.goal_id)}" sel="${selectedGoalId === goalId}"${wakeGoalAttribute(wakeNamed)} k="${escapeXmlAttribute(nextStep.kind)}" s="${escapeXmlAttribute(nextStep.status)}" due="${escapeXmlAttribute(relativeUntil(nextStep.due_at, nowMs))}" attempt="${escapeXmlAttribute(relativeAge(nextStep.last_attempt_ts, nowMs))}" ${compactDisclosureAttributes(disclosureFromMetadata(nextStep.disclosure_label, selfPrivateMemoryDisclosureLabel()))} d="${escapeXmlSingleLineAttribute(excerpt.text)}" />`,
     );
   }
 
@@ -651,7 +678,10 @@ function renderExecutiveNextSteps(
   };
 }
 
-export function renderGoalDigest(context: DeliberationContext): RenderedPlannerSection {
+export function renderGoalDigest(
+  context: DeliberationContext,
+  wakeGoalIds: readonly SelfSnapshotGoal["id"][] = [],
+): RenderedPlannerSection {
   const nowMs = promptTimestamp(context);
   const scoreById = goalScoreById(context);
   const candidateById = goalCandidateById(context);
@@ -668,6 +698,7 @@ export function renderGoalDigest(context: DeliberationContext): RenderedPlannerS
   const renderAtBudget = (
     descriptionExcerptBudget: number,
     includedGoals: readonly SelfSnapshotGoal[] = goals,
+    wakeGoals: readonly SelfSnapshotGoal[] = [],
   ) => {
     const indexOmissionCount = goals.length - includedGoals.length;
     const goalIndex = renderGoalIndexRows(
@@ -680,22 +711,40 @@ export function renderGoalDigest(context: DeliberationContext): RenderedPlannerS
     const expandedGoals = renderExpandedGoalRows(
       context,
       includedGoals,
-      scoreById,
       candidateById,
       nowMs,
+      wakeGoals,
     );
-    const executiveNextSteps = renderExecutiveNextSteps(context, expandedGoals.goalIds, nowMs);
+    const executiveNextSteps = renderExecutiveNextSteps(
+      context,
+      expandedGoals.goalIds,
+      nowMs,
+      expandedGoals.wakeGoalIds,
+    );
     const membershipBudgetAttribute =
       indexOmissionCount === 0
         ? ""
         : ` ${PLANNER_GOAL_MEMBERSHIP_BUDGET_MARKER}="${indexOmissionCount}"`;
+    const wakePage = wakeGoals.length > 0;
+    const wakeGoalBudgetAttribute = wakePage
+      ? ` wake_goal_field_excerpt_budget_chars="${PLANNER_WAKE_GOAL_FIELD_CHARS}"`
+      : "";
+    const expandedMembershipInterpretation = wakePage
+      ? "Expanded rows are the highest-scored retained members plus the selected goal at any rank, plus each goal this wake's trigger names (wake=true) at any rank, whether or not its index row was retained; disclosure never filters membership."
+      : "Expanded rows are the highest-scored retained members plus the selected goal at any rank; disclosure never filters membership.";
+    const expandedFieldBudgetLegend = wakePage
+      ? "The excerpt is sized by a character budget, printed as field_excerpt_budget_chars on top_global_candidates_expanded and covering d, tc, pn and er alike, except on rows marked wake=true. wake=true marks a goal in this snapshot that this wake's trigger names - its primary goal or a secondary_due_goals row - and on its goal_detail row d and tc, and d of its next_step row, are sized instead by wake_goal_field_excerpt_budget_chars on this digest, while pn and er keep the default. wake=true says nothing about sel, which keeps the meaning given in score_basis: a goal this wake names can carry sel=false while another goal carries sel=true. Each budget is spent on the whole excerpt including the marker that announces the cut."
+      : "The excerpt is sized by a character budget, printed as field_excerpt_budget_chars on top_global_candidates_expanded and covering d, tc, pn and er alike, and that budget is spent on the whole excerpt including the marker that announces the cut.";
+    const digestBudgetLegend = wakePage
+      ? "The block is fitted to target_tokens before the wake=true text is added: the fit prices every excerpt at its default budget and gives goal_detail and next_step rows only to the goals that ranking and the selected goal expand; the larger wake=true excerpts, and the rows of a named goal that expansion left out, come after the fit, so this block can run past target_tokens."
+      : "target_tokens prices the whole block: prose, rows, steps, counts, and markers.";
 
     return {
       text: [
-        `<borg_planner_goal_digest complete_membership="${indexOmissionCount === 0}" rows_total="${goals.length}" goal_index_rows_rendered="${includedGoals.length}" membership_order="${PLANNER_GOAL_MEMBERSHIP_ORDER}" target_tokens="${PLANNER_GOAL_TARGET_TOKENS}" focus_threshold="${context.executiveFocus === undefined || context.executiveFocus === null ? "none" : context.executiveFocus.threshold.toFixed(4)}" progress_debt_stale_ms="${context.executiveFocus?.score_basis?.progress_debt_stale_ms ?? "none"}"${membershipBudgetAttribute}>`,
-        `  <interpretation>Budgeted global goal snapshot. Membership fields say whether all rows_total index members appear and identify any exact ranked suffix omitted. The upstream snapshot is status-scoped; statuses_present names retained statuses, so absence may originate upstream or at this budget. Status and ages compare across rows. Expanded rows are the highest-scored retained members plus the selected goal at any rank; disclosure never filters membership.</interpretation>`,
+        `<borg_planner_goal_digest complete_membership="${indexOmissionCount === 0}" rows_total="${goals.length}" goal_index_rows_rendered="${includedGoals.length}" membership_order="${PLANNER_GOAL_MEMBERSHIP_ORDER}" target_tokens="${PLANNER_GOAL_TARGET_TOKENS}"${wakeGoalBudgetAttribute} focus_threshold="${context.executiveFocus === undefined || context.executiveFocus === null ? "none" : context.executiveFocus.threshold.toFixed(4)}" progress_debt_stale_ms="${context.executiveFocus?.score_basis?.progress_debt_stale_ms ?? "none"}"${membershipBudgetAttribute}>`,
+        `  <interpretation>Budgeted global goal snapshot. Membership fields say whether all rows_total index members appear and identify any exact ranked suffix omitted. The upstream snapshot is status-scoped; statuses_present names retained statuses, so absence may originate upstream or at this budget. Status and ages compare across rows. ${expandedMembershipInterpretation}</interpretation>`,
         "  <score_basis>x = 0.35*sp + 0.30*sd + 0.20*sc + 0.15*sdebt, clamped to [0,1]. sel=true means top x at or above focus_threshold, or that an autonomy trigger named the goal outright, in which case x did not decide it. sp is priority over the highest active priority. sd is 0 without a target, ramps as ta nears, and pins at 1.00 once ta is past. sdebt is the age at pa (or ca where no progress note exists) divided by the staleness window printed as progress_debt_stale_ms on this tag, clamped to 1.00 once the age exceeds that window: it rises with unblocked clock time and falls when a progress note is written, so a row already past the window reads 1.00 and stays there whatever its real age. sc is a cosine between the goal's stored vector and one embedding of this turn's context text - cognition input, perception entities, plus the autonomy payload on a triggered turn - recomputed from scratch each turn with nothing carried forward, so it tracks the wording in front of you and not accumulated attention. These are turn-selection scores. Inside an autonomy trigger payload sc is embedded against that payload alone, while sdebt uses this same progress_debt_stale_ms denominator. The separate executive-focus staleness cadence controls when the stale lane is eligible to wake; it does not rescale progress debt. Thus sc can differ across score_context values, while sdebt for the same goal and instant has one denominator.</score_basis>",
-        "  <field_legend>goal: i=id, s=status, ca=created_age, pa=last_progress_age, ta=target_rel, p=priority, x=global_executive_score, cp=counterparty_entity_id (absent means no counterparty recorded: either none was named, or the row was written before the field existed (compare cat with 2026-09-04T16:32Z)), dc=disclosure_class, oa=origin_audience, pt=private_to, pub=public_to, d=description. cp is the participant the responsibility runs toward, not an owner or audience. goal_detail adds sel=selected, rv=record_version, cat=created_at, tc=terminal_condition, pn=progress_notes, sp/sd/sc/sdebt=score priority/deadline_pressure/context_fit/progress_debt, er=executive_reason, owner=owner_entity_id, audience=audience_entity_id. rv counts writes to the row rather than edits to one field, though some writes leave it unchanged, and is a count, not a time: goals carry no last-written stamp, so no attribute here reports when the row last changed. rv-1 exceeding the row's non-create identity events marks a write that left no audit event. That comparison's other term is not on this page: no attribute here counts a row's identity events, and no reader offered to me inside a turn returns them, so rv can raise the question and never settle it alone. Those events carry the whole prior row, so a pn entry a later write replaced survives in them, out of reach from this page rather than gone. pn is an append-ordered log, not a current note: oldest entry first, so pa dates its tail and never its head. It is also an excerpt and not the log - a head slice and a tail slice of one text column that on an established goal runs to thousands of characters - so a long log has no middle here at all, and an entry missing from pn is not evidence it was never written. Appending is a habit of the writers that reach this field rather than a property the field enforces: every write replaces the whole column, the online turn reflector on user and autonomous turns and the retire verb replace it with the old text plus one line, and the operator progress writer replaces it with the single note it was handed. The reflector appends only when its own structured judgment says the turn made concrete movement; an emission alone does not write progress. So an entry can be rewritten or dropped by a write from outside a turn, nothing in the row marks that this happened, and rv counts such a write exactly as it counts an append. The excerpt is sized by a character budget, printed as field_excerpt_budget_chars on top_global_candidates_expanded and covering d, tc, pn and er alike, and that budget is spent on the whole excerpt including the marker that announces the cut. So the rendered= figure inside the marker is the budget less the marker's own length and never reaches it, and because the marker carries three numbers whose digit widths differ between rows, two rows can print different rendered= values under one unchanged budget: rendered= cannot be read back as the budget. The budget is a fixed size rather than a share, so a longer log earns no more of this page than a short one and the fraction of it reaching you falls as it grows. The one-line index rows carry a d of their own, sized against a separate, smaller, dynamically selected budget printed as description_excerpt_budget_chars on goal_index. A cut there uses a mechanical head+tail [ELIDED] marker with no rendered= figure, so its width cannot be read or compared through the expanded row marker. A budget printed on one container governs that container alone, so a number matching it elsewhere is a different budget that happens to agree. next_step: i=id, g=goal_id, sel=selected, k=kind, s=status, due=due_rel, attempt=last_attempt_age, dc/oa/pt/pub=disclosure label, d=description. The lane follows top_global_candidates_expanded membership and order: one top open step per expanded candidate that has one, doing before queued then by due date; sel=true marks the selected goal if present. executive_next_step_omitted_count at scope=expanded_candidates_top_open counts open steps beyond those per-goal tops. Steps of goals outside the expansion are not queried and remain uncounted. membership_order declares global executive score descending, then priority descending, created_at ascending, and id ascending. target_tokens prices the whole block: prose, rows, steps, counts, and markers. complete_membership=true means every rows_total goal has an index row. Otherwise goal_index_not_enumerated_budget=N, the marker total=N, and goal_index omitted_count=N all name the exact rank-ordered suffix excluded by the whole-block token budget. The status draw that decides which goals reach the snapshot runs before this index, so these fields report nothing about goals that draw left out.</field_legend>",
+        `  <field_legend>goal: i=id, s=status, ca=created_age, pa=last_progress_age, ta=target_rel, p=priority, x=global_executive_score, cp=counterparty_entity_id (absent means no counterparty recorded: either none was named, or the row was written before the field existed (compare cat with 2026-09-04T16:32Z)), dc=disclosure_class, oa=origin_audience, pt=private_to, pub=public_to, d=description. cp is the participant the responsibility runs toward, not an owner or audience. goal_detail adds sel=selected, rv=record_version, cat=created_at, tc=terminal_condition, pn=progress_notes, sp/sd/sc/sdebt=score priority/deadline_pressure/context_fit/progress_debt, er=executive_reason, owner=owner_entity_id, audience=audience_entity_id. rv counts writes to the row rather than edits to one field, though some writes leave it unchanged, and is a count, not a time: goals carry no last-written stamp, so no attribute here reports when the row last changed. rv-1 exceeding the row's non-create identity events marks a write that left no audit event. That comparison's other term is not on this page: no attribute here counts a row's identity events, and no reader offered to me inside a turn returns them, so rv can raise the question and never settle it alone. Those events carry the whole prior row, so a pn entry a later write replaced survives in them, out of reach from this page rather than gone. pn is an append-ordered log, not a current note: oldest entry first, so pa dates its tail and never its head. It is also an excerpt and not the log - a head slice and a tail slice of one text column that on an established goal runs to thousands of characters - so a long log has no middle here at all, and an entry missing from pn is not evidence it was never written. Appending is a habit of the writers that reach this field rather than a property the field enforces: every write replaces the whole column, the online turn reflector on user and autonomous turns and the retire verb replace it with the old text plus one line, and the operator progress writer replaces it with the single note it was handed. The reflector appends only when its own structured judgment says the turn made concrete movement; an emission alone does not write progress. So an entry can be rewritten or dropped by a write from outside a turn, nothing in the row marks that this happened, and rv counts such a write exactly as it counts an append. ${expandedFieldBudgetLegend} So the rendered= figure inside the marker is the budget less the marker's own length and never reaches it, and because the marker carries three numbers whose digit widths differ between rows, two rows can print different rendered= values under one unchanged budget: rendered= cannot be read back as the budget. The budget is a fixed size rather than a share, so a longer log earns no more of this page than a short one and the fraction of it reaching you falls as it grows. The one-line index rows carry a d of their own, sized against a separate, smaller, dynamically selected budget printed as description_excerpt_budget_chars on goal_index. A cut there uses a mechanical head+tail [ELIDED] marker with no rendered= figure, so its width cannot be read or compared through the expanded row marker. A budget printed on one container governs that container alone, so a number matching it elsewhere is a different budget that happens to agree. next_step: i=id, g=goal_id, sel=selected, k=kind, s=status, due=due_rel, attempt=last_attempt_age, dc/oa/pt/pub=disclosure label, d=description. The lane follows top_global_candidates_expanded membership and order: one top open step per expanded candidate that has one, doing before queued then by due date; sel=true marks the selected goal if present. executive_next_step_omitted_count at scope=expanded_candidates_top_open counts open steps beyond those per-goal tops. Steps of goals outside the expansion are not queried and remain uncounted. membership_order declares global executive score descending, then priority descending, created_at ascending, and id ascending. ${digestBudgetLegend} complete_membership=true means every rows_total goal has an index row. Otherwise goal_index_not_enumerated_budget=N, the marker total=N, and goal_index omitted_count=N all name the exact rank-ordered suffix excluded by the whole-block token budget. The status draw that decides which goals reach the snapshot runs before this index, so these fields report nothing about goals that draw left out.</field_legend>`,
         ...(goals.some((goal) => goal.status === "blocked" || (goal.block_history?.length ?? 0) > 0)
           ? [
               "  <block_state_legend>block_state: block is the current block with its reason and disclosure label, once per row (null if none). block_history lists the other intervals: blocked_at/unblocked_at pairs in goal rows, full records in goal_detail rows. A pair says only that the interval existed; its reasons, release reasons, handles and labels are not in goal rows. They are in a goal_detail row when the goal has one, and other sections of a page that carry the goal, or a wake payload for it, may show them under their own budgets. legacy_unknown means blocker, attempt and start were not recorded; manual release is required. Absent means no history recorded. Blocked goals remain recalled and unscored, without scheduling pressure. Known intervals pause sdebt after real progress and sd after target_assigned_at; null assignment stays unknown. Actual progress and target dates stay unchanged.</block_state_legend>",
@@ -719,7 +768,9 @@ export function renderGoalDigest(context: DeliberationContext): RenderedPlannerS
         "</borg_planner_goal_digest>",
       ].join("\n"),
       rowCount: goalIndex.rows.length + expandedGoals.rows.length + executiveNextSteps.rows.length,
-      shownGoalIds: includedGoals.map((goal) => goal.id),
+      descriptionExcerptBudget,
+      includedGoals,
+      expandedGoalIds: expandedGoals.goalIds,
       truncationCount:
         goalIndex.truncationCount +
         expandedGoals.truncationCount +
@@ -779,8 +830,20 @@ export function renderGoalDigest(context: DeliberationContext): RenderedPlannerS
     }
   }
 
+  // Fit with the default excerpts first so wake detail cannot displace index rows.
+  const goalById = new Map(goals.map((goal) => [goal.id, goal]));
+  const wakeGoals = wakeGoalIds.flatMap((goalId) => {
+    const goal = goalById.get(goalId);
+    return goal === undefined ? [] : [goal];
+  });
+  if (wakeGoals.length > 0) {
+    rendered = renderAtBudget(rendered.descriptionExcerptBudget, rendered.includedGoals, wakeGoals);
+  }
+
   return section("goal_index", rendered.text, {
-    shownGoalIds: rendered.shownGoalIds,
+    shownGoalIds: [
+      ...new Set([...rendered.includedGoals.map((goal) => goal.id), ...rendered.expandedGoalIds]),
+    ],
     rowCount: rendered.rowCount,
     truncationCount: rendered.truncationCount,
     omissionCount: rendered.omissionCount,
@@ -2650,10 +2713,13 @@ export function buildCompactPlannerSystemPrompt(
   input: BuildCompactPlannerSystemPromptInput,
 ): CompactPlannerSystemPrompt {
   const staticSections = [renderStaticHead(input.staticPrefix)];
+  const trigger = input.context.autonomyTrigger;
+  const wakeGoalIds =
+    trigger === null || trigger === undefined ? [] : autonomyTriggerGoalIds(trigger.payload);
   const durableSections = [
     section("untrusted_data_preamble", UNTRUSTED_DATA_PREAMBLE),
     renderSelfPatternDigest(input.context),
-    renderGoalDigest(input.context),
+    renderGoalDigest(input.context, wakeGoalIds),
     renderCommitmentDigest(input.context),
   ];
   const turnSections = [

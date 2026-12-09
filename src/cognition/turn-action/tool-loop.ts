@@ -35,9 +35,8 @@ import type { JsonValue } from "../../util/json-value.js";
 import { serializeJsonValue } from "../../util/json-value.js";
 
 const DEFAULT_MAX_ITERATIONS = 5;
-const DEFAULT_MAX_TOOL_CALLS_PER_ITERATION = 3;
+const DEFAULT_MAX_TOOL_CALLS_PER_ITERATION = 5;
 const AUTONOMOUS_MAX_ITERATIONS = 8;
-const AUTONOMOUS_MAX_TOOL_CALLS_PER_ITERATION = 5;
 export const AUTONOMOUS_TOOL_LOOP_WALL_CLOCK_BUDGET_MS =
   2 * DEFAULT_DELIBERATION_PLAN_CALL_TIMEOUT_MS;
 export const AUTONOMOUS_TOOL_LOOP_TOOL_ROUND_BUDGET_MS =
@@ -319,10 +318,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
     options.maxIterations ??
     (options.origin === "autonomous" ? AUTONOMOUS_MAX_ITERATIONS : DEFAULT_MAX_ITERATIONS);
   const maxToolCallsPerIteration =
-    options.maxToolCallsPerIteration ??
-    (options.origin === "autonomous"
-      ? AUTONOMOUS_MAX_TOOL_CALLS_PER_ITERATION
-      : DEFAULT_MAX_TOOL_CALLS_PER_ITERATION);
+    options.maxToolCallsPerIteration ?? DEFAULT_MAX_TOOL_CALLS_PER_ITERATION;
   const wallClock = options.clock ?? new SystemClock();
   const loopStartedAt = wallClock.now();
   const autonomousToolRoundDeadline = loopStartedAt + AUTONOMOUS_TOOL_LOOP_TOOL_ROUND_BUDGET_MS;

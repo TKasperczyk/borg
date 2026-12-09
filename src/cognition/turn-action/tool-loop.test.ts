@@ -1399,7 +1399,7 @@ describe("executeToolLoop", () => {
     expect(llm.converseRequests[8]?.tools).toBeUndefined();
   });
 
-  it("dispatches five autonomous calls in one round and skips the sixth", async () => {
+  it.each(["deliberator", "autonomous"] as const)("caps %s rounds at five", async (origin) => {
     const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
     tempDirs.push(tempDir);
     const clock = new ManualClock(3_000);
@@ -1407,9 +1407,9 @@ describe("executeToolLoop", () => {
     const invoked: number[] = [];
     const tool: ToolDefinition = {
       name: "tool.test.five-call-boundary",
-      description: "Record one autonomous per-round action.",
-      allowedOrigins: ["autonomous"],
-      writeScope: "write",
+      description: "Read one record by its ordinal.",
+      allowedOrigins: [origin],
+      writeScope: "read",
       inputSchema: z.object({ ordinal: z.number().int().positive() }).strict(),
       outputSchema: z.object({ ordinal: z.number().int().positive() }).strict(),
       async invoke(input: { ordinal: number }) {
@@ -1418,16 +1418,15 @@ describe("executeToolLoop", () => {
       },
     };
     dispatcher.register(tool);
+    const limit = 5;
+    const batch = Array.from({ length: limit + 1 }, (_, index) => ({
+      type: "tool_use" as const,
+      id: `toolu_call_${index + 1}`,
+      name: tool.name,
+      input: { ordinal: index + 1 },
+    }));
     const llm = new FakeLLMClient({
-      responses: [
-        Array.from({ length: 6 }, (_, index) => ({
-          type: "tool_use" as const,
-          id: `toolu_call_${index + 1}`,
-          name: tool.name,
-          input: { ordinal: index + 1 },
-        })),
-        "continued after the capped round",
-      ],
+      responses: [batch, "continued after the capped round"],
     });
 
     const result = await executeToolLoop({
@@ -1437,17 +1436,24 @@ describe("executeToolLoop", () => {
       model: "fake",
       initialMessages: baseMessages(),
       tools: [tool],
-      origin: "autonomous",
+      origin,
       budget: "test",
       clock,
     });
 
-    expect(invoked).toEqual([1, 2, 3, 4, 5]);
-    expect(result.toolCallsMade).toHaveLength(6);
-    expect(result.toolCallsMade.slice(0, 5).every((call) => call.ok)).toBe(true);
-    expect(result.toolCallsMade[5]).toMatchObject({
-      callId: "toolu_call_6",
+    const droppedId = batch[limit]!.id;
+    expect(invoked).toEqual(batch.slice(0, limit).map((call) => call.input.ordinal));
+    expect(result.toolCallsMade).toHaveLength(batch.length);
+    expect(result.toolCallsMade.slice(0, limit).every((call) => call.ok)).toBe(true);
+    expect(result.toolCallsMade[limit]).toMatchObject({
+      callId: droppedId,
       ok: false,
+    });
+    expect(llm.converseRequests[1]?.messages.at(-1)?.content).toContainEqual({
+      type: "tool_result",
+      tool_use_id: droppedId,
+      content: `Skipped because this turn allows at most ${limit} tool calls per iteration.`,
+      is_error: true,
     });
   });
 

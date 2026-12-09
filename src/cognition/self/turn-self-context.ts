@@ -23,7 +23,7 @@ import {
 import type { MemoryDisclosureLabel } from "../../retrieval/recall-context.js";
 import type { Clock } from "../../util/clock.js";
 import { goalIdHelpers, type EntityId, type GoalId, type SessionId } from "../../util/ids.js";
-import type { AutonomyTriggerContext } from "../autonomy-trigger.js";
+import { autonomyTriggerGoalIds, type AutonomyTriggerContext } from "../autonomy-trigger.js";
 import {
   memoryDisclosureLabelFromMetadata,
   memoryDisclosurePayloadFields,
@@ -282,12 +282,23 @@ export class TurnSelfContextBuilder {
       primaryGoalId: executiveFocus.selected_goal?.id ?? null,
     });
     const selectedGoalId = executiveFocus.selected_goal?.id ?? null;
-    const expandedCandidateGoalIds = expandedExecutiveCandidateGoalIds({
-      candidates: executiveFocus.candidates,
-      eligibleGoalIds: new Set(selfSnapshot.goals.map((goal) => goal.id)),
-      limit: PLANNER_GOAL_EXPANSION_LIMIT,
-      selectedGoalId,
-    });
+    const eligibleGoalIds = new Set(selfSnapshot.goals.map((goal) => goal.id));
+    // The planner expands every goal the wake names, so their steps are read with the candidates'.
+    const wakeGoalIds =
+      input.autonomyTrigger === null || input.autonomyTrigger === undefined
+        ? []
+        : autonomyTriggerGoalIds(input.autonomyTrigger.payload);
+    const expandedCandidateGoalIds = [
+      ...new Set([
+        ...expandedExecutiveCandidateGoalIds({
+          candidates: executiveFocus.candidates,
+          eligibleGoalIds,
+          limit: PLANNER_GOAL_EXPANSION_LIMIT,
+          selectedGoalId,
+        }),
+        ...wakeGoalIds.filter((goalId) => eligibleGoalIds.has(goalId)),
+      ]),
+    ];
     const topOpenByGoalId = new Map(
       this.options.executiveStepsRepository
         .topOpenForGoals(expandedCandidateGoalIds)

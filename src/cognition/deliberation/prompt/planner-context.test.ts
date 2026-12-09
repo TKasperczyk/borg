@@ -57,6 +57,9 @@ import {
 } from "./planner-context.js";
 
 const NOW_MS = Date.UTC(2026, 7, 13, 0, 0, 0);
+const GOAL_DIGEST_TAG = "borg_planner_goal_digest";
+const GOAL_INDEX_TAG = "goal_index";
+const GOAL_WAKE_EVENT_ID = "synthetic-goal-wake";
 
 function goal(description: string, overrides: Partial<SelfSnapshotGoal> = {}): SelfSnapshotGoal {
   return {
@@ -1895,39 +1898,54 @@ describe("compact planner context", () => {
   });
 
   it("drops only a ranked goal-index suffix and includes that remainder in trace omissions", () => {
-    const goals = Array.from({ length: 300 }, (_, index) =>
-      goal(`GOAL_${index}_${"&".repeat(1_000)}`, {
-        priority: 300 - index,
-        created_at: NOW_MS - (300 - index) * 1_000,
-        terminal_condition: "&".repeat(1_000),
-        progress_notes: "&".repeat(1_000),
+    const goalCount = 300;
+    const longField = "&".repeat(1_000);
+    const goals = Array.from({ length: goalCount }, (_, index) =>
+      goal(`GOAL_${index}_${longField}`, {
+        priority: goalCount - index,
+        created_at: NOW_MS - (goalCount - index) * 1_000,
+        terminal_condition: longField,
+        progress_notes: longField,
       }),
     );
     const candidates = goals.map((candidate, index) => ({
       goal_id: candidate.id,
       goal: candidate,
-      score: 300 - index,
+      score: goalCount - index,
       components: { priority: 1, deadline_pressure: 1, context_fit: 1, progress_debt: 1 },
-      reason: "&".repeat(1_000),
+      reason: longField,
     }));
-    const planner = build(
-      context({
-        selfSnapshot: { values: [], goals, traits: [] },
-        executiveFocus: {
-          selected_goal: goals[0]!,
-          selected_score: candidates[0]!,
-          candidates,
-          threshold: 0,
-          score_basis: {
-            score_context: "turn_selection" as const,
-            deadline_lookahead_ms: 1,
-            progress_debt_stale_ms: 1,
-          },
+    const selected = goals.at(-1)!;
+    const step = {
+      id: createExecutiveStepId(),
+      goal_id: selected.id,
+      description: "s".repeat(20_000),
+      status: "doing" as const,
+      kind: "think" as const,
+      due_at: null,
+      last_attempt_ts: null,
+      created_at: NOW_MS,
+      updated_at: NOW_MS,
+      provenance: { kind: "manual" as const },
+    };
+    const input = context({
+      selfSnapshot: { values: [], goals, traits: [] },
+      executiveFocus: {
+        selected_goal: selected,
+        selected_score: candidates.at(-1)!,
+        next_step: step,
+        candidates,
+        threshold: 0,
+        score_basis: {
+          score_context: "turn_selection",
+          deadline_lookahead_ms: 1,
+          progress_debt_stale_ms: 1,
         },
-      }),
-    );
-    const block = taggedBlock(allSystemText(planner), "borg_planner_goal_digest");
-    const indexBlock = taggedBlock(block, "goal_index");
+      },
+    });
+    const planner = build(input);
+    const block = taggedBlock(allSystemText(planner), GOAL_DIGEST_TAG);
+    const indexBlock = taggedBlock(block, GOAL_INDEX_TAG);
     const renderedIds = [...indexBlock.matchAll(/<goal i="([^"]+)"/g)].map((match) => match[1]);
     const omittedIndexCount = goals.length - renderedIds.length;
     const expandedBlock = taggedBlock(block, "top_global_candidates_expanded");
@@ -1950,6 +1968,40 @@ describe("compact planner context", () => {
       omissionCount: omittedIndexCount + expandedOmissionCount,
     });
     expect(planner.traceSummary.sections.goal_index?.estimatedTokens).toBeLessThanOrEqual(
+      PLANNER_GOAL_TARGET_TOKENS,
+    );
+
+    const wake = build({
+      ...input,
+      turnOrigin: "autonomous",
+      autonomyTrigger: {
+        source_name: "goal_followup_due",
+        source_type: "trigger",
+        event_id: GOAL_WAKE_EVENT_ID,
+        sort_ts: NOW_MS,
+        payload: { selected_goal_id: selected.id },
+      },
+    });
+    const wakeText = allSystemText(wake);
+    const wakeBudget = Number(
+      / wake_goal_field_excerpt_budget_chars="(\d+)"/.exec(
+        taggedBlock(wakeText, GOAL_DIGEST_TAG),
+      )?.[1],
+    );
+    const stepExcerpt = headTailPlannerExcerpt(step.description, wakeBudget);
+    expect(wakeBudget).toBeGreaterThan(0);
+    expect(taggedBlock(wakeText, GOAL_INDEX_TAG)).toBe(indexBlock);
+    expect(wake.shownGoalIds).toEqual([...renderedIds, selected.id]);
+    expect(wakeText).toContain(`<goal_detail i="${selected.id}" s="active" sel="true" wake="true"`);
+    expect(wakeText).toContain(
+      `<next_step i="${step.id}" g="${selected.id}" sel="true" wake="true"`,
+    );
+    expect(wakeText).toContain(`d="${stepExcerpt.text}"`);
+    expect(wake.traceSummary.sections.goal_index).toMatchObject({
+      rowCount: renderedIds.length + 6,
+      omissionCount: omittedIndexCount + expandedOmissionCount,
+    });
+    expect(wake.traceSummary.sections.goal_index?.estimatedTokens).toBeGreaterThan(
       PLANNER_GOAL_TARGET_TOKENS,
     );
   });
@@ -2376,6 +2428,228 @@ describe("compact planner context", () => {
     expect(text.match(/<goal /g)).toHaveLength(goals.length);
     expect(text).toContain("<omitted_count>0</omitted_count>");
     expect(text).toContain("complete_membership=true means every rows_total goal has an index row");
+  });
+
+  describe("goals the wake names", () => {
+    const description = "Work through the named part of the plan. ".repeat(30);
+    const terminal = "Close once every named part holds. ".repeat(12);
+    const progress = "A previous progress note.\n".repeat(2_000);
+    const reason = "A long executive reason for this score. ".repeat(10);
+    const stepDescription = "Check one remaining part of the task. ".repeat(12);
+    const goals = Array.from({ length: 7 }, (_, index) =>
+      goal(`${index} ${description}`, {
+        terminal_condition: `${index} ${terminal}`,
+        progress_notes: progress,
+      }),
+    );
+    const candidates = goals.map((entry, index) => ({
+      goal_id: entry.id,
+      goal: entry,
+      score: 1 - index / 10,
+      components: { priority: 1, deadline_pressure: 1, context_fit: 1, progress_debt: 1 },
+      reason,
+    }));
+    // Every goal carries a top open step; the planner renders those of the goals it expands.
+    const steps = goals.map((entry, index) => ({
+      id: createExecutiveStepId(),
+      goal_id: entry.id,
+      description: `${index} ${stepDescription}`,
+      status: "queued" as const,
+      kind: "think" as const,
+      due_at: null,
+      last_attempt_ts: null,
+      created_at: NOW_MS,
+      updated_at: NOW_MS,
+      provenance: { kind: "manual" as const },
+    }));
+    const selected = goals[0]!;
+    const input = context({
+      turnOrigin: "autonomous",
+      selfSnapshot: { values: [], goals, traits: [] },
+      executiveFocus: {
+        selected_goal: selected,
+        selected_score: candidates[0]!,
+        next_step: steps[0]!,
+        candidate_steps: { top_open_steps: steps, omitted_open_step_count: 0 },
+        candidates,
+        threshold: 0,
+        score_basis: {
+          score_context: "turn_selection",
+          deadline_lookahead_ms: 1,
+          progress_debt_stale_ms: 1,
+        },
+      },
+    });
+    const wakeInput = (
+      sourceName: string,
+      payload: Record<string, unknown>,
+    ): DeliberationContext => ({
+      ...input,
+      autonomyTrigger: {
+        source_name: sourceName,
+        source_type: "trigger",
+        event_id: GOAL_WAKE_EVENT_ID,
+        sort_ts: NOW_MS,
+        payload,
+      },
+    });
+    const digestOf = (planner: ReturnType<typeof build>) =>
+      taggedBlock(allSystemText(planner), GOAL_DIGEST_TAG);
+    const detailRowsOf = (digest: string) => digest.match(/<goal_detail [^\n]+/g) ?? [];
+    const stepRowsOf = (digest: string) => digest.match(/<next_step [^\n]+/g) ?? [];
+    const detailGoalId = (row: string) => /<goal_detail i="([^"]+)"/.exec(row)?.[1];
+    const stepGoalId = (row: string) => / g="([^"]+)"/.exec(row)?.[1];
+    const expandedOmissionCount = (digest: string) =>
+      Number(
+        /<omitted_count>(\d+)<\/omitted_count>/.exec(
+          taggedBlock(digest, "top_global_candidates_expanded"),
+        )?.[1],
+      );
+    const baseline = build(input);
+    const baselineDigest = digestOf(baseline);
+    const baselineDetails = detailRowsOf(baselineDigest);
+    const baselineSteps = stepRowsOf(baselineDigest);
+    const baselineSection = baseline.traceSummary.sections.goal_index!;
+    const defaultProgress = / pn="[^"]*"/.exec(baselineDetails[0]!)![0];
+    const defaultReason = / er="[^"]*"/.exec(baselineDetails[0]!)![0];
+
+    function expectWakeRender(
+      wake: DeliberationContext,
+      named: readonly SelfSnapshotGoal[],
+    ): { planner: ReturnType<typeof build>; digest: string; detailIds: string[] } {
+      const planner = build(wake);
+      const digest = digestOf(planner);
+      const details = detailRowsOf(digest);
+      const stepRows = stepRowsOf(digest);
+      const namedIds = new Set<string>(named.map((entry) => entry.id));
+      const unnamed = (goalId: string | undefined) => goalId === undefined || !namedIds.has(goalId);
+
+      expect(digest).toContain(" wake_goal_field_excerpt_budget_chars=");
+      expect(digest).toContain("wake=true says nothing about sel");
+      expect(taggedBlock(digest, GOAL_INDEX_TAG)).toBe(taggedBlock(baselineDigest, GOAL_INDEX_TAG));
+      expect(details.filter((row) => unnamed(detailGoalId(row)))).toEqual(
+        baselineDetails.filter((row) => unnamed(detailGoalId(row))),
+      );
+      expect(stepRows.filter((row) => unnamed(stepGoalId(row)))).toEqual(
+        baselineSteps.filter((row) => unnamed(stepGoalId(row))),
+      );
+      for (const entry of named) {
+        const rows = details.filter((row) => detailGoalId(row) === entry.id);
+        const step = steps.find((candidate) => candidate.goal_id === entry.id)!;
+        const sel = entry.id === selected.id;
+
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toContain(
+          `<goal_detail i="${entry.id}" s="active" sel="${sel}" wake="true" rv=`,
+        );
+        expect(rows[0]).toContain(
+          `d="${entry.description}" tc="${entry.terminal_condition}"${defaultProgress}`,
+        );
+        expect(rows[0]).toContain(defaultReason);
+        expect(stepRows.filter((row) => stepGoalId(row) === entry.id)).toEqual([
+          expect.stringContaining(
+            `<next_step i="${step.id}" g="${entry.id}" sel="${sel}" wake="true" k=`,
+          ),
+        ]);
+        expect(stepRows.find((row) => stepGoalId(row) === entry.id)).toContain(
+          `d="${step.description}"`,
+        );
+      }
+
+      return {
+        planner,
+        digest,
+        detailIds: details.map((row) => detailGoalId(row)!),
+      };
+    }
+
+    it("renders pages without a goal the wake names exactly as before", () => {
+      expect(baselineDetails.map(detailGoalId)).toEqual(goals.slice(0, 4).map((entry) => entry.id));
+      expect(defaultProgress).toContain("[ELIDED ");
+      expect(defaultReason).toContain("[ELIDED ");
+      expect(baselineDigest).not.toContain('wake="true"');
+      expect(baselineDigest).not.toContain("wake_goal_field_excerpt_budget_chars");
+
+      for (const wake of [
+        wakeInput("scheduled_reflection", { interval_ms: 60_000 }),
+        wakeInput("executive_focus_due", {
+          reason: "goal_stale",
+          selected_goal_id: createGoalId(),
+        }),
+      ]) {
+        const planner = build(wake);
+
+        expect(digestOf(planner)).toBe(baselineDigest);
+        expect(planner.traceSummary.sections.goal_index).toEqual(baselineSection);
+      }
+    });
+
+    it("expands the goal a stale-goal wake names when the focus selection is another goal", () => {
+      const named = goals[5]!;
+      const wake = wakeInput("executive_focus_due", {
+        reason: "goal_stale",
+        selected_goal_id: named.id,
+        selected_goal: { id: named.id, description: named.description },
+      });
+      const { planner, digest, detailIds } = expectWakeRender(wake, [named]);
+
+      expect(detailIds).toEqual([...baselineDetails.map(detailGoalId), named.id]);
+      expect(digest).toContain('rows="5" selected_goal_expanded="true"');
+      expect(expandedOmissionCount(digest)).toBe(expandedOmissionCount(baselineDigest) - 1);
+      expect(planner.shownGoalIds).toEqual(baseline.shownGoalIds);
+      expect(planner.traceSummary.sections.goal_index).toMatchObject({
+        rowCount: baselineSection.rowCount + 2,
+        truncationCount: baselineSection.truncationCount + 2,
+        omissionCount: baselineSection.omissionCount - 1,
+      });
+      // The finalizer's copy of the digest is not given the wake's goals.
+      expect(renderGoalDigest(wake).text).toBe(baselineDigest);
+    });
+
+    it("widens the followup goal's own rows when the wake names the selected goal", () => {
+      const wake = wakeInput("goal_followup_due", {
+        selected_goal_id: selected.id,
+        selected_goal: { id: selected.id, description: selected.description },
+      });
+      const { planner, detailIds } = expectWakeRender(wake, [selected]);
+
+      expect(detailIds).toEqual(baselineDetails.map(detailGoalId));
+      expect(planner.traceSummary.sections.goal_index).toMatchObject({
+        rowCount: baselineSection.rowCount,
+        truncationCount: baselineSection.truncationCount - 3,
+        omissionCount: baselineSection.omissionCount,
+      });
+    });
+
+    it("expands every goal a batched wake names, primary and secondary rows alike", () => {
+      const secondaryOutside = goals[6]!;
+      const secondaryInside = goals[2]!;
+      const wake = wakeInput("goal_followup_due", {
+        selected_goal_id: selected.id,
+        selected_goal: { id: selected.id, description: selected.description },
+        secondary_due_goals: [
+          {
+            source_name: "executive_focus_due",
+            goal_id: secondaryOutside.id,
+            reason: "goal_stale",
+          },
+          { source_name: "executive_focus_due", goal_id: secondaryInside.id, reason: "goal_stale" },
+        ],
+      });
+      const { planner, digest, detailIds } = expectWakeRender(wake, [
+        selected,
+        secondaryOutside,
+        secondaryInside,
+      ]);
+
+      expect(detailIds).toEqual([...baselineDetails.map(detailGoalId), secondaryOutside.id]);
+      expect(expandedOmissionCount(digest)).toBe(expandedOmissionCount(baselineDigest) - 1);
+      expect(planner.traceSummary.sections.goal_index).toMatchObject({
+        rowCount: baselineSection.rowCount + 2,
+        truncationCount: baselineSection.truncationCount - 4,
+        omissionCount: baselineSection.omissionCount - 1,
+      });
+    });
   });
 
   it("reports source-ledger rows excluded by the compact ledger and carries omission guidance", () => {
