@@ -1348,9 +1348,12 @@ export class TurnPhaseCoordinator {
     });
     const deliberation = deliberationPhase.deliberation;
     workingMemory = deliberationPhase.workingMemory;
+    const standing = retrievalPhase.evidenceLedgerContext.ledger?.audienceStanding;
     const knownInternalIdentifiers = [
       ...(operatorSessionSnapshot?.sessions.map((session) => session.session_id) ?? []),
       ...(autonomousOutbound?.targets.map((target) => target.session_id) ?? []),
+      ...(standing?.observedEventIntrospectionEntries.map((entry) => entry.id) ?? []),
+      ...(standing?.recentLivedExperienceEntries.map((entry) => entry.id) ?? []),
     ];
 
     return runPostGenerationPhase({

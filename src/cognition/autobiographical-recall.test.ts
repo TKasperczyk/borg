@@ -26,6 +26,7 @@ import {
   createGoalId,
   createObservedEventId,
   createOpenQuestionId,
+  createSelfDecisionEventId,
   createSessionId,
   createStreamEntryId,
   type EpisodeId,
@@ -97,6 +98,7 @@ function goalNode(index: number, overrides: Partial<GoalTreeNode> = {}): GoalTre
 
 function selfDecisionEvents(count: number): SelfDecisionProjectionSourceEvent[] {
   return Array.from({ length: count }, (_, index) => ({
+    id: createSelfDecisionEventId(),
     occurredAt: 2_000 + index,
     sourceEventId: `structural-outcome-${index}`,
     triggerName: `trigger-${index}`,
@@ -357,6 +359,7 @@ describe("AutobiographicalRecallService", () => {
       {
         listRecentAutonomousSelfPrivate: () => [
           {
+            id: createSelfDecisionEventId(),
             occurredAt: 2_000,
             sourceEventId: "scheduled-reflection:arena-exchange",
             triggerName: "scheduled_reflection",

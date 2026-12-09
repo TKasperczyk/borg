@@ -79,6 +79,8 @@ describe("buildToolDispatcher", () => {
       semanticGraph: { walk: vi.fn(async () => steps) } as never,
       commitmentRepository: {} as never,
       entityRepository: {} as never,
+      observedEventRepository: { get: () => null },
+      selfDecisionRepository: { get: () => null },
       goalsRepository: { retire: vi.fn() } as never,
       openQuestionsRepository: {
         listRuminationsInRange: vi.fn(() => []),

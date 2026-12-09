@@ -131,6 +131,8 @@ function createHarnessToolDispatcher(
     semanticGraph,
     commitmentRepository: harness.commitmentRepository,
     entityRepository: harness.entityRepository,
+    observedEventRepository: { get: () => null },
+    selfDecisionRepository: harness.selfDecisionRepository,
     goalsRepository: harness.goalsRepository,
     openQuestionsRepository: harness.openQuestionsRepository,
     identityService: harness.identityService,

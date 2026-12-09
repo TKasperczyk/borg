@@ -383,7 +383,7 @@ describe("SelfDecisionRepository", () => {
       decisionSummary: "Before range.",
       sourceStreamEntryIds: [createStreamEntryId()],
     });
-    repository.record({
+    const inside = repository.record({
       occurredAt: firstAt,
       sessionId,
       triggerName: "inside",
@@ -403,6 +403,7 @@ describe("SelfDecisionRepository", () => {
       }),
     ).toEqual([
       {
+        id: inside.id,
         occurredAt: firstAt,
         sourceEventId: "inside",
         triggerName: "inside",

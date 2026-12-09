@@ -1,5 +1,5 @@
 import { formatRelativeAge } from "../../util/relative-time.js";
-import type { StreamEntryId } from "../../util/ids.js";
+import type { SelfDecisionEventId, StreamEntryId } from "../../util/ids.js";
 import type { SelfDecisionProjectionSourceEvent, SelfDecisionRepository } from "./repository.js";
 import {
   OUTBOUND_POST_DELIVERY_UNKNOWN,
@@ -17,6 +17,7 @@ const IDS_UNRECOVERED = "ids_unrecovered";
 export const SELF_DECISION_LABEL_SCOPE_FRAMING = `decision_acts lists OK write calls and outbound attempts with their delivery states. A write call can return a no-op or a review outcome. unrecorded marks older emission-only rows. none means the wake had no acts of these kinds. ${SELF_DECISION_ACTS_DERIVED_FROM_STREAM} marks an older row whose acts were rebuilt afterwards from the tool calls and results its wake left in the stream. ${OUTBOUND_POST_DELIVERY_UNKNOWN} marks a post whose result has no delivery outcome: it was attempted, and whether it arrived is unknown. "from ${OUTBOUND_POST_LEGACY_DELIVERY_STATUS_FIELD}" marks a state read from that older result field because the result has no delivery outcome. ${IDS_UNRECOVERED} marks a write whose stored result lacked the fields its ids come from.`;
 
 export type SelfDecisionIntrospectionRow = {
+  id: SelfDecisionEventId;
   occurredAt: number;
   decisionOutcomeReference: string;
   relativeAge: string;
@@ -105,6 +106,7 @@ export function selectSelfDecisionIntrospection(
     const relativeAge = formatRelativeAge(event.occurredAt, input.nowMs);
 
     return {
+      id: event.id,
       occurredAt: event.occurredAt,
       // The scheduler's source-event id is a machine-generated structural
       // reference. Recurring derivations of the same due outcome therefore

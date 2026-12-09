@@ -53,14 +53,16 @@ import {
   createGoalId,
   createOpenQuestionId,
   createRelationalSlotId,
+  createSelfDecisionEventId,
   createSessionId,
   createSemanticEdgeId,
   createSemanticNodeId,
   createSharedStateEntryId,
   createStreamEntryId,
+  parseObservedEventId,
   type EntityId,
 } from "../../util/ids.js";
-import { EvidenceLedgerBuilder } from "./builder.js";
+import { EvidenceLedgerBuilder, type EvidenceLedgerBuildInput } from "./builder.js";
 import {
   isPromptSalientActionSalienceClass,
   listActionCandidatesForCognition,
@@ -981,6 +983,7 @@ describe("EvidenceLedgerBuilder", () => {
       currentSessionTranscriptTokenBudget: 50_000,
     });
     const decisionSummary = "Decidí revisar objetivos pendientes sin contactar a nadie.";
+    const decisionId = createSelfDecisionEventId();
 
     const ledger = await builder.build({
       sessionId: DEFAULT_SESSION_ID,
@@ -1004,6 +1007,7 @@ describe("EvidenceLedgerBuilder", () => {
           originAudienceEntityIds: [],
           text: `Autonomous trigger goal_followup_due completed 2h ago: ${decisionSummary}`,
           plannerDecision: {
+            id: decisionId,
             outcomeReference: "goal_aaaaaaaaaaaaaaaa:no-target:900",
             summary: decisionSummary,
             rationale: null,
@@ -1021,7 +1025,7 @@ describe("EvidenceLedgerBuilder", () => {
 
     expect(ledger.audienceStanding?.recentLivedExperienceEntries).toEqual([
       expect.objectContaining({
-        id: "recent_lived_experience:1",
+        id: decisionId,
         source_type: "system_metadata",
         session_scope: "global",
         actor: "system",
@@ -1178,7 +1182,8 @@ describe("EvidenceLedgerBuilder", () => {
       currentSessionTranscriptTokenBudget: 50_000,
     });
 
-    const ledger = await builder.build({
+    const observedEventId = parseObservedEventId("obsevt_aaaaaaaaaaaaaaaa");
+    const input = {
       sessionId: DEFAULT_SESSION_ID,
       turnId: "turn-observed-event-introspection",
       audienceEntityId: groupAudienceEntityId,
@@ -1193,7 +1198,7 @@ describe("EvidenceLedgerBuilder", () => {
       frameAnomaly: null,
       observedEventIntrospection: [
         {
-          id: "obsevt_aaaaaaaaaaaaaaaa",
+          id: observedEventId,
           occurredAt: NOW_MS - 3 * 60 * 60_000,
           lastSeenAt: NOW_MS - 60_000,
           relativeAge: "1m ago",
@@ -1211,7 +1216,7 @@ describe("EvidenceLedgerBuilder", () => {
           text: "Observed 3 times rejected_frame 1m ago: I rejected the pushed frame.",
         },
         {
-          id: "obsevt_bbbbbbbbbbbbbbbb",
+          id: parseObservedEventId("obsevt_bbbbbbbbbbbbbbbb"),
           occurredAt: NOW_MS - 2 * 60 * 60_000,
           lastSeenAt: NOW_MS - 30_000,
           relativeAge: "30s ago",
@@ -1229,13 +1234,14 @@ describe("EvidenceLedgerBuilder", () => {
           text: "Observed rejected_frame 30s ago: I rejected the private-origin push.",
         },
       ],
-    });
+    } satisfies EvidenceLedgerBuildInput;
+    const ledger = await builder.build(input);
 
     const entries = ledger.audienceStanding?.observedEventIntrospectionEntries ?? [];
 
     expect(entries).toHaveLength(2);
     expect(entries[0]).toMatchObject({
-      id: "observed_event_introspection:1",
+      id: observedEventId,
       source_type: "system_metadata",
       session_scope: "prior_session",
       actor: "system",
@@ -1269,7 +1275,15 @@ describe("EvidenceLedgerBuilder", () => {
       }),
     );
     expect(entries[1]?.text).toContain("in a one-to-one");
-    expect(renderEvidenceLedger(ledger) ?? "").not.toContain("observed_event_introspection");
+    expect(renderEvidenceLedger(ledger) ?? "").not.toContain(observedEventId);
+
+    const reranked = await builder.build({
+      ...input,
+      observedEventIntrospection: [...input.observedEventIntrospection].reverse(),
+    });
+    expect(reranked.audienceStanding?.observedEventIntrospectionEntries).toEqual(
+      [...entries].reverse(),
+    );
   });
 
   it("fails closed when observed event introspection has unknown social origin", async () => {
@@ -1301,7 +1315,7 @@ describe("EvidenceLedgerBuilder", () => {
       frameAnomaly: null,
       observedEventIntrospection: [
         {
-          id: "obsevt_unknownorigin000",
+          id: parseObservedEventId("obsevt_unknownorigin000"),
           occurredAt: NOW_MS - 60_000,
           lastSeenAt: NOW_MS - 30_000,
           relativeAge: "30s ago",

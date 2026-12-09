@@ -44,6 +44,7 @@ export type SelfDecisionEventRecordInput = {
 };
 
 export type SelfDecisionProjectionSourceEvent = {
+  id: SelfDecisionEventId;
   occurredAt: number;
   sourceEventId: string;
   triggerName: string;
@@ -136,6 +137,7 @@ function mapProjectionRow(row: Record<string, unknown>): SelfDecisionProjectionS
   const decisionActs = parseDecisionActs(row.decision_acts_json as string | null);
   const derivation = row.decision_acts_derivation as SelfDecisionActsDerivation | null;
   return {
+    id: parseSelfDecisionEventId(String(row.id)),
     occurredAt: Number(row.occurred_at),
     sourceEventId: String(row.source_event_id),
     triggerName: String(row.trigger_name),
@@ -309,7 +311,7 @@ export class SelfDecisionRepository {
       .prepare(
         `
           SELECT
-            occurred_at, source_event_id, trigger_name, trigger_type,
+            id, occurred_at, source_event_id, trigger_name, trigger_type,
             decision_summary, decision_rationale, decision_acts_json,
             decision_acts_derivation, source_stream_entry_ids
           FROM self_decision_events
@@ -335,7 +337,7 @@ export class SelfDecisionRepository {
       .prepare(
         `
           SELECT
-            occurred_at, source_event_id, trigger_name, trigger_type,
+            id, occurred_at, source_event_id, trigger_name, trigger_type,
             decision_summary, decision_rationale, decision_acts_json,
             decision_acts_derivation, source_stream_entry_ids
           FROM self_decision_events

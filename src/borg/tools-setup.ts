@@ -28,6 +28,7 @@ import type { CommitmentRepository } from "../memory/commitments/index.js";
 import type { EntityRepository } from "../memory/commitments/index.js";
 import type { EpisodicRepository } from "../memory/episodic/index.js";
 import type { LifecycleTracer } from "../memory/lifecycle-ops/index.js";
+import type { ObservedEventRepository } from "../memory/observed-events/index.js";
 import type { TurnTracer } from "../tracing/tracer.js";
 import {
   parseIdentityEventDisclosureSources,
@@ -36,6 +37,7 @@ import {
 } from "../memory/identity/index.js";
 import type { SkillRepository } from "../memory/procedural/index.js";
 import type { GoalsRepository, OpenQuestionsRepository } from "../memory/self/index.js";
+import type { SelfDecisionRepository } from "../memory/self-decisions/index.js";
 import type { TrainOfThoughtRepository } from "../memory/train-of-thought/index.js";
 import {
   SELF_RECALL_SCOPE,
@@ -72,6 +74,7 @@ import {
   createGoalsUnblockTool,
   createIdentityEventsListForCognitionTool,
   createJournalAppendTool,
+  createObservedEventGetTool,
   createOpenQuestionsCreateTool,
   createOpenQuestionsResolveTool,
   createOpenQuestionsCorrectResolutionTool,
@@ -81,6 +84,7 @@ import {
   createScheduledWakesCancelTool,
   createScheduledWakesCreateTool,
   createScheduledWakesListTool,
+  createSelfDecisionGetTool,
   createSemanticGetTool,
   createSemanticWalkTool,
   createSkillsListTool,
@@ -103,6 +107,8 @@ export type BuildToolDispatcherOptions = {
   semanticGraph: SemanticGraph;
   commitmentRepository: CommitmentRepository;
   entityRepository: EntityRepository;
+  observedEventRepository: Pick<ObservedEventRepository, "get">;
+  selfDecisionRepository: Pick<SelfDecisionRepository, "get">;
   goalsRepository: GoalsRepository;
   openQuestionsRepository: OpenQuestionsRepository;
   identityService: IdentityService;
@@ -246,6 +252,13 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
         sourceStreamAudienceDisclosureResolver: options.sourceStreamAudienceDisclosureResolver,
       }),
     )
+    .register(
+      createObservedEventGetTool({
+        observedEventRepository: options.observedEventRepository,
+        entityRepository: options.entityRepository,
+      }),
+    )
+    .register(createSelfDecisionGetTool({ selfDecisionRepository: options.selfDecisionRepository }))
     .register(
       createEpisodicSearchTool({
         recordEvidenceReader: options.recordEvidenceReader,

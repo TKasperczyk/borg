@@ -16,7 +16,7 @@ export function buildRecentLivedExperienceLedgerEntry(input: {
   const disclosureLabel = recentLivedExperienceDisclosureLabel(input.row);
 
   return {
-    id: `recent_lived_experience:${input.index + 1}`,
+    id: input.row.plannerDecision?.id ?? `recent_lived_experience:${input.index + 1}`,
     source_type: "system_metadata",
     session_scope: "global",
     actor: "system",

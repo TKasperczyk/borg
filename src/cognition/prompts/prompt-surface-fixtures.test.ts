@@ -33,6 +33,14 @@ import {
 import { OUTBOUND_POST_TOOL_NAME } from "../../tools/internal/outbound-post-name.js";
 import { REFLECTION_INTERVAL_TOOL_NAMES } from "../../tools/internal/reflection-interval.js";
 import {
+  OBSERVED_EVENT_GET_TOOL_MENU_SUMMARY,
+  OBSERVED_EVENT_GET_TOOL_NAME,
+} from "../../tools/internal/observed-event-get.js";
+import {
+  SELF_DECISION_GET_TOOL_MENU_SUMMARY,
+  SELF_DECISION_GET_TOOL_NAME,
+} from "../../tools/internal/self-decision-get.js";
+import {
   SEMANTIC_GET_TOOL_MENU_SUMMARY,
   SEMANTIC_GET_TOOL_NAME,
 } from "../../tools/internal/semantic-get.js";
@@ -1062,6 +1070,8 @@ function makeAutonomousRelationalContext(): DeliberationContext {
         menuSummary: "Search episodic memory by relevance.",
       },
       { name: SEMANTIC_GET_TOOL_NAME, menuSummary: SEMANTIC_GET_TOOL_MENU_SUMMARY },
+      { name: OBSERVED_EVENT_GET_TOOL_NAME, menuSummary: OBSERVED_EVENT_GET_TOOL_MENU_SUMMARY },
+      { name: SELF_DECISION_GET_TOOL_NAME, menuSummary: SELF_DECISION_GET_TOOL_MENU_SUMMARY },
       {
         name: "tool.semantic.walk",
         menuSummary: "Walk semantic memory from a known node.",

@@ -121,7 +121,7 @@ function buildObservedEventIntrospectionEntries(
 ): EvidenceLedgerEntry[] {
   const rows = context.input.observedEventIntrospection ?? [];
 
-  return rows.map((row, index) => {
+  return rows.map((row) => {
     const speakerDisplayName = resolveSpeakerDisplayName(
       context.repos.entities,
       row.speakerEntityId,
@@ -131,7 +131,7 @@ function buildObservedEventIntrospectionEntries(
     const disclosureLabel = observedEventMemoryDisclosureLabel(row);
 
     return {
-      id: `observed_event_introspection:${index + 1}`,
+      id: row.id,
       source_type: "system_metadata",
       session_scope: "prior_session",
       actor: "system",

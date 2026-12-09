@@ -26,6 +26,8 @@ const range = { since: "2026-01-01T00:00:00Z", until: "2026-12-01T00:00:00Z" };
 const cases = [
   ["episodic.get", { episode_id: ids.episode }, 1],
   ["stream.get", { stream_entry_id: ids.stream_entry }, 1],
+  ["observedEvents.get", { observed_event_id: ids.observed_event }, 1],
+  ["selfDecisions.get", { decision_id: ids.self_decision }, 1],
   [
     "stream.list",
     {
@@ -217,7 +219,7 @@ describe("internal tool record ID boundary", () => {
     expect(changed.map((tool) => tool.name).sort()).toEqual(
       [...new Set(cases.map(([name]) => `tool.${name}`))].sort(),
     );
-    expect(changed.flatMap((tool) => tool.recordIdInputs!).length).toBe(25);
+    expect(changed.flatMap((tool) => tool.recordIdInputs!).length).toBe(27);
     const structuredOutput: ToolDefinition = {
       name: "EmitSyntheticReflection",
       description: "Synthetic structured reflection output.",

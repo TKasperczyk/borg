@@ -1,6 +1,6 @@
 import { similarityThresholds } from "../../config/similarity.js";
 import { formatRelativeAge } from "../../util/relative-time.js";
-import type { EntityId, StreamEntryId } from "../../util/ids.js";
+import type { EntityId, ObservedEventId, StreamEntryId } from "../../util/ids.js";
 import { clamp } from "../../util/math.js";
 import type { ObservedEventProjectionSourceEvent, ObservedEventRepository } from "./repository.js";
 import { OBSERVED_EVENT_DISCLOSURE_CLASSES, type ObservedEventDisclosureClass } from "./types.js";
@@ -11,7 +11,7 @@ export const DEFAULT_OBSERVED_EVENT_INTROSPECTION_CAP = 8;
 export type ObservedEventRecallReason = "topic" | "recent" | "recurring" | "person";
 
 export type ObservedEventIntrospectionRow = {
-  id: string;
+  id: ObservedEventId;
   occurredAt: number;
   lastSeenAt: number;
   relativeAge: string;

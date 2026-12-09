@@ -815,7 +815,7 @@ describe("compactEvidenceLedger", () => {
       renderRecentLivedExperience: false,
       observedEventIntrospectionEntries: [
         {
-          id: "observed_event_introspection:1",
+          id: "obsevt_aaaaaaaaaaaaaaaa",
           source_type: "system_metadata",
           session_scope: "prior_session",
           actor: "system",

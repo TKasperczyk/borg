@@ -23,6 +23,7 @@ export {
   outboundPostUndeliveredStateSchema,
   selfDecisionActRecordIdSchema,
   selfDecisionDisclosureClassSchema,
+  selfDecisionEventIdSchema,
   selfDecisionEventSchema,
   selfDecisionOriginSchema,
   selfDecisionTriggerTypeSchema,

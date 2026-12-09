@@ -28,6 +28,7 @@ export {
   observedEventBeliefEffectSchema,
   observedEventClassificationKindSchema,
   observedEventDisclosureClassSchema,
+  observedEventIdSchema,
   observedEventSchema,
   observedEventStanceSchema,
   observedEventTaintSchema,

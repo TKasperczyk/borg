@@ -1450,13 +1450,13 @@ export function renderLivedExperienceDigest(context: DeliberationContext): Rende
     const lastOccurredAt = occurredTimes.length === 0 ? null : Math.max(...occurredTimes);
 
     return [
-      `<decision_row outcome_ref="${escapeXmlAttribute(group.reference)}" derivation_count="${derivations.length}" derivation_order="${escapeXmlAttribute(livedDerivationOrder(derivations))}" first_occurred_at="${firstOccurredAt === null ? "unknown" : new Date(firstOccurredAt).toISOString()}" last_occurred_at="${lastOccurredAt === null ? "unknown" : new Date(lastOccurredAt).toISOString()}" disclosure="${escapeXmlAttribute(renderedDisclosure(group.disclosure))}">`,
+      `<decision_row id="${escapeXmlAttribute(representative.id)}" outcome_ref="${escapeXmlAttribute(group.reference)}" derivation_count="${derivations.length}" derivation_order="${escapeXmlAttribute(livedDerivationOrder(derivations))}" first_occurred_at="${firstOccurredAt === null ? "unknown" : new Date(firstOccurredAt).toISOString()}" last_occurred_at="${lastOccurredAt === null ? "unknown" : new Date(lastOccurredAt).toISOString()}" disclosure="${escapeXmlAttribute(renderedDisclosure(group.disclosure))}">`,
       ...derivations.map((entry, index) => {
         const acts = metadataString(entry, "decision_acts") ?? UNRECORDED_SELF_DECISION_ACTS;
         const attribution = derivations.length === 1 ? "" : ` derivation="${index + 1}"`;
         return `  <decision_acts${attribution}>${escapeXmlText(acts)}</decision_acts>`;
       }),
-      `  <representative_decision selection="latest_for_structural_outcome_ref">${escapeXmlText(summaryExcerpt.text)}</representative_decision>`,
+      `  <representative_decision>${escapeXmlText(summaryExcerpt.text)}</representative_decision>`,
       ...(rationaleExcerpt === null
         ? []
         : [
@@ -1522,7 +1522,7 @@ export function renderLivedExperienceDigest(context: DeliberationContext): Rende
       ...(decisionRows.length === 0
         ? []
         : [
-            `    <interpretation>${SELF_DECISION_LABEL_SCOPE_FRAMING} The derivation number follows derivation_order. The representative decision reports the latest emission.</interpretation>`,
+            `    <interpretation>${SELF_DECISION_LABEL_SCOPE_FRAMING} The derivation number follows derivation_order. The row id names the latest decision, whose summary and rationale are shown here.</interpretation>`,
           ]),
       ...decisionRows.map((row) =>
         row
@@ -1701,7 +1701,7 @@ function renderSocialMemoryDigest(context: DeliberationContext): RenderedPlanner
     );
     truncationCount += [text, stance].filter((item) => item.truncated).length;
     const metadata = entry.state_metadata;
-    return `<social_memory_row stance="${escapeXmlAttribute(stance.text)}" recurrence_count="${typeof metadata?.recurrence_count === "number" ? metadata.recurrence_count : "unknown"}" relative_age="${escapeXmlAttribute(metadataString(entry, "relative_age") ?? "unknown")}" taint="${escapeXmlAttribute(entry.taint ?? "unknown")}" disclosure="${escapeXmlAttribute(renderedDisclosure(entryDisclosure(entry)))}">${escapeXmlText(text.text)}</social_memory_row>`;
+    return `<social_memory_row id="${escapeXmlAttribute(entry.id)}" stance="${escapeXmlAttribute(stance.text)}" recurrence_count="${typeof metadata?.recurrence_count === "number" ? metadata.recurrence_count : "unknown"}" relative_age="${escapeXmlAttribute(metadataString(entry, "relative_age") ?? "unknown")}" taint="${escapeXmlAttribute(entry.taint ?? "unknown")}" disclosure="${escapeXmlAttribute(renderedDisclosure(entryDisclosure(entry)))}">${escapeXmlText(text.text)}</social_memory_row>`;
   });
   const omissionCount = Math.max(0, entries.length - rows.length);
 

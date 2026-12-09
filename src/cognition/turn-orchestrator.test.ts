@@ -24,7 +24,9 @@ import type {
 import type { BorgDependencies } from "../borg/types.js";
 import type { ExecutiveStepsRepository } from "../executive/index.js";
 import { LIVE_TURN_READ_FINALIZER_TOOL_NAMES } from "./deliberation/autonomous-finalizer-tools.js";
+import { OBSERVED_EVENT_GET_TOOL_NAME } from "../tools/internal/observed-event-get.js";
 import { REFLECTION_INTERVAL_TOOL_NAMES } from "../tools/internal/reflection-interval.js";
+import { SELF_DECISION_GET_TOOL_NAME } from "../tools/internal/self-decision-get.js";
 import { Deliberator, type SelfSnapshot } from "./deliberation/deliberator.js";
 import { ActionStateExtractor } from "./actions/action-state-extractor.js";
 import { CREATOR_DIRECTIVE_TOOL_NAME } from "./creator-directives/extractor.js";
@@ -53,6 +55,8 @@ import {
   createEpisodeId,
   createGoalId,
   createImagePerceptionId,
+  createObservedEventId,
+  createSelfDecisionEventId,
   createSessionId,
   createStreamEntryId,
   type AttachmentId,
@@ -3539,6 +3543,215 @@ describe("TurnOrchestrator evidence ledger", () => {
       createEmptyReflectionResponse(),
     ];
   }
+
+  it.each(["user", "autonomous"] as const)(
+    "opens clipped observation and decision rows on %s turns",
+    async (origin) => {
+      const tempDir = mkdtempSync(join(tmpdir(), "borg-record-readers-"));
+      tempDirs.push(tempDir);
+      const tracePath = join(tempDir, "trace.jsonl");
+      const clock = new ManualClock(1_800_000_180_000);
+      const llm = new FakeLLMClient();
+      const borg = await openTestBorg(tempDir, llm, clock, undefined, {
+        tracerPath: tracePath,
+        configOverrides: {
+          generation: { evidenceLedger: { enabled: true } },
+          deliberation: { finalizerSurfaceVariant: "compact" },
+        },
+      });
+
+      try {
+        const { deps } = borg as unknown as { deps: BorgDependencies };
+        const sourceSession = createSessionId();
+        const speaker = deps.entityRepository.add({
+          canonicalName: "Source Speaker",
+          kind: "person",
+        });
+        const audience = deps.entityRepository.add({ canonicalName: "Source Room", kind: "group" });
+        const source = await borg.stream.append(
+          { kind: "user_msg", content: "原文", sender_entity_id: speaker.id },
+          { session: sourceSession },
+        );
+        const observationText = "観察された出来事。".repeat(120);
+        const decisionRationale = "これは意思決定の根拠です。".repeat(60);
+        const firstOccurrence = clock.now() - 120_000;
+        const lastOccurrence = clock.now() - 60_000;
+        const observationInput = {
+          occurredAt: firstOccurrence,
+          sessionId: sourceSession,
+          stance: "rejected_frame",
+          taint: "quarantined",
+          beliefEffect: "unchanged",
+          classificationKind: "synthetic_observation",
+          disclosureClass: "social_observed",
+          interactionText: "Earlier occurrence.",
+          recurrenceKey: "synthetic-recurrence",
+          speakerEntityId: speaker.id,
+          audienceEntityId: audience.id,
+          sourceStreamEntryIds: [createStreamEntryId()],
+        } as const;
+        const first = deps.observedEventRepository.record(observationInput);
+        const observation = deps.observedEventRepository.record({
+          ...observationInput,
+          occurredAt: lastOccurrence,
+          interactionText: observationText,
+          sourceStreamEntryIds: [source.id],
+        });
+        expect(observation.id).toBe(first.id);
+        const unopened = deps.observedEventRepository.record({
+          ...observationInput,
+          recurrenceKey: "synthetic-unopened",
+        });
+        const fireEventId = createStreamEntryId();
+        const decisionInput = {
+          occurredAt: lastOccurrence,
+          sessionId: sourceSession,
+          triggerName: "scheduled_reflection",
+          triggerType: "trigger",
+          sourceEventId: "synthetic-decision-outcome",
+          fireEventId,
+          decisionSummary: "Stayed silent.",
+          sourceStreamEntryIds: [fireEventId],
+        } as const;
+        const decision = deps.selfDecisionRepository.record({
+          ...decisionInput,
+          decisionRationale,
+        });
+        const legacyFireEventId = createStreamEntryId();
+        const legacyDecision = deps.selfDecisionRepository.record({
+          ...decisionInput,
+          occurredAt: firstOccurrence,
+          fireEventId: legacyFireEventId,
+          sourceStreamEntryIds: [legacyFireEventId],
+        });
+
+        llm.pushResponse(createTurnPlanResponse());
+        const reads = [
+          [
+            OBSERVED_EVENT_GET_TOOL_NAME,
+            { observed_event_id: observation.id },
+            {
+              observed_event: {
+                id: observation.id,
+                interaction_text: observationText,
+                session_id: sourceSession,
+                occurred_at: new Date(firstOccurrence).toISOString(),
+                last_seen_at: new Date(lastOccurrence).toISOString(),
+                recurrence_count: 2,
+                stance: observationInput.stance,
+                taint: observationInput.taint,
+                belief_effect: observationInput.beliefEffect,
+                speaker_entity_id: speaker.id,
+                speaker_display_name: speaker.canonical_name,
+                audience_entity_id: audience.id,
+                audience_display_name: audience.canonical_name,
+                source_stream_entry_ids: [source.id],
+                disclosure_label: {
+                  disclosure_class: "relationship_private",
+                  origin_audience_entity_ids: [audience.id, speaker.id],
+                },
+              },
+            },
+          ],
+          [
+            SELF_DECISION_GET_TOOL_NAME,
+            { decision_id: decision.id },
+            {
+              decision: {
+                id: decision.id,
+                decision_summary: decisionInput.decisionSummary,
+                decision_rationale: decisionRationale,
+                session_id: sourceSession,
+                source_stream_entry_ids: [fireEventId],
+                disclosure_label: { disclosure_class: "self_private" },
+              },
+            },
+          ],
+          ["tool.stream.get", { stream_entry_id: source.id }, { entry: { text: source.content } }],
+          [
+            SELF_DECISION_GET_TOOL_NAME,
+            { decision_id: legacyDecision.id },
+            {
+              decision: { id: legacyDecision.id, decision_rationale: null },
+            },
+          ],
+          [
+            OBSERVED_EVENT_GET_TOOL_NAME,
+            { observed_event_id: createObservedEventId() },
+            {
+              observed_event: null,
+            },
+          ],
+          [
+            SELF_DECISION_GET_TOOL_NAME,
+            { decision_id: createSelfDecisionEventId() },
+            {
+              decision: null,
+            },
+          ],
+        ] as const;
+        const calls = reads.map(([name, input], index) => ({
+          id: `toolu_read_${index}`,
+          name,
+          input,
+        }));
+        const batchSize = 3;
+        for (let start = 0; start < calls.length; start += batchSize) {
+          const batch = calls.slice(start, start + batchSize);
+          llm.pushResponse({ ...createFinalizerToolResponse(batch[0]!), tool_calls: batch });
+        }
+        const identifiersInAnswer = [unopened.id, decision.id];
+        llm.pushResponse(
+          createEmitAnswerResponse(`My references are ${identifiersInAnswer.join(", ")}.`),
+        );
+        llm.pushResponse(createClosureResponseAuditResponse());
+        llm.pushResponse(createEmptyReflectionResponse());
+
+        const result = await borg.turn({
+          origin,
+          sessionId: createSessionId(),
+          audience: "Destination",
+          stakes: "high",
+          userMessage: "Review the previous observation and decision.",
+        });
+        const planner = systemText(
+          llm.requests.find((request) => request.budget === "cognition-plan"),
+        );
+        const finalizer = systemText(firstFinalizerRequest(llm.requests));
+        expect(planner).toContain(`<social_memory_row id="${observation.id}"`);
+        expect(finalizer).toContain(`<social_standing_row id="${observation.id}"`);
+        expect(planner).toContain(`<decision_row id="${decision.id}"`);
+        expect(finalizer).toContain(`<cross_session_row id="${decision.id}"`);
+        for (const [page, fullText] of [
+          [planner, observationText],
+          [planner, decisionRationale],
+          [finalizer, observationText],
+        ]) {
+          expect(page).toContain("[ELIDED ");
+          expect(page).not.toContain(fullText);
+        }
+        for (const [index, [name, , output]] of reads.entries()) {
+          expect(result.toolCalls.find((call) => call.callId === calls[index]!.id)).toMatchObject({
+            name,
+            ok: true,
+            output,
+          });
+        }
+        expect(result.emission).toMatchObject({
+          kind: "suppressed",
+          reason: "internal_identifier_leak",
+        });
+        expect(readTraceEvents(tracePath)).toContainEqual(
+          expect.objectContaining({
+            event: "internal_identifier_guard.completed",
+            leaked_identifiers: expect.arrayContaining(identifiersInAnswer),
+          }),
+        );
+      } finally {
+        await borg.close();
+      }
+    },
+  );
 
   it("counts recall-expansion stall retries on the shared client in the owning turn", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "borg-recall-metrics-"));

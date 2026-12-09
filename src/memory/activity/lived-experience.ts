@@ -11,7 +11,7 @@ import {
   utcDayKey,
   utcDayStartMs,
 } from "../../util/utc-day.js";
-import type { EntityId, StreamEntryId } from "../../util/ids.js";
+import type { EntityId, SelfDecisionEventId, StreamEntryId } from "../../util/ids.js";
 import type { AutobiographicalPeriod } from "../self/index.js";
 import {
   formatSelfDecisionActs,
@@ -70,6 +70,7 @@ export type RecentLivedExperienceRow = {
   originAudienceEntityIds: readonly EntityId[];
   disclosureLabel?: MemoryDisclosureLabel;
   plannerDecision?: {
+    id: SelfDecisionEventId;
     outcomeReference: string;
     summary: string;
     rationale: string | null;
@@ -327,6 +328,7 @@ export function selectRecentLivedExperienceRows(
       sourceStreamEntryIds: row.sourceStreamEntryIds,
       originAudienceEntityIds: [],
       plannerDecision: {
+        id: row.id,
         outcomeReference: row.decisionOutcomeReference,
         summary: row.decisionSummary,
         rationale: row.decisionRationale,

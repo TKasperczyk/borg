@@ -29,7 +29,9 @@ import {
   createEntityId,
   createExecutiveStepId,
   createGoalId,
+  createObservedEventId,
   createRelationalSlotId,
+  createSelfDecisionEventId,
   createSessionId,
   createStreamEntryId,
   createTraitId,
@@ -896,6 +898,7 @@ describe("compact planner context", () => {
 
   it("aggregates repeated decision derivations structurally and keeps firings separate", () => {
     const acts = "tool.openQuestions.resolve(oq_aaaaaaaaaaaaaaaa)";
+    const newestId = "selfdec_aaaaaaaaaaaaaaaa";
     const unlabeledDerivation = livedEntry({
       id: "decision_unlabeled",
       kind: "self_decision_introspection",
@@ -918,7 +921,7 @@ describe("compact planner context", () => {
         decisionActs: acts,
       }),
       livedEntry({
-        id: "decision_new",
+        id: newestId,
         kind: "self_decision_introspection",
         occurredAt: NOW_MS - 1_000,
         text: "Different wording from the later derivation.",
@@ -938,6 +941,7 @@ describe("compact planner context", () => {
     const text = allSystemText(build(context({ evidenceLedger: evidenceLedger(entries) })));
 
     expect(text.match(/<decision_row /g)).toHaveLength(1);
+    expect(text).toContain(`<decision_row id="${newestId}"`);
     expect(text).toContain('outcome_ref="goal_aaaaaaaaaaaaaaaa"');
     expect(text).toContain('derivation_count="3"');
     expect(text).toContain("Different wording from the later derivation.");
@@ -948,7 +952,7 @@ describe("compact planner context", () => {
     expect(text).toContain(`<decision_acts derivation="2">${acts}</decision_acts>`);
     expect(text).toContain('<decision_acts derivation="3">none</decision_acts>');
     expect(text).toContain(
-      'derivation_order="1:decision_unlabeled:2026-08-12T23:59:57.000Z:none:stance=none:belief_effect=none|2:decision_old:2026-08-12T23:59:58.000Z:none:stance=claim:belief_effect=introduced|3:decision_new:2026-08-12T23:59:59.000Z:none:stance=correction:belief_effect=revised"',
+      `derivation_order="1:decision_unlabeled:2026-08-12T23:59:57.000Z:none:stance=none:belief_effect=none|2:decision_old:2026-08-12T23:59:58.000Z:none:stance=claim:belief_effect=introduced|3:${newestId}:2026-08-12T23:59:59.000Z:none:stance=correction:belief_effect=revised"`,
     );
   });
 
@@ -2671,7 +2675,7 @@ describe("compact planner context", () => {
     const livedEntries = [
       ...Array.from({ length: 10 }, (_, index) =>
         livedEntry({
-          id: `high_water_decision_${index}`,
+          id: createSelfDecisionEventId(),
           kind: "self_decision_introspection",
           occurredAt: NOW_MS - index,
           text: freeText,
@@ -2690,7 +2694,7 @@ describe("compact planner context", () => {
     ];
     const socialEntries = Array.from({ length: 8 }, (_, index) =>
       livedEntry({
-        id: `high_water_social_${index}`,
+        id: createObservedEventId(),
         kind: "observed_social_event",
         occurredAt: NOW_MS - index,
         text: freeText,

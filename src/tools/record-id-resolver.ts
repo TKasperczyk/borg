@@ -15,6 +15,18 @@ export const RECORD_ID_STORES = {
     column: "entry_id",
     timestamp: "timestamp",
   },
+  observed_event: {
+    helper: ids.observedEventIdHelpers,
+    table: "observed_events",
+    column: "id",
+    timestamp: "last_seen_at",
+  },
+  self_decision: {
+    helper: ids.selfDecisionEventIdHelpers,
+    table: "self_decision_events",
+    column: "id",
+    timestamp: "occurred_at",
+  },
   semantic_node: {
     helper: ids.semanticNodeIdHelpers,
     table: "semantic_nodes",
