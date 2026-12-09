@@ -196,8 +196,10 @@ const PLANNER_GOAL_MEMBERSHIP_ORDER =
   "global_executive_score_desc_then_priority_desc_created_at_asc_id_asc";
 const PLANNER_GOAL_MEMBERSHIP_BUDGET_MARKER = "goal_index_not_enumerated_budget";
 const PLANNER_GOAL_EXPANDED_FIELD_CHARS = 240;
-// What a goal the wake names asks and when it closes; its log and score reason keep the default.
-const PLANNER_WAKE_GOAL_FIELD_CHARS = 4_000;
+// What a wake is about, whole up to this many chars each: what a goal it names asks and when it
+// closes, each open question it presents and the thought it carries. A named goal's log and score
+// reason keep the default.
+const PLANNER_WAKE_TEXT_CHARS = 4_000;
 const PLANNER_RECENT_GROWTH_LIMIT = 5;
 export const PLANNER_LIVED_EXPERIENCE_TARGET_TOKENS =
   4_000 +
@@ -543,7 +545,7 @@ function renderGoalIndexRows(
 }
 
 function wakeGoalFieldBudget(wakeNamed: boolean): number {
-  return wakeNamed ? PLANNER_WAKE_GOAL_FIELD_CHARS : PLANNER_GOAL_EXPANDED_FIELD_CHARS;
+  return wakeNamed ? PLANNER_WAKE_TEXT_CHARS : PLANNER_GOAL_EXPANDED_FIELD_CHARS;
 }
 
 function wakeGoalAttribute(wakeNamed: boolean): string {
@@ -727,7 +729,7 @@ export function renderGoalDigest(
         : ` ${PLANNER_GOAL_MEMBERSHIP_BUDGET_MARKER}="${indexOmissionCount}"`;
     const wakePage = wakeGoals.length > 0;
     const wakeGoalBudgetAttribute = wakePage
-      ? ` wake_goal_field_excerpt_budget_chars="${PLANNER_WAKE_GOAL_FIELD_CHARS}"`
+      ? ` wake_goal_field_excerpt_budget_chars="${PLANNER_WAKE_TEXT_CHARS}"`
       : "";
     const expandedMembershipInterpretation = wakePage
       ? "Expanded rows are the highest-scored retained members plus the selected goal at any rank, plus each goal this wake's trigger names (wake=true) at any rank, whether or not its index row was retained; disclosure never filters membership."
@@ -2272,13 +2274,16 @@ function renderTurnStateAutonomyTrigger(
   }
   // Bound the payload structurally at the planner's cap, so a presented question's id and text
   // outlast its evidence; a head+tail crop of the shared rendering cut whole questions out of the
-  // middle. The crop remains for structure that stays whole and still exceeds the cap.
+  // middle. The texts the wake is about are fitted with the rest and then put back whole, as the
+  // goals it names are in the goal digest. The crop remains for structure that stays whole and
+  // still exceeds the cap, and it allows for what the whole texts added.
   const presentation = renderAutonomyTriggerPresentation(
     trigger,
     PLANNER_AUTONOMY_TRIGGER_MAX_CHARS,
+    PLANNER_WAKE_TEXT_CHARS,
   );
   const formatted = presentation.text;
-  const autonomyTrigger = headTailPlannerExcerpt(formatted, PLANNER_AUTONOMY_TRIGGER_MAX_CHARS);
+  const autonomyTrigger = headTailPlannerExcerpt(formatted, presentation.boundChars);
   return {
     lines: [
       `  <autonomy_trigger disclosure="${disclosureAttribute}">${escapeXmlText(autonomyTrigger.text)}</autonomy_trigger>`,

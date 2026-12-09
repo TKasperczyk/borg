@@ -895,6 +895,254 @@ describe("formatAutonomyTriggerContext epoch annotation", () => {
       // The sweep reached the budgets at which an unprotected "completed" would have been cut.
       expect(shownWhileTextWasCutToTheMarker).toBeGreaterThan(0);
     });
+
+    describe("with texts kept whole up to their own cap", () => {
+      const FIT_CHARS = 4_000;
+      const WHOLE_TEXT_CHARS = 1_000;
+      const label = {
+        disclosure:
+          "disclosure_class=self_private private-to=unknown; I can use this internally; I do not disclose it to the current audience unless authorized",
+        disclosure_label: {
+          disclosure_class: "self_private",
+          origin_audience_entity_ids: [],
+          private_to_entity_ids: [],
+          public_to_entity_ids: [],
+        },
+      };
+      // Small enough that some stay beside the question and share the string budget with it.
+      const labelledEpisodes = (offset: number) =>
+        Array.from({ length: 5 }, (_, index) => ({
+          id: `ep_${String(offset + index).padStart(16, "u")}`,
+          narrative: "narracja epizodu ".repeat(200),
+          ...label,
+        }));
+      const question = (id: string, text: string, offset: number) => ({
+        open_question_id: id,
+        question: text,
+        urgency: 0.5,
+        last_touched: 1_787_050_000_000 + offset,
+        unresolved_rumination_ticks: 0,
+        last_ruminated_at: null,
+        ...label,
+        related_episodes: labelledEpisodes(offset),
+      });
+      const thought = {
+        text: `Ostatni wpis w dzienniku. ${"Sprawdziłem jedno pole, resztę odłożyłem. ".repeat(60)}Koniec wpisu.`,
+        updated_at: 1_787_049_000_000,
+        self_entity_id: "ent_tttttttttttttttt",
+        ...label,
+      };
+      // Under the per-text cap, so it comes back whole.
+      const shortThought = {
+        ...thought,
+        text: "Sprawdziłem jedno pole, resztę odłożyłem. ".repeat(18),
+      };
+      const withoutThought = (payload: Record<string, unknown>) => ({
+        ...payload,
+        prior_self_thought: undefined,
+      });
+
+      it("excerpts a text longer than that cap at the cap and does not count it as shown", () => {
+        const long = `Czy ten zapis był pełny? ${"Które pole by o tym rozstrzygnęło? ".repeat(60)}Koniec.`;
+        const short = "この問いは短いか。";
+        const presentation = renderAutonomyTriggerPresentation(
+          {
+            ...DORMANT,
+            payload: {
+              ...question("oq_aaaaaaaaaaaaaaaa", long, 0),
+              additional_questions: [question("oq_bbbbbbbbbbbbbbbb", short, 5)],
+              prior_self_thought: thought,
+            },
+          },
+          FIT_CHARS,
+          WHOLE_TEXT_CHARS,
+        );
+        const parsed = parsePayload(presentation.text);
+
+        for (const [shown, source, head, tail] of [
+          [parsed.question, long, "Czy ten zapis był pełny?", "Koniec."],
+          [
+            parsed.prior_self_thought.text,
+            thought.text,
+            "Ostatni wpis w dzienniku.",
+            "Koniec wpisu.",
+          ],
+        ] as const) {
+          expect(source.length).toBeGreaterThan(WHOLE_TEXT_CHARS);
+          expect(shown).toContain("[ELIDED]");
+          expect(shown.length).toBeLessThanOrEqual(WHOLE_TEXT_CHARS);
+          expect(shown.length).toBeGreaterThan(WHOLE_TEXT_CHARS - 20);
+          expect(shown.startsWith(head)).toBe(true);
+          expect(shown.endsWith(tail)).toBe(true);
+        }
+        expect(parsed.open_question_id).toBe("oq_aaaaaaaaaaaaaaaa");
+        expect(parsed.disclosure_label).toEqual(label.disclosure_label);
+        expect(parsed.additional_questions[0].question).toBe(short);
+        expect(presentation.shownOpenQuestionIds).toEqual(["oq_bbbbbbbbbbbbbbbb"]);
+        expect(presentation.text.length).toBeGreaterThan(FIT_CHARS);
+        expect(presentation.text.length).toBeLessThanOrEqual(presentation.boundChars);
+      });
+
+      it("leaves a one-question wake as the fit left it, but for the thought it carries", () => {
+        const text = "Czy ta notatka była ostatnią, którą zapisałem przed przerwą?";
+        const payload = question("oq_aaaaaaaaaaaaaaaa", text, 0);
+        const alone = { ...DORMANT, payload };
+        const fitted = renderAutonomyTriggerPresentation(alone, FIT_CHARS);
+
+        // Its text already fit: nothing comes back, so nothing on the page differs.
+        expect(parsePayload(fitted.text).question).toBe(text);
+        expect(renderAutonomyTriggerPresentation(alone, FIT_CHARS, WHOLE_TEXT_CHARS)).toEqual(
+          fitted,
+        );
+
+        expect(shortThought.text.length).toBeLessThan(WHOLE_TEXT_CHARS);
+        const carrying = { ...DORMANT, payload: { ...payload, prior_self_thought: shortThought } };
+        const fit = parsePayload(formatAutonomyTriggerContext(carrying, FIT_CHARS));
+        const whole = renderAutonomyTriggerPresentation(carrying, FIT_CHARS, WHOLE_TEXT_CHARS);
+        const parsed = parsePayload(whole.text);
+        expect(fit.prior_self_thought?.text).not.toBe(shortThought.text);
+        expect(parsed.prior_self_thought.text).toBe(shortThought.text);
+        expect(withoutThought(parsed)).toEqual(withoutThought(fit));
+        expect(whole.shownOpenQuestionIds).toEqual(["oq_aaaaaaaaaaaaaaaa"]);
+      });
+
+      it("leaves the rendering without that cap, the acting page's, bounded as before", () => {
+        const context = {
+          ...DORMANT,
+          payload: {
+            ...question(
+              "oq_aaaaaaaaaaaaaaaa",
+              `Czy to pytanie zostanie? ${"Które pole? ".repeat(40)}`,
+              0,
+            ),
+            additional_questions: [
+              question("oq_bbbbbbbbbbbbbbbb", `この問いは残るか。${"どの欄か。".repeat(60)}`, 5),
+            ],
+            prior_self_thought: thought,
+          },
+        };
+        // The acting page holds the whole block to its own cap and keeps both questions whole there.
+        const acting = renderAutonomyTriggerPresentation(context);
+        const actingPayload = parsePayload(acting.text);
+        expect(acting.boundChars).toBe(AUTONOMY_TRIGGER_CONTEXT_MAX_CHARS);
+        expect(acting.text.length).toBeLessThanOrEqual(AUTONOMY_TRIGGER_CONTEXT_MAX_CHARS);
+        expect(actingPayload.question).toBe(context.payload.question);
+        expect(actingPayload.additional_questions[0].question).toBe(
+          context.payload.additional_questions[0]!.question,
+        );
+        expect(acting.shownOpenQuestionIds).toEqual(["oq_aaaaaaaaaaaaaaaa", "oq_bbbbbbbbbbbbbbbb"]);
+
+        // At the planner's cap the default rendering still holds the whole block to it; only the
+        // per-text cap puts the texts back, on top of the same fit.
+        const fitted = renderAutonomyTriggerPresentation(context, FIT_CHARS);
+        const whole = renderAutonomyTriggerPresentation(context, FIT_CHARS, WHOLE_TEXT_CHARS);
+        expect(fitted.boundChars).toBe(FIT_CHARS);
+        expect(fitted.text.length).toBeLessThanOrEqual(FIT_CHARS);
+        expect(parsePayload(fitted.text).prior_self_thought?.text).not.toBe(thought.text);
+        expect(parsePayload(whole.text).related_episodes).toEqual(
+          parsePayload(fitted.text).related_episodes,
+        );
+      });
+
+      it("brings a row the fit cut to its id back with everything but its related episodes", () => {
+        // Eight audiences on every label: the labels alone outgrow the cap, so the fit holds the
+        // additional questions by their ids.
+        const audience = Array.from(
+          { length: 8 },
+          (_, index) => `ent_${String(index).padStart(16, "y")}`,
+        );
+        const wideLabel = {
+          disclosure: `disclosure_class=self_private origin_audience=${audience.join(",")} private-to=${audience.join(",")}; I can use this internally; I do not disclose it to the current audience unless authorized`,
+          disclosure_label: {
+            disclosure_class: "self_private",
+            origin_audience_entity_ids: audience,
+            private_to_entity_ids: audience,
+            public_to_entity_ids: [],
+          },
+        };
+        const described = (id: string, text: string, offset: number) => ({
+          ...question(id, text, offset),
+          review: {
+            id: 40 + offset,
+            kind: "contradiction",
+            status: "resolved",
+            resolution: "keep_both",
+            resolved_at: "2026-08-20T10:00:00.000Z",
+          },
+          ...wideLabel,
+          refusal_state: {
+            consecutive_refusals: 2,
+            last_rumination_attempt_outcome: "refused",
+            last_rumination_attempt_at: 1_787_040_000_000 + offset,
+            refusal_backoff_until: null,
+          },
+        });
+        const payload = {
+          ...described(
+            "oq_aaaaaaaaaaaaaaaa",
+            `Czy ta granica ma pokrycie? ${"Które pole? ".repeat(20)}`,
+            0,
+          ),
+          additional_questions: [
+            described(
+              "oq_bbbbbbbbbbbbbbbb",
+              `この沈黙は選択だったのか。${"どの記録か。".repeat(30)}`,
+              5,
+            ),
+            described(
+              "oq_cccccccccccccccc",
+              `Was the second note a copy? ${"Which field? ".repeat(20)}`,
+              10,
+            ),
+          ],
+          prior_self_thought: shortThought,
+        };
+        const context = { ...DORMANT, payload };
+        const sources = [payload, ...payload.additional_questions];
+        type Row = Record<string, unknown>;
+        // The fields of the source, and of each additional question, that the page does not carry.
+        const missingFields = (shown: Row & { additional_questions: Row[] }) =>
+          Object.keys(payload).filter((key) => !(key in shown)).length +
+          payload.additional_questions.reduce(
+            (total, row, index) =>
+              total +
+              Object.keys(row).filter((key) => !(key in shown.additional_questions[index]!)).length,
+            0,
+          );
+        const reportedOmitted = (text: string) =>
+          Number(/payload_fields_omitted: (\d+)\./.exec(text)?.[1] ?? 0);
+
+        const fitted = formatAutonomyTriggerContext(context, FIT_CHARS);
+        const fit = parsePayload(fitted);
+        expect(fit.additional_questions.some((row: Row) => !("question" in row))).toBe(true);
+        expect(reportedOmitted(fitted)).toBe(missingFields(fit));
+
+        const whole = renderAutonomyTriggerPresentation(context, FIT_CHARS, WHOLE_TEXT_CHARS);
+        const parsed = parsePayload(whole.text);
+        for (const [index, row] of [parsed, ...parsed.additional_questions].entries()) {
+          const source = sources[index]!;
+          expect(row.open_question_id).toBe(source.open_question_id);
+          expect(row.question).toBe(source.question);
+          expect(row.disclosure_label).toEqual(source.disclosure_label);
+          expect(row.review).toEqual(source.review);
+          expect(row.refusal_state).toEqual({
+            ...source.refusal_state,
+            last_rumination_attempt_at_iso: new Date(
+              source.refusal_state.last_rumination_attempt_at,
+            ).toISOString(),
+          });
+        }
+        expect(parsed.prior_self_thought.text).toBe(shortThought.text);
+        expect(whole.shownOpenQuestionIds).toEqual(sources.map((row) => row.open_question_id));
+        // Only evidence stays out, and the count says exactly what is missing.
+        const stillOut = parsed.additional_questions.flatMap((row: Row, index: number) =>
+          Object.keys(sources[index + 1]!).filter((key) => !(key in row)),
+        );
+        expect(new Set(stillOut)).toEqual(new Set(["related_episodes"]));
+        expect(reportedOmitted(whole.text)).toBe(missingFields(parsed));
+        expect(reportedOmitted(whole.text)).toBeGreaterThan(0);
+      });
+    });
   });
 
   it("explains refusal state only for a question that actually carries the count", () => {

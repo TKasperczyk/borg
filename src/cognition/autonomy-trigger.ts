@@ -6,6 +6,7 @@ import {
   OPEN_QUESTION_REFUSAL_STATE_NOTE,
 } from "../memory/self/open-question-refusal.js";
 import { epochMsToIso } from "../util/iso-instant.js";
+import { isPlainRecord } from "../util/guards.js";
 import { goalIdHelpers, type GoalId } from "../util/ids.js";
 import {
   EVIDENCE_GUIDANCE,
@@ -152,10 +153,28 @@ function carriesTruncatedIdentityEventChange(payload: Record<string, unknown>): 
   });
 }
 
-function autonomyTriggerExcerptNotice(maxChars: number): string {
+function autonomyTriggerExcerptNotice(
+  maxChars: number,
+  source: Record<string, unknown>,
+  wholeTextChars?: number,
+): string {
+  const wholeTexts =
+    wholeTextChars === undefined
+      ? []
+      : [
+          presentedQuestionRows(source).some(isQuestionWithText)
+            ? "each open question this wake presents gets its text back with everything on its row but its related episodes"
+            : null,
+          isCarriedThought(source.prior_self_thought)
+            ? "prior_self_thought comes back as its whole record"
+            : null,
+        ].filter((part) => part !== null);
   return (
     `excerpt_notice: borg_autonomy_trigger content is mechanically bounded to ${maxChars} chars; ` +
     `each recent identity event's old-to-new change excerpt is bounded to ${IDENTITY_EVENT_COGNITION_CHANGE_EXCERPT_MAX_CHARS} chars. ` +
+    (wholeTexts.length === 0
+      ? ""
+      : `That bound is fitted first. Then, even where the fit omitted it, ${wholeTexts.join(", and ")}; each text kept whole this way is bounded to ${wholeTextChars} chars on its own, so this block can run past ${maxChars} chars. `) +
     "Head+tail excerpts are not summaries, and omitted characters remain available in the source records."
   );
 }
@@ -197,10 +216,7 @@ function isPresentedQuestion(value: unknown): value is Record<string, unknown> &
 }
 
 function relatedEpisodeCount(payload: Record<string, unknown>): number {
-  const additional = Array.isArray(payload.additional_questions)
-    ? payload.additional_questions
-    : [];
-  return [payload, ...additional]
+  return presentedQuestionRows(payload)
     .filter(isPresentedQuestion)
     .reduce((total, question) => total + question.related_episodes.length, 0);
 }
@@ -208,10 +224,7 @@ function relatedEpisodeCount(payload: Record<string, unknown>): number {
 // The ids a resolution can cite as evidence: each related episode's own id, its source stream
 // entries and its citations.
 function relatedEpisodeHandleChars(payload: Record<string, unknown>): number {
-  const additional = Array.isArray(payload.additional_questions)
-    ? payload.additional_questions
-    : [];
-  const handles = [payload, ...additional]
+  const handles = presentedQuestionRows(payload)
     .filter(isPresentedQuestion)
     .flatMap((question) => question.related_episodes)
     .flatMap((episode) => {
@@ -259,9 +272,10 @@ function omitTrailingRelatedEpisodes(
   ) as Record<string, unknown>;
 }
 
-// A question's text leaves together with the labels that cover it and the episodes attached to
-// it; its id and scalar fields stay. Its refusal state leaves too: that is a statement about a
-// question the reader can no longer read, and it is not shown on a row that has lost its label.
+// A question's text leaves together with the labels that cover it, the episodes attached to it,
+// and what describes it beside the text (its review and its refusal state); its id and scalar
+// fields stay. On a page that puts texts back after the fit, all of these but the episodes come
+// back with the text, so a row is either read whole or held by its id alone.
 const QUESTION_FIELDS_THAT_LEAVE_WITH_ITS_TEXT = new Set<string>([
   "question",
   "disclosure",
@@ -271,18 +285,124 @@ const QUESTION_FIELDS_THAT_LEAVE_WITH_ITS_TEXT = new Set<string>([
   OPEN_QUESTION_REFUSAL_STATE_KEY,
 ]);
 
-function questionIdOnly(question: unknown): { kept: unknown; omittedFields: number } {
-  if (
-    question === null ||
-    typeof question !== "object" ||
-    Array.isArray(question) ||
-    typeof (question as Record<string, unknown>).open_question_id !== "string"
-  ) {
-    return { kept: question, omittedFields: 0 };
+function questionIdOnly(question: unknown): unknown {
+  if (!isPlainRecord(question) || typeof question.open_question_id !== "string") {
+    return question;
   }
-  const entries = Object.entries(question as Record<string, unknown>);
-  const kept = entries.filter(([key]) => !QUESTION_FIELDS_THAT_LEAVE_WITH_ITS_TEXT.has(key));
-  return { kept: Object.fromEntries(kept), omittedFields: entries.length - kept.length };
+  return Object.fromEntries(
+    Object.entries(question).filter(([key]) => !QUESTION_FIELDS_THAT_LEAVE_WITH_ITS_TEXT.has(key)),
+  );
+}
+
+// Fields the bounding left out: top-level fields, and the fields of each additional question that
+// is still on the page.
+function omittedPayloadFieldCount(
+  source: Record<string, unknown>,
+  payload: Record<string, unknown>,
+): number {
+  const missing = (from: unknown, kept: unknown) =>
+    isPlainRecord(from) && isPlainRecord(kept)
+      ? Object.keys(from).filter((key) => !(key in kept)).length
+      : 0;
+  const sourceQuestions = source.additional_questions;
+  const keptQuestions = payload.additional_questions;
+  return (
+    missing(source, payload) +
+    (Array.isArray(sourceQuestions) && Array.isArray(keptQuestions)
+      ? sourceQuestions.reduce<number>(
+          (total, question, index) => total + missing(question, keptQuestions[index]),
+          0,
+        )
+      : 0)
+  );
+}
+
+function inKeyOrderOf(
+  reference: Record<string, unknown>,
+  record: Record<string, unknown>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    [
+      ...Object.keys(reference).filter((key) => key in record),
+      ...Object.keys(record).filter((key) => !(key in reference)),
+    ].map((key) => [key, record[key]]),
+  );
+}
+
+// What a question row carries back with its text: everything that leaves with the text except the
+// evidence attached to it, and the id the row kept.
+const QUESTION_FIELDS_THAT_RETURN_WITH_ITS_TEXT = [
+  "open_question_id",
+  ...[...QUESTION_FIELDS_THAT_LEAVE_WITH_ITS_TEXT].filter((key) => key !== "related_episodes"),
+];
+
+function presentedQuestionRows(payload: Record<string, unknown>): unknown[] {
+  return [
+    payload,
+    ...(Array.isArray(payload.additional_questions) ? payload.additional_questions : []),
+  ];
+}
+
+function isQuestionWithText(
+  row: unknown,
+): row is Record<string, unknown> & { open_question_id: string; question: string } {
+  return (
+    isPlainRecord(row) &&
+    typeof row.open_question_id === "string" &&
+    typeof row.question === "string"
+  );
+}
+
+function isCarriedThought(value: unknown): value is Record<string, unknown> & { text: string } {
+  return isPlainRecord(value) && typeof value.text === "string";
+}
+
+// The texts a wake is about, put back after the fit on a page that keeps them whole up to their
+// own cap: each presented question's text with its id, labels, review and refusal state, and the
+// carried thought as its whole record. The fit priced them like any other field, so putting them back displaces nothing
+// the fit kept; a question or the thought that the fit omitted comes back too.
+function presentWholeTexts(
+  fitted: Record<string, unknown>,
+  source: Record<string, unknown>,
+  maxChars: number,
+): Record<string, unknown> {
+  const question = (row: unknown, sourceRow: unknown): unknown => {
+    if (!isQuestionWithText(sourceRow)) {
+      return row;
+    }
+    const restored: Record<string, unknown> = isPlainRecord(row) ? { ...row } : {};
+    for (const key of QUESTION_FIELDS_THAT_RETURN_WITH_ITS_TEXT) {
+      if (key in sourceRow) restored[key] = sourceRow[key];
+    }
+    restored.question = excerptPayloadText(sourceRow.question, maxChars, true);
+    return inKeyOrderOf(sourceRow, restored);
+  };
+  const sourceQuestions = source.additional_questions;
+  const fittedQuestions = fitted.additional_questions;
+  const additionalQuestions = Array.isArray(sourceQuestions)
+    ? sourceQuestions.flatMap((row, index) => {
+        const kept = question(
+          Array.isArray(fittedQuestions) ? fittedQuestions[index] : undefined,
+          row,
+        );
+        return kept === undefined ? [] : [kept];
+      })
+    : [];
+  const thought = source.prior_self_thought;
+  return inKeyOrderOf(source, {
+    ...(question(fitted, source) as Record<string, unknown>),
+    ...(Array.isArray(fittedQuestions) || additionalQuestions.length > 0
+      ? { additional_questions: additionalQuestions }
+      : {}),
+    ...(isCarriedThought(thought)
+      ? {
+          prior_self_thought: {
+            ...thought,
+            text: excerptPayloadText(thought.text, maxChars, true),
+          },
+        }
+      : {}),
+  });
 }
 
 function excerptPayloadText(value: unknown, maxChars: number, keepQuestionText: boolean): unknown {
@@ -362,38 +482,28 @@ function excerptIdentityEvent(event: unknown, maxChars: number): unknown {
 function boundAutonomyTriggerContext(
   context: AutonomyTriggerContext,
   maxChars: number,
+  wholeTextMaxChars: number | undefined,
 ): RenderedAutonomyTriggerContext {
-  const originalQuestions = [
-    context.payload,
-    ...(Array.isArray(context.payload.additional_questions)
-      ? context.payload.additional_questions
-      : []),
-  ];
+  const originalQuestions = presentedQuestionRows(context.payload);
   // Compare retained structured fields with their source values; never inspect serialized text.
   const presentation = (
     payload: Record<string, unknown>,
     text: string,
   ): RenderedAutonomyTriggerContext => ({
     text,
+    boundChars: maxChars,
     shownGoalIds: autonomyTriggerGoalIds(payload),
-    shownOpenQuestionIds: [
-      payload,
-      ...(Array.isArray(payload.additional_questions) ? payload.additional_questions : []),
-    ].flatMap((row) => {
-      if (row === null || typeof row !== "object") return [];
-      const question = row as Record<string, unknown>;
-      return typeof question.open_question_id === "string" &&
-        typeof question.question === "string" &&
-        originalQuestions.some(
-          (original) =>
-            original !== null &&
-            typeof original === "object" &&
-            original.open_question_id === question.open_question_id &&
-            original.question === question.question,
-        )
-        ? [question.open_question_id]
-        : [];
-    }),
+    shownOpenQuestionIds: presentedQuestionRows(payload).flatMap((row) =>
+      isQuestionWithText(row) &&
+      originalQuestions.some(
+        (original) =>
+          isQuestionWithText(original) &&
+          original.open_question_id === row.open_question_id &&
+          original.question === row.question,
+      )
+        ? [row.open_question_id]
+        : [],
+    ),
   });
   const rendered = presentation(context.payload, renderAutonomyTriggerContext(context));
   const nestedExcerptWasTruncated = carriesTruncatedIdentityEventChange(context.payload);
@@ -403,13 +513,16 @@ function boundAutonomyTriggerContext(
 
   const events = context.payload.recent_identity_events;
   let eventCount = Array.isArray(events) ? events.length : 0;
-  let omittedPayloadFields = 0;
   let omittedRelatedEpisodes = 0;
   let keepQuestionText = true;
   const retainedPayload = { ...context.payload };
-  const render = (stringBudget: number): RenderedAutonomyTriggerContext => {
+  // The fit renders without wholeTextChars; the texts kept whole come back only in the final render.
+  const render = (
+    stringBudget: number,
+    wholeTextChars?: number,
+  ): RenderedAutonomyTriggerContext => {
     const source = omitTrailingRelatedEpisodes(retainedPayload, omittedRelatedEpisodes);
-    const payload = Object.fromEntries(
+    const fitted = Object.fromEntries(
       Object.entries(source).map(([key, value]) => [
         key,
         key === "recent_identity_events" && Array.isArray(events)
@@ -419,8 +532,15 @@ function boundAutonomyTriggerContext(
             : excerptPayloadText(value, stringBudget, keepQuestionText),
       ]),
     );
+    const payload =
+      wholeTextChars === undefined
+        ? fitted
+        : presentWholeTexts(fitted, context.payload, wholeTextChars);
+    // Where every such text already fit, nothing came back and the page stays as the fit left it.
+    const putBack = payload !== fitted && JSON.stringify(payload) !== JSON.stringify(fitted);
+    const omittedPayloadFields = omittedPayloadFieldCount(context.payload, payload);
     const notice = [
-      autonomyTriggerExcerptNotice(maxChars),
+      autonomyTriggerExcerptNotice(maxChars, context.payload, putBack ? wholeTextChars : undefined),
       Array.isArray(events)
         ? `recent_identity_events_omitted: ${events.length - eventCount}.`
         : null,
@@ -429,8 +549,9 @@ function boundAutonomyTriggerContext(
     ]
       .filter((part) => part !== null)
       .join(" ");
-    // The planner applies a smaller head+tail crop to this block. Keep the
-    // bounding and omission notice on the first line so that crop retains it.
+    // A caller may still crop this block head+tail where the fit could not reach the bound (the
+    // planner does, past boundChars). Keep the bounding and omission notice on the first line so
+    // that crop retains it.
     return presentation(
       payload,
       `${notice}\n${renderAutonomyTriggerContext({ ...context, payload })}`,
@@ -486,21 +607,16 @@ function boundAutonomyTriggerContext(
       // the page with no trace of having been presented. So the additional questions keep their
       // ids: from the last, each gives up its text, labels and episodes while that can still let
       // the rest fit.
-      const omittedBefore = omittedPayloadFields;
       const questions = [...additional];
       for (let index = questions.length - 1; index >= 0; index -= 1) {
         if (bounded.text.length <= maxChars) break;
-        const { kept, omittedFields } = questionIdOnly(questions[index]);
-        questions[index] = kept;
-        omittedPayloadFields += omittedFields;
+        questions[index] = questionIdOnly(questions[index]);
         retainedPayload.additional_questions = [...questions];
         bounded = render(0);
       }
       if (bounded.text.length <= maxChars) continue;
-      omittedPayloadFields = omittedBefore;
     }
     delete retainedPayload[field];
-    omittedPayloadFields += 1;
     bounded = render(0);
   }
   // An episode whose ids are excerpted cannot be cited, so episodes leave whole, from the end,
@@ -523,17 +639,28 @@ function boundAutonomyTriggerContext(
   // domain notes, and the notice. Short values use only the room they need.
   let low = 0;
   let high = maxChars;
+  let fittedBudget = 0;
   while (low <= high) {
     const candidateBudget = Math.floor((low + high) / 2);
     const candidate = render(candidateBudget);
     if (candidate.text.length <= maxChars) {
       bounded = candidate;
+      fittedBudget = candidateBudget;
       low = candidateBudget + 1;
     } else {
       high = candidateBudget - 1;
     }
   }
-  return bounded;
+  if (wholeTextMaxChars === undefined) {
+    return bounded;
+  }
+  // Everything the fit kept stays as it was; the texts kept whole add to it, and the bound a later
+  // crop may hold this block to grows by exactly what they added.
+  const whole = render(fittedBudget, wholeTextMaxChars);
+  return {
+    ...whole,
+    boundChars: maxChars + Math.max(0, whole.text.length - bounded.text.length),
+  };
 }
 
 // Each presented question keeps its own dormancy latch and disclosure label.
@@ -548,12 +675,7 @@ function carriesOpenQuestionDormancy(payload: Record<string, unknown>): boolean 
 // state gets its fields explained, once for the wake. The bounding can remove that state from a
 // row, and this reads the payload as it will be rendered, so the note leaves with it.
 function carriesOpenQuestionRefusalState(payload: Record<string, unknown>): boolean {
-  const questions: unknown[] = [
-    payload,
-    ...(Array.isArray(payload.additional_questions) ? payload.additional_questions : []),
-  ];
-
-  return questions.some((question) => {
+  return presentedQuestionRows(payload).some((question) => {
     if (question === null || typeof question !== "object") return false;
     const row = question as Record<string, unknown>;
     const state = row[OPEN_QUESTION_REFUSAL_STATE_KEY];
@@ -657,13 +779,18 @@ export function formatAutonomyTriggerContext(
 
 export type RenderedAutonomyTriggerContext = {
   text: string;
+  // maxChars, plus whatever the texts kept whole added after the fit.
+  boundChars: number;
   shownOpenQuestionIds: string[];
   shownGoalIds?: GoalId[];
 };
 
+// wholeTextMaxChars: the payload is fitted to maxChars as without it, and then each presented
+// question's text and the carried thought are put back whole, each excerpted only past this cap.
 export function renderAutonomyTriggerPresentation(
   context: AutonomyTriggerContext,
   maxChars = AUTONOMY_TRIGGER_CONTEXT_MAX_CHARS,
+  wholeTextMaxChars?: number,
 ): RenderedAutonomyTriggerContext {
-  return boundAutonomyTriggerContext(context, maxChars);
+  return boundAutonomyTriggerContext(context, maxChars, wholeTextMaxChars);
 }

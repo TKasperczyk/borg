@@ -226,6 +226,35 @@ function taggedBlock(text: string, tag: string): string {
   return text.match(new RegExp(`<${tag}(?:\\s[^>]*)?>[\\s\\S]*?</${tag}>`))?.[0] ?? "";
 }
 
+// The planner's autonomy_trigger block as the trigger bounding rendered it, before XML escaping.
+function plannerAutonomyTriggerText(
+  trigger: NonNullable<DeliberationContext["autonomyTrigger"]>,
+): string {
+  return taggedBlock(
+    allSystemText(build(context({ turnOrigin: "autonomous", autonomyTrigger: trigger }))),
+    "autonomy_trigger",
+  )
+    .replace(/^<autonomy_trigger[^>]*>/, "")
+    .replace(/<\/autonomy_trigger>$/, "")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&");
+}
+
+// The block from its first domain note on; the anchor must be there for a comparison to mean anything.
+function autonomyTriggerNotes(text: string): string {
+  const start = text.indexOf("\nnote on");
+  expect(start).toBeGreaterThan(0);
+  return text.slice(start);
+}
+
+// The rendered payload object: it opens after "payload:" and closes at the first unindented brace.
+function autonomyTriggerPayload(text: string) {
+  const start = text.indexOf("payload:\n") + "payload:\n".length;
+  return JSON.parse(text.slice(start, text.indexOf("\n}", start) + 2));
+}
+
 function goalBlockStateFromRow(row: string) {
   const encoded = / block_state="([^"]*)"/.exec(row)?.[1];
   expect(encoded).toBeDefined();
@@ -3166,17 +3195,7 @@ describe("compact planner context", () => {
         payload: { recent_identity_events: events },
       };
       const wake = formatAutonomyTriggerContext(trigger);
-      const planner = taggedBlock(
-        allSystemText(build(context({ turnOrigin: "autonomous", autonomyTrigger: trigger }))),
-        "autonomy_trigger",
-      );
-      const plannerText = planner
-        .replace(/^<autonomy_trigger[^>]*>/, "")
-        .replace(/<\/autonomy_trigger>$/, "")
-        .replaceAll("&lt;", "<")
-        .replaceAll("&gt;", ">")
-        .replaceAll("&quot;", '"')
-        .replaceAll("&amp;", "&");
+      const plannerText = plannerAutonomyTriggerText(trigger);
       expect(plannerText).toBe(formatAutonomyTriggerContext(trigger, 4_000));
       for (const [text, budget] of [
         [wake, 32_000],
@@ -3388,6 +3407,178 @@ describe("compact planner context", () => {
     expect(surface).toContain("mechanically bounded to 4000 chars");
     expect(surface).toMatch(/payload_fields_omitted: \d+\./);
     expect(surface).not.toContain("HEAD+TAIL EXCERPT");
+    // Labels alone outgrow the cap, so the fit cut the questions to their ids; their texts come
+    // back whole beside those labels, and so does the thought.
+    const payload = autonomyTriggerPayload(plannerAutonomyTriggerText(trigger));
+    const sources = [trigger.payload, ...trigger.payload.additional_questions];
+    for (const [index, row] of [payload, ...payload.additional_questions].entries()) {
+      expect(row.open_question_id).toBe(ids[index]);
+      expect(row.question).toBe(sources[index]!.question);
+      expect(row.disclosure_label).toEqual(label.disclosure_label);
+    }
+    expect(payload.prior_self_thought.text).toBe(trigger.payload.prior_self_thought.text);
+  });
+
+  describe("texts the wake is about", () => {
+    const label = (audience: string[]) => ({
+      disclosure: `disclosure_class=relationship_private origin_audience=${audience.join(",")} private-to=${audience.join(",")}; I can use this internally; I do not disclose it to the current audience unless authorized`,
+      disclosure_label: {
+        disclosure_class: "relationship_private",
+        origin_audience_entity_ids: audience,
+        private_to_entity_ids: audience,
+        public_to_entity_ids: [],
+      },
+    });
+    const audience = ["ent_mmmmmmmmmmmmmmmm", "ent_nnnnnnnnnnnnnnnn"];
+    const thought = {
+      text: `Ostatni wpis w dzienniku. ${"Sprawdziłem jedno pole i odłożyłem resztę. ".repeat(30)}`,
+      updated_at: NOW_MS - 3_600_000,
+      self_entity_id: "ent_oooooooooooooooo",
+      ...label([]),
+    };
+    // Everything but the texts the wake is about, which the fit and the planner page share.
+    const withoutWholeTexts = (payload: Record<string, unknown>) => {
+      const strip = (row: unknown) => {
+        if (row === null || typeof row !== "object") return row;
+        const {
+          question: _question,
+          disclosure: _disclosure,
+          disclosure_label: _label,
+          ...rest
+        } = row as Record<string, unknown>;
+        return rest;
+      };
+      const { prior_self_thought: _thought, additional_questions, ...rest } = payload;
+      return {
+        ...(strip(rest) as Record<string, unknown>),
+        additional_questions: Array.isArray(additional_questions)
+          ? additional_questions.map(strip)
+          : additional_questions,
+      };
+    };
+
+    it("shows every presented question and the carried thought whole when labels and structure nearly fill the cap", () => {
+      const question = (id: string, text: string, offset: number) => ({
+        open_question_id: id,
+        question: text,
+        urgency: 0.4,
+        last_touched: NOW_MS - 86_400_000 + offset * 60_000,
+        unresolved_rumination_ticks: 2,
+        last_ruminated_at: NOW_MS - 86_000_000,
+        ...label(audience),
+        related_episodes: Array.from({ length: 5 }, (_, index) => ({
+          id: `ep_${String(offset + index).padStart(16, "p")}`,
+          title: `Wątek ${offset + index}`,
+          narrative: "narracja epizodu ".repeat(60),
+          ...label(audience),
+        })),
+      });
+      const trigger = {
+        source_name: "open_question_dormant",
+        source_type: "trigger" as const,
+        event_id: `oq_qqqqqqqqqqqqqqqq:${NOW_MS - 86_400_000}`,
+        sort_ts: NOW_MS - 86_400_000,
+        payload: {
+          ...question(
+            "oq_qqqqqqqqqqqqqqqq",
+            `Czy pierwszy zapis był już tą samą diagnozą? ${"Które pole by to rozstrzygnęło? ".repeat(14)}Koniec.`,
+            0,
+          ),
+          additional_questions: [
+            question(
+              "oq_rrrrrrrrrrrrrrrr",
+              `この沈黙は選択だったのか、それとも切れた配線だったのか。${"どの記録が決めるのか。".repeat(30)}終わり`,
+              5,
+            ),
+            question(
+              "oq_ssssssssssssssss",
+              `Was the second note a copy of the first one? ${"Which field would tell them apart? ".repeat(14)}End.`,
+              10,
+            ),
+          ],
+          prior_self_thought: thought,
+        },
+      };
+      const sources = [trigger.payload, ...trigger.payload.additional_questions];
+      // The fit at the planner's cap alone: labels and structure leave every text a short excerpt.
+      const fitted = formatAutonomyTriggerContext(trigger, 4_000);
+      const fit = autonomyTriggerPayload(fitted);
+      for (const [index, row] of [fit, ...fit.additional_questions].entries()) {
+        expect(row.question).not.toBe(sources[index]!.question);
+      }
+      expect(fit.prior_self_thought?.text).not.toBe(thought.text);
+
+      const surface = plannerAutonomyTriggerText(trigger);
+      const payload = autonomyTriggerPayload(surface);
+      for (const [index, row] of [payload, ...payload.additional_questions].entries()) {
+        const source = sources[index]!;
+        expect(row.open_question_id).toBe(source.open_question_id);
+        expect(row.question).toBe(source.question);
+        expect(row.disclosure).toBe(source.disclosure);
+        expect(row.disclosure_label).toEqual(source.disclosure_label);
+      }
+      expect(payload.prior_self_thought.text).toBe(thought.text);
+      expect(payload.prior_self_thought.disclosure_label).toEqual(thought.disclosure_label);
+      // The cap still governs everything else exactly as it did, and no later crop undid the fit.
+      expect(withoutWholeTexts(payload)).toEqual(withoutWholeTexts(fit));
+      expect(autonomyTriggerNotes(surface)).toBe(autonomyTriggerNotes(fitted));
+      expect(surface.length).toBeGreaterThan(4_000);
+      expect(surface).not.toContain("HEAD+TAIL EXCERPT");
+    });
+
+    it("changes only the carried thought on a reflection wake", () => {
+      const events = Array.from({ length: 6 }, (_, index) => ({
+        id: 900 + index,
+        record_type: "trait",
+        record_id: `trt_${String(index).padStart(16, "v")}`,
+        action: "decay",
+        reason: null,
+        ts: NOW_MS - index * 60_000,
+        change: {
+          format: "top_level_fields_old_to_new",
+          changed_fields: ["strength"],
+          excerpt_head: `{"strength":{"old":0.${index}${"1".repeat(600)}`,
+          excerpt_tail: `${"2".repeat(600)}}}`,
+          excerpt_exact: false,
+          excerpt_chars: 1_206,
+          source_chars: 4_000,
+        },
+        ...label(audience),
+      }));
+      const trigger = {
+        source_name: "scheduled_reflection",
+        source_type: "trigger" as const,
+        event_id: `scheduled-reflection:${NOW_MS}`,
+        sort_ts: NOW_MS,
+        payload: {
+          interval_ms: 14_400_000,
+          recent_identity_events: events,
+          prior_self_thought: thought,
+        },
+      };
+      const fitted = formatAutonomyTriggerContext(trigger, 4_000);
+      const fit = autonomyTriggerPayload(fitted);
+      const surface = plannerAutonomyTriggerText(trigger);
+      const payload = autonomyTriggerPayload(surface);
+      const omittedEvents = (text: string) =>
+        /recent_identity_events_omitted: (\d+)\./.exec(text)?.[1];
+
+      expect(fit.prior_self_thought.text).not.toBe(thought.text);
+      expect(payload.prior_self_thought.text).toBe(thought.text);
+      expect({ ...payload.prior_self_thought, text: null }).toEqual({
+        ...fit.prior_self_thought,
+        text: null,
+      });
+      // The identity events keep the count and the excerpts the fit gave them.
+      expect(fit.recent_identity_events.length).toBeGreaterThan(0);
+      expect(fit.recent_identity_events.length).toBeLessThan(events.length);
+      expect({ ...payload, prior_self_thought: null }).toEqual({
+        ...fit,
+        prior_self_thought: null,
+      });
+      expect(omittedEvents(surface)).toBe(omittedEvents(fitted));
+      expect(autonomyTriggerNotes(surface)).toBe(autonomyTriggerNotes(fitted));
+    });
   });
 
   it("keeps the generic excerpt shape mechanical and announces every cut", () => {
