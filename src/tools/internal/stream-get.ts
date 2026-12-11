@@ -11,6 +11,7 @@ import { memoryDisclosurePayloadFields } from "../../memory/common/disclosure-se
 import type { StreamEntry } from "../../stream/index.js";
 import { streamEntryIdSchema } from "../../util/id-schemas.js";
 import type { StreamEntryId } from "../../util/ids.js";
+import { epochMsToIso } from "../../util/iso-instant.js";
 import { stringifyPromptContent } from "../../util/token-estimate.js";
 import type { ToolDefinition } from "../dispatcher.js";
 
@@ -27,6 +28,7 @@ const outputSchema = z.object({
       session_id: z.string(),
       kind: z.string(),
       timestamp: z.number(),
+      timestamp_iso: z.string().nullable(),
       text: z.string(),
       active: z.boolean(),
       turn_status: z.string().nullable(),
@@ -89,6 +91,7 @@ export function createStreamGetTool(options: {
           session_id: entry.session_id,
           kind: entry.kind,
           timestamp: entry.timestamp,
+          timestamp_iso: epochMsToIso(entry.timestamp),
           text: stringifyPromptContent(entry.content),
           ...frameAnomalyAnnotationFields(entry.frame_anomalies),
           active: result.active,

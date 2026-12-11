@@ -1054,6 +1054,8 @@ describe("internal tools", () => {
           entry: {
             id: entry.id,
             session_id: sessionId,
+            timestamp: entry.timestamp,
+            timestamp_iso: new Date(entry.timestamp).toISOString(),
             text: fullText,
             active: true,
             disclosure: expect.stringContaining("relationship_private"),
