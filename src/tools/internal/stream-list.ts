@@ -14,10 +14,12 @@ import {
   streamCursorSchema,
   streamEntryEntityIdSchema,
   streamEntryKindSchema,
+  type StreamEntry,
   type StreamEntryIndexRepository,
 } from "../../stream/index.js";
 import { ToolError } from "../../util/errors.js";
 import { sessionIdSchema, streamEntryIdSchema } from "../../util/id-schemas.js";
+import type { EntityId } from "../../util/ids.js";
 import { epochMsToIso } from "../../util/iso-instant.js";
 import { stringifyPromptContent } from "../../util/token-estimate.js";
 import { utf16SafePrefix } from "../../util/utf16-boundary.js";
@@ -27,38 +29,49 @@ export const STREAM_LIST_TOOL_NAME = "tool.stream.list";
 export const STREAM_LIST_TOOL_MENU_SUMMARY =
   "List raw stream records by session and time, with short previews and IDs to open with tool.stream.get.";
 
-const MAX_STREAM_LIST_ROWS = 20;
-const MAX_STREAM_LIST_HEAD_CHARS = 160;
-const TIME_BOUND_FORMAT =
+// Shared with tool.stream.search, which pages the same rows across sessions.
+export const MAX_STREAM_PAGE_ROWS = 20;
+export const MAX_STREAM_ROW_CONTENT_CHARS = 160;
+export const STREAM_TIME_BOUND_FORMAT =
   "Use an ISO 8601 date-time with a UTC offset, such as 2026-01-31T09:30:00+02:00 or 2026-01-31T07:30:00Z.";
 const isoDateTimeSchema = z.iso.datetime({ offset: true });
-const timeSchema = z
+export const streamTimeBoundSchema = z
   .string()
-  .refine((value) => isoDateTimeSchema.safeParse(value).success, TIME_BOUND_FORMAT)
+  .refine((value) => isoDateTimeSchema.safeParse(value).success, STREAM_TIME_BOUND_FORMAT)
   .meta({ format: "date-time" });
+export const streamKindsFilterSchema = z
+  .array(streamEntryKindSchema)
+  .min(1)
+  .max(STREAM_ENTRY_KINDS.length);
+export const streamPageLimitSchema = z.number().int().positive().max(MAX_STREAM_PAGE_ROWS);
+
+export function refineStreamTimeBounds(
+  { since, until }: { since?: string; until?: string },
+  context: z.RefinementCtx,
+): void {
+  if (since !== undefined && until !== undefined && Date.parse(since) > Date.parse(until)) {
+    context.addIssue({
+      code: "custom",
+      message: "since must be earlier than or equal to until",
+      path: ["since"],
+    });
+  }
+}
 
 const inputSchema = z
   .object({
     session_id: sessionIdSchema,
-    since: timeSchema.optional(),
-    until: timeSchema.optional(),
+    since: streamTimeBoundSchema.optional(),
+    until: streamTimeBoundSchema.optional(),
     sender_entity_id: streamEntryEntityIdSchema.optional(),
-    kinds: z.array(streamEntryKindSchema).min(1).max(STREAM_ENTRY_KINDS.length).optional(),
-    limit: z.number().int().positive().max(MAX_STREAM_LIST_ROWS).optional(),
+    kinds: streamKindsFilterSchema.optional(),
+    limit: streamPageLimitSchema.optional(),
     cursor: streamCursorSchema.strict().optional(),
   })
   .strict()
-  .superRefine(({ since, until }, context) => {
-    if (since !== undefined && until !== undefined && Date.parse(since) > Date.parse(until)) {
-      context.addIssue({
-        code: "custom",
-        message: "since must be earlier than or equal to until",
-        path: ["since"],
-      });
-    }
-  });
+  .superRefine(refineStreamTimeBounds);
 
-const recordSchema = z.object({
+export const streamRecordRowSchema = z.object({
   id: streamEntryIdSchema,
   kind: streamEntryKindSchema,
   timestamp: z.number(),
@@ -66,7 +79,7 @@ const recordSchema = z.object({
   sender_entity_id: streamEntryEntityIdSchema.nullable(),
   sender_display_name: z.string().nullable(),
   active: z.boolean(),
-  content: z.string().max(MAX_STREAM_LIST_HEAD_CHARS),
+  content: z.string().max(MAX_STREAM_ROW_CONTENT_CHARS),
   content_total_chars: z.number().int().nonnegative(),
   frame_anomaly_labels: z.array(z.string()),
   audience: z.string().nullable(),
@@ -75,36 +88,74 @@ const recordSchema = z.object({
 });
 
 const outputSchema = z.object({
-  records: z.array(recordSchema).max(MAX_STREAM_LIST_ROWS),
+  records: z.array(streamRecordRowSchema).max(MAX_STREAM_PAGE_ROWS),
   remaining_count: z.number().int().nonnegative(),
   next_cursor: streamCursorSchema.nullable(),
 });
 
-export function createStreamListTool(options: {
-  dataDir: string;
-  entryIndex: Pick<
-    StreamEntryIndexRepository,
-    | "listSessionEntriesInRange"
-    | "hasEntriesForSession"
-    | "lookupMany"
-    | "resolveEntityReferences"
-    | "annotateFrameAnomalies"
-  >;
-  sessionsRepository: Pick<SessionsRepository, "get">;
+export type StreamRecordRowOptions = {
   entityRepository: SpeakerEntityRepository;
   sourceStreamAudienceDisclosureResolver: Pick<
     SourceStreamAudienceDisclosureResolver,
     "resolveStreamEntryLabel"
   >;
-}): ToolDefinition<z.infer<typeof inputSchema>, z.infer<typeof outputSchema>> {
+};
+
+/**
+ * One stream record as the stream readers page it. `content` is the part of the record's text the
+ * row shows; content_total_chars is the length of the whole text. Sender and active state are the
+ * index's facts for the record.
+ */
+export function streamRecordRow(
+  options: StreamRecordRowOptions,
+  entry: StreamEntry,
+  indexed: { sender_entity_id: EntityId | null; active: boolean },
+  content: string,
+  totalChars: number,
+): z.infer<typeof streamRecordRowSchema> {
+  return {
+    id: entry.id,
+    kind: entry.kind,
+    timestamp: entry.timestamp,
+    timestamp_iso: epochMsToIso(entry.timestamp),
+    sender_entity_id: indexed.sender_entity_id,
+    sender_display_name: resolveSpeakerDisplayName(
+      options.entityRepository,
+      indexed.sender_entity_id,
+    ),
+    active: indexed.active,
+    content,
+    content_total_chars: totalChars,
+    frame_anomaly_labels: entry.frame_anomalies?.map((annotation) => annotation.label) ?? [],
+    audience: entry.audience ?? null,
+    ...memoryDisclosurePayloadFields(
+      options.sourceStreamAudienceDisclosureResolver.resolveStreamEntryLabel(entry),
+    ),
+  };
+}
+
+export function createStreamListTool(
+  options: StreamRecordRowOptions & {
+    dataDir: string;
+    entryIndex: Pick<
+      StreamEntryIndexRepository,
+      | "listSessionEntriesInRange"
+      | "hasEntriesForSession"
+      | "lookupMany"
+      | "resolveEntityReferences"
+      | "annotateFrameAnomalies"
+    >;
+    sessionsRepository: Pick<SessionsRepository, "get">;
+  },
+): ToolDefinition<z.infer<typeof inputSchema>, z.infer<typeof outputSchema>> {
   return {
     name: STREAM_LIST_TOOL_NAME,
     description:
       STREAM_LIST_TOOL_MENU_SUMMARY +
       " Pages are newest first, with optional inclusive since and until bounds, recorded sender ID, and kinds. " +
-      `${TIME_BOUND_FORMAT} ` +
-      `Each page holds up to ${MAX_STREAM_LIST_ROWS} records, including inactive records. ` +
-      `Each content preview has up to ${MAX_STREAM_LIST_HEAD_CHARS} characters. content_total_chars gives the full length.` +
+      `${STREAM_TIME_BOUND_FORMAT} ` +
+      `Each page holds up to ${MAX_STREAM_PAGE_ROWS} records, including inactive records. ` +
+      `Each content preview has up to ${MAX_STREAM_ROW_CONTENT_CHARS} characters. content_total_chars gives the full length.` +
       " remaining_count counts matches after this page. Pass next_cursor as cursor with the same filters to continue.",
     menuSummary: STREAM_LIST_TOOL_MENU_SUMMARY,
     allowedOrigins: ["autonomous", "deliberator"],
@@ -123,7 +174,7 @@ export function createStreamListTool(options: {
         untilTs: input.until === undefined ? undefined : Date.parse(input.until),
         senderEntityId: input.sender_entity_id,
         kinds: input.kinds,
-        limit: input.limit ?? MAX_STREAM_LIST_ROWS,
+        limit: input.limit ?? MAX_STREAM_PAGE_ROWS,
         cursor: input.cursor,
       });
       // Some streams have indexed records without a session-table row.
@@ -154,26 +205,13 @@ export function createStreamListTool(options: {
           }
 
           const text = stringifyPromptContent(entry.content);
-          return {
-            id: entry.id,
-            kind: entry.kind,
-            timestamp: entry.timestamp,
-            timestamp_iso: epochMsToIso(entry.timestamp),
-            sender_entity_id: record.sender_entity_id,
-            sender_display_name: resolveSpeakerDisplayName(
-              options.entityRepository,
-              record.sender_entity_id,
-            ),
-            active: record.active,
-            content: utf16SafePrefix(text, MAX_STREAM_LIST_HEAD_CHARS),
-            content_total_chars: text.length,
-            frame_anomaly_labels:
-              entry.frame_anomalies?.map((annotation) => annotation.label) ?? [],
-            audience: entry.audience ?? null,
-            ...memoryDisclosurePayloadFields(
-              options.sourceStreamAudienceDisclosureResolver.resolveStreamEntryLabel(entry),
-            ),
-          };
+          return streamRecordRow(
+            options,
+            entry,
+            record,
+            utf16SafePrefix(text, MAX_STREAM_ROW_CONTENT_CHARS),
+            text.length,
+          );
         }),
         remaining_count: remainingCount,
         next_cursor:

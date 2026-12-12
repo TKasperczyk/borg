@@ -46,6 +46,7 @@ import {
   createOpenQuestionsCreateTool,
   createSemanticWalkTool,
   createSkillsListTool,
+  createStreamSearchTool,
 } from "../../tools/index.js";
 import { ManualClock } from "../../util/clock.js";
 import { SessionsRepository } from "../../sessions/index.js";
@@ -58,6 +59,7 @@ import { createOpenQuestionDormantTrigger } from "../../autonomy/triggers/open-q
 import { annotateEpochFields } from "../../util/iso-instant.js";
 import { SEMANTIC_GET_TOOL_NAME } from "./semantic-get.js";
 import { STREAM_LIST_TOOL_NAME } from "./stream-list.js";
+import { STREAM_SEARCH_TOOL_NAME } from "./stream-search.js";
 import type { ToolDispatchCall } from "../dispatcher.js";
 import { estimatePromptTokens } from "../../util/token-estimate.js";
 import {
@@ -262,6 +264,7 @@ describe("internal tools", () => {
         evidence: [{ id: episode.id, basis: "own_read" }],
       };
       const streamListName = STREAM_LIST_TOOL_NAME.slice("tool.".length);
+      const streamSearchName = STREAM_SEARCH_TOOL_NAME.slice("tool.".length);
       const cases: Array<{
         name: string;
         prefix: string;
@@ -276,6 +279,12 @@ describe("internal tools", () => {
           name: streamListName,
           prefix: "sess_",
           input: (id) => ({ session_id: id }),
+          errorCode: "SESSION_NOT_FOUND",
+        },
+        {
+          name: streamSearchName,
+          prefix: "sess_",
+          input: (id) => ({ query: "Synthetic", session_id: id }),
           errorCode: "SESSION_NOT_FOUND",
         },
         { name: "semantic.get", prefix: "semn_", input: (id) => ({ node_id: id }) },
@@ -495,7 +504,7 @@ describe("internal tools", () => {
           errorCode: "OUTBOUND_POST_TARGET_IS_CURRENT_SESSION",
         },
       ];
-      expect(new Set(cases.map((test) => test.name)).size).toBe(16);
+      expect(new Set(cases.map((test) => test.name)).size).toBe(17);
       const questionCount = harness.db.prepare("SELECT COUNT(*) AS n FROM open_questions").get()!.n;
       for (const test of cases) {
         const label = `${test.name}: ${test.compound ?? "single failure"}`;
@@ -1929,6 +1938,246 @@ describe("internal tools", () => {
       writer.close();
       await harness.cleanup();
     }
+  });
+
+  describe("stream search", () => {
+    async function openSearchFixture() {
+      const clock = new ManualClock(1_000_000);
+      const harness = await createOfflineTestHarness({ clock });
+      const sessionId = createSessionId();
+      const entryIndex = new StreamEntryIndexRepository({
+        db: harness.db,
+        dataDir: harness.tempDir,
+      });
+      const writer = new StreamWriter({ dataDir: harness.tempDir, sessionId, entryIndex, clock });
+      const audience = "合成会話";
+      const privateTo = harness.entityRepository.resolve(audience);
+      const sender = harness.entityRepository.resolve("合成送信者");
+      const message = { kind: "user_msg", sender_entity_id: sender, audience } as const;
+      const append = async (
+        input: Parameters<StreamWriter["append"]>[0],
+        target: Pick<StreamWriter, "append"> = writer,
+      ) => {
+        clock.advance(1);
+        return target.append(input);
+      };
+      const before = await append({ ...message, content: "ZAŻÓŁĆ GĘŚLĄ vor dem Zeitraum" });
+      const lead = "Ω".repeat(200);
+      const tail = " jaźń, sagte sie.";
+      const quarantined = await append({ ...message, content: `${lead} Zażółć gęślą${tail}` });
+      const thought = await append({ ...message, kind: "thought", content: "zażółć gęślą" });
+      const elsewhere = await append(
+        { ...message, content: "zażółć GĘŚLĄ in einem anderen Gespräch" },
+        harness.streamWriter,
+      );
+      const literal = await append({
+        ...message,
+        kind: "agent_msg",
+        content: 'Formel (a+b)*[c]? kostet $5, sie sagte "Hallo" in C:\\Temp\\neu',
+      });
+      const after = await append({ ...message, content: "zażółć gęślą nach dem Zeitraum" });
+      await append({
+        kind: "internal_event",
+        content: { event: QUARANTINED_USER_ENTRY_EVENT, source_stream_entry_id: quarantined.id },
+      });
+
+      return {
+        clock,
+        harness,
+        sessionId,
+        entryIndex,
+        writer,
+        audience,
+        privateTo,
+        records: { before, quarantined, thought, elsewhere, literal, after },
+        quarantinedText: { lead, tail },
+      };
+    }
+
+    type SearchPage = {
+      records: Array<{ id: string } & Record<string, unknown>>;
+      next_cursor: StreamCursor | null;
+      searched: { kinds: string[]; examined: number; complete: boolean } & Record<string, unknown>;
+    };
+
+    it("finds records by folded literal text in every session, inactive ones included, with disclosure labels", async () => {
+      const { harness, sessionId, writer, audience, privateTo, records, quarantinedText } =
+        await openSearchFixture();
+      const { before, quarantined, thought, elsewhere, literal, after } = records;
+
+      try {
+        const dispatcher = createHarnessToolDispatcher(harness);
+        const search = async (input: Record<string, unknown>) => {
+          const result = await dispatcher.dispatch({
+            toolName: STREAM_SEARCH_TOOL_NAME,
+            origin: "deliberator",
+            sessionId: DEFAULT_SESSION_ID,
+            input,
+          });
+          if (!result.ok) throw new Error(result.error);
+          return result.output as SearchPage;
+        };
+        const ids = (page: SearchPage) => page.records.map((record) => record.id);
+        const query = "zażółć gęślą";
+
+        const everywhere = await search({ query });
+        expect(ids(everywhere)).toEqual([after.id, elsewhere.id, quarantined.id, before.id]);
+        expect(ids(await search({ query: query.toUpperCase() }))).toEqual(ids(everywhere));
+        expect(everywhere).toMatchObject({
+          next_cursor: null,
+          searched: {
+            kinds: ["user_msg", "agent_msg"],
+            since: null,
+            until: null,
+            examined: 5,
+            complete: true,
+          },
+        });
+
+        const row = everywhere.records.find((record) => record.id === quarantined.id)!;
+        const text = `${quarantinedText.lead} Zażółć gęślą${quarantinedText.tail}`;
+        const matchStart = quarantinedText.lead.length + 1;
+        expect(row).toMatchObject({
+          session_id: sessionId,
+          kind: "user_msg",
+          active: false,
+          audience,
+          match_start: matchStart,
+          content_total_chars: text.length,
+          disclosure_label: {
+            disclosure_class: "relationship_private",
+            private_to_entity_ids: [privateTo],
+          },
+        });
+        expect(text.slice(matchStart, matchStart + query.length)).toBe("Zażółć gęślą");
+        expect(row.content).toBe(text.slice(row.content_start as number).slice(0, 160));
+        expect(row.content).toHaveLength(160);
+        expect(row.content).toContain("Zażółć gęślą");
+        const read = await dispatcher.dispatch({
+          toolName: "tool.stream.get",
+          origin: "autonomous",
+          input: { stream_entry_id: quarantined.id },
+        });
+        expect(read).toMatchObject({
+          ok: true,
+          output: {
+            entry: { disclosure: row.disclosure, disclosure_label: row.disclosure_label },
+          },
+        });
+        expect(everywhere.records.find((record) => record.id === elsewhere.id)?.session_id).toBe(
+          DEFAULT_SESSION_ID,
+        );
+
+        expect(ids(await search({ query, session_id: sessionId }))).toEqual([
+          after.id,
+          quarantined.id,
+          before.id,
+        ]);
+        const bounded = await search({
+          query,
+          since: new Date(quarantined.timestamp).toISOString(),
+          until: new Date(literal.timestamp).toISOString(),
+        });
+        expect(ids(bounded)).toEqual([elsewhere.id, quarantined.id]);
+        expect(bounded.searched).toMatchObject({
+          since: new Date(quarantined.timestamp).toISOString(),
+          until: new Date(literal.timestamp).toISOString(),
+        });
+        expect(ids(await search({ query, kinds: ["thought"] }))).toEqual([thought.id]);
+        expect(ids(await search({ query, kinds: ["thought", "user_msg"] }))).toEqual([
+          after.id,
+          elsewhere.id,
+          thought.id,
+          quarantined.id,
+          before.id,
+        ]);
+
+        for (const literalQuery of ["(a+b)*[c]?", '"hallo"', "c:\\temp\\", "$5"]) {
+          expect(ids(await search({ query: literalQuery })), literalQuery).toEqual([literal.id]);
+        }
+        expect(ids(await search({ query: "a.b" }))).toEqual([]);
+
+        // A tool_call search does not find the call that is running it.
+        expect(
+          ids(await search({ query: "synthetischer Suchbegriff", kinds: ["tool_call"] })),
+        ).toEqual([]);
+
+        expect(
+          await dispatcher.dispatch({
+            toolName: STREAM_SEARCH_TOOL_NAME,
+            origin: "autonomous",
+            input: { query: "  x " },
+          }),
+        ).toMatchObject({ ok: false, errorCode: "TOOL_INPUT_INVALID" });
+      } finally {
+        writer.close();
+        await harness.cleanup();
+      }
+    });
+
+    it("pages matches without repeats or gaps and says when a capped call left records unexamined", async () => {
+      const { clock, harness, entryIndex, writer, records } = await openSearchFixture();
+      const { before, quarantined, elsewhere, after } = records;
+      const query = "ZAŻÓŁĆ GĘŚLĄ";
+      const expected = [after.id, elsewhere.id, quarantined.id, before.id];
+
+      try {
+        const dispatcher = createHarnessToolDispatcher(harness);
+        const pages: SearchPage[] = [];
+        let cursor: StreamCursor | null = null;
+        do {
+          const result = await dispatcher.dispatch({
+            toolName: STREAM_SEARCH_TOOL_NAME,
+            origin: "autonomous",
+            input: { query, limit: 1, ...(cursor === null ? {} : { cursor }) },
+          });
+          if (!result.ok) throw new Error(result.error);
+          const page = result.output as SearchPage;
+          pages.push(page);
+          cursor = page.next_cursor;
+        } while (cursor !== null);
+        expect(pages.flatMap((page) => page.records.map((record) => record.id))).toEqual(expected);
+        expect(pages.at(-1)?.searched.complete).toBe(true);
+
+        const capped = createStreamSearchTool({
+          dataDir: harness.tempDir,
+          entryIndex,
+          sessionsRepository: new SessionsRepository({ db: harness.db, clock }),
+          entityRepository: harness.entityRepository,
+          sourceStreamAudienceDisclosureResolver: new SourceStreamAudienceDisclosureResolver({
+            dataDir: harness.tempDir,
+            entryIndex,
+            sessionsRepository: { getMany: () => [] },
+            entityRepository: harness.entityRepository,
+          }),
+          maxExaminedRecordsPerCall: 2,
+        });
+        const searchCapped = (cursorInput?: StreamCursor) =>
+          capped.invoke(
+            capped.inputSchema.parse({
+              query,
+              ...(cursorInput === undefined ? {} : { cursor: cursorInput }),
+            }),
+            { sessionId: DEFAULT_SESSION_ID, origin: "autonomous" },
+          );
+        const first = await searchCapped();
+        expect(first.records.map((record) => record.id)).toEqual([after.id]);
+        expect(first.searched).toMatchObject({ examined: 2, complete: false });
+        expect(first.next_cursor).not.toBeNull();
+        const second = await searchCapped(first.next_cursor!);
+        expect(second.records.map((record) => record.id)).toEqual([elsewhere.id, quarantined.id]);
+        expect(second.searched).toMatchObject({ examined: 2, complete: false });
+        const last = await searchCapped(second.next_cursor!);
+        expect(last).toMatchObject({
+          records: [{ id: before.id }],
+          next_cursor: null,
+          searched: { examined: 1, complete: true },
+        });
+      } finally {
+        writer.close();
+        await harness.cleanup();
+      }
+    });
   });
 
   it("returns a message's recorded tool calls without their outputs through the dispatcher", async () => {

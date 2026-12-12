@@ -39,6 +39,17 @@ const cases = [
     },
     3,
   ],
+  [
+    "stream.search",
+    {
+      ...range,
+      query: "合成の語句",
+      session_id: ids.session,
+      sender_entity_id: ids.entity,
+      cursor: { ts: 1_000, entryId: ids.stream_entry },
+    },
+    3,
+  ],
   ["semantic.get", { node_id: ids.semantic_node }, 1],
   ["semantic.walk", { node_id: ids.semantic_node, relation: "supports" }, 1],
   [
@@ -221,7 +232,7 @@ describe("internal tool record ID boundary", () => {
     expect(changed.map((tool) => tool.name).sort()).toEqual(
       [...new Set(cases.map(([name]) => `tool.${name}`))].sort(),
     );
-    expect(changed.flatMap((tool) => tool.recordIdInputs!).length).toBe(29);
+    expect(changed.flatMap((tool) => tool.recordIdInputs!).length).toBe(32);
     const structuredOutput: ToolDefinition = {
       name: "EmitSyntheticReflection",
       description: "Synthetic structured reflection output.",

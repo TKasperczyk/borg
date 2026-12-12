@@ -283,6 +283,7 @@ So when my current knowledge differs from what those past decisions assumed, I r
 - tool.episodic.get: Read the full text of one episodic record by id; use when an excerpt was cut. Includes provenance, lifecycle, and disclosure labels.
 - tool.stream.get: Read the full text of one stream record by id; use when an excerpt was cut. Includes origin, lifecycle, and disclosure labels.
 - tool.stream.list: List raw stream records by session and time, with short previews and IDs to open with tool.stream.get.
+- tool.stream.search: Find raw stream records in any session whose text contains a literal string, newest first, with an excerpt around the match and IDs to open with tool.stream.get.
 - tool.episodic.search: Search episodic memory by relevance.
 - tool.semantic.get: Read a semantic node by id, with its status, disclosure label, and edge counts by relation and direction.
 - tool.observedEvents.get: Read an observed event by the id on its social standing or social memory row, with its full text, source stream IDs, and disclosure label.

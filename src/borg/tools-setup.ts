@@ -69,6 +69,7 @@ import {
   createEpisodicGetTool,
   createStreamGetTool,
   createStreamListTool,
+  createStreamSearchTool,
   createEpisodicSearchTool,
   createGoalsRetireTool,
   createGoalsBlockTool,
@@ -254,6 +255,15 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
     )
     .register(
       createStreamListTool({
+        dataDir: options.dataDir,
+        entryIndex: options.entryIndex,
+        sessionsRepository: options.sessionsRepository,
+        entityRepository: options.entityRepository,
+        sourceStreamAudienceDisclosureResolver: options.sourceStreamAudienceDisclosureResolver,
+      }),
+    )
+    .register(
+      createStreamSearchTool({
         dataDir: options.dataDir,
         entryIndex: options.entryIndex,
         sessionsRepository: options.sessionsRepository,

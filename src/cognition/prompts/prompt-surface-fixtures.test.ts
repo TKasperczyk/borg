@@ -53,6 +53,10 @@ import {
   STREAM_LIST_TOOL_MENU_SUMMARY,
   STREAM_LIST_TOOL_NAME,
 } from "../../tools/internal/stream-list.js";
+import {
+  STREAM_SEARCH_TOOL_MENU_SUMMARY,
+  STREAM_SEARCH_TOOL_NAME,
+} from "../../tools/internal/stream-search.js";
 import { REFLECTION_HOUR_MS } from "../../autonomy/reflection-interval.js";
 import { OWN_RECORDS_PAGE_END_CLAIM } from "../../tools/internal/own-records-page-end-claim.js";
 import {
@@ -1070,6 +1074,7 @@ function makeAutonomousRelationalContext(): DeliberationContext {
           "Read the full text of one stream record by id; use when an excerpt was cut. Includes origin, lifecycle, and disclosure labels.",
       },
       { name: STREAM_LIST_TOOL_NAME, menuSummary: STREAM_LIST_TOOL_MENU_SUMMARY },
+      { name: STREAM_SEARCH_TOOL_NAME, menuSummary: STREAM_SEARCH_TOOL_MENU_SUMMARY },
       {
         name: "tool.episodic.search",
         menuSummary: "Search episodic memory by relevance.",

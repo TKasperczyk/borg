@@ -577,6 +577,63 @@ function scanForwardStreamEntries(
   return scannedEntries;
 }
 
+export type StreamEntryRangeFilters = {
+  sessionId?: SessionId;
+  sinceTs?: number;
+  untilTs?: number;
+  senderEntityId?: EntityId;
+  kinds?: readonly StreamEntryKind[];
+  cursor?: StreamCursor;
+};
+
+export type StreamEntryRangeRecord = {
+  entry_id: StreamEntryId;
+  session_id: SessionId;
+  timestamp: number;
+  sender_entity_id: EntityId | null;
+  active: boolean;
+};
+
+function streamEntryRangeFilters(input: StreamEntryRangeFilters): {
+  filters: string[];
+  values: (string | number)[];
+} {
+  const filters: string[] = [];
+  const values: (string | number)[] = [];
+
+  if (input.sessionId !== undefined) {
+    filters.push("session_id = ?");
+    values.push(input.sessionId);
+  }
+
+  if (input.sinceTs !== undefined) {
+    filters.push("timestamp >= ?");
+    values.push(input.sinceTs);
+  }
+
+  if (input.untilTs !== undefined) {
+    filters.push("timestamp <= ?");
+    values.push(input.untilTs);
+  }
+
+  if (input.senderEntityId !== undefined) {
+    filters.push("sender_entity_id = ?");
+    values.push(input.senderEntityId);
+  }
+
+  if (input.kinds !== undefined) {
+    filters.push(`kind IN (${input.kinds.map(() => "?").join(", ")})`);
+    values.push(...input.kinds);
+  }
+
+  if (input.cursor !== undefined) {
+    filters.push("(timestamp, entry_id) < (?, ?)");
+    values.push(input.cursor.ts, input.cursor.entryId);
+  }
+
+  return { filters, values };
+}
+
 export class StreamEntryIndexRepository {
   private readonly db: SqliteDatabase;
   private readonly dataDir: string;
@@ -1147,15 +1204,12 @@ export class StreamEntryIndexRepository {
     );
   }
 
-  listSessionEntriesInRange(input: {
-    sessionId: SessionId;
-    sinceTs?: number;
-    untilTs?: number;
-    senderEntityId?: EntityId;
-    kinds?: readonly StreamEntryKind[];
-    cursor?: StreamCursor;
-    limit: number;
-  }): {
+  listSessionEntriesInRange(
+    input: StreamEntryRangeFilters & {
+      sessionId: SessionId;
+      limit: number;
+    },
+  ): {
     records: Array<{
       entry_id: StreamEntryId;
       timestamp: number;
@@ -1164,33 +1218,7 @@ export class StreamEntryIndexRepository {
     }>;
     remainingCount: number;
   } {
-    const filters = ["session_id = ?"];
-    const values: (string | number)[] = [input.sessionId];
-
-    if (input.sinceTs !== undefined) {
-      filters.push("timestamp >= ?");
-      values.push(input.sinceTs);
-    }
-
-    if (input.untilTs !== undefined) {
-      filters.push("timestamp <= ?");
-      values.push(input.untilTs);
-    }
-
-    if (input.senderEntityId !== undefined) {
-      filters.push("sender_entity_id = ?");
-      values.push(input.senderEntityId);
-    }
-
-    if (input.kinds !== undefined) {
-      filters.push(`kind IN (${input.kinds.map(() => "?").join(", ")})`);
-      values.push(...input.kinds);
-    }
-
-    if (input.cursor !== undefined) {
-      filters.push("(timestamp, entry_id) < (?, ?)");
-      values.push(input.cursor.ts, input.cursor.entryId);
-    }
+    const { filters, values } = streamEntryRangeFilters(input);
 
     // Count the matching suffix on the same snapshot as the page.
     const rows = this.db
@@ -1218,6 +1246,43 @@ export class StreamEntryIndexRepository {
       })),
       remainingCount: (rows[0]?.match_count ?? 0) - rows.length,
     };
+  }
+
+  /** One page of indexed records in either active state, newest first, in every session unless one is named. */
+  listEntriesNewestFirst(
+    input: StreamEntryRangeFilters & {
+      kinds: readonly StreamEntryKind[];
+      excludeEntryId?: StreamEntryId;
+      limit: number;
+    },
+  ): StreamEntryRangeRecord[] {
+    if (input.kinds.length === 0) {
+      return [];
+    }
+
+    const { filters, values } = streamEntryRangeFilters(input);
+    // Naming both active states lets idx_stream_entry_kind_active_time apply the cursor as a range
+    // within each (kind, active) pair, so a page does not read every row of its kinds.
+    filters.push("active IN (0, 1)");
+
+    if (input.excludeEntryId !== undefined) {
+      filters.push("entry_id != ?");
+      values.push(input.excludeEntryId);
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT entry_id, session_id, timestamp, sender_entity_id, active
+         FROM stream_entry_index
+         WHERE ${filters.join(" AND ")}
+         ORDER BY timestamp DESC, entry_id DESC
+         LIMIT ?`,
+      )
+      .all(...values, input.limit) as Array<
+      Omit<StreamEntryRangeRecord, "active"> & { active: number }
+    >;
+
+    return rows.map((row) => ({ ...row, active: row.active !== 0 }));
   }
 
   lookupSessionEntriesByKind(input: {
