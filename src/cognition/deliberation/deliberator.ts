@@ -221,9 +221,13 @@ const EMISSION_CONTRACT_REMINDER_TAG = "turn_emission_contract";
 // passes fail; a commitment-guard regenerate has no retry net of its own), so every second
 // pass is hardened. The initial attempt is carried by the top-of-prompt contract, so ordinary
 // turns keep their message shape unchanged.
+//
+// When earlier attempts' tool exchanges sit between the current turn and this note, one line
+// says whose they are and that they already ran; without them the anchor is unchanged.
 export function buildEmissionContractRegenerateAnchor(
   availableEmissionNames: readonly EmissionToolName[],
   invalidToolCorrective: string | undefined,
+  carriesToolExchanges: boolean,
 ): string {
   if (availableEmissionNames.length === 0) {
     return "";
@@ -235,6 +239,11 @@ export function buildEmissionContractRegenerateAnchor(
   return [
     `<${EMISSION_CONTRACT_REMINDER_TAG}>`,
     "(Harness scaffolding, not a message from anyone; the current turn is still the most recent conversation message above.)",
+    ...(carriesToolExchanges
+      ? [
+          "The tool calls and results between that message and this note are mine, made earlier in this same turn; they already ran.",
+        ]
+      : []),
     ...(invalidToolCorrective === undefined ? [] : [invalidToolCorrective]),
     `I emit exactly one terminal emission tool now (${toolList}). Any text outside that tool call is never delivered, so my response goes inside the tool -- not in loose prose.`,
     `</${EMISSION_CONTRACT_REMINDER_TAG}>`,
@@ -242,11 +251,14 @@ export function buildEmissionContractRegenerateAnchor(
 }
 
 // A thinking block is signed against the request that produced it: the system prompt, the
-// tools and every message before it. A later attempt renders its own system prompt (a guard
-// regeneration always adds its instruction), so a carried block no longer matches its prefix,
-// and the provider can reject the whole request for it. Leaving out every thinking block of
-// the carried exchanges is an edit the provider accepts. The calls and their results stay,
-// and every carried assistant message keeps its tool_use blocks, so none is left empty.
+// tools and every message before it. A later attempt can render a different system prompt (a
+// guard regeneration always adds its instruction; a retrieval degradation recorded during the
+// earlier attempt changes borg_retrieval_status), and a regeneration after a retry drops the
+// retry's anchor from in front of the retry's exchanges, so a carried block may no longer
+// match its prefix, and the provider can reject the whole request for it. Leaving out every
+// thinking block of the carried exchanges is an edit the provider accepts. The calls and
+// their results stay, and every carried assistant message keeps its tool_use blocks, so none
+// is left empty.
 function withoutThinkingBlocks(message: LLMContentBlockMessage): LLMContentBlockMessage {
   return {
     role: message.role,
@@ -261,16 +273,22 @@ function withoutThinkingBlocks(message: LLMContentBlockMessage): LLMContentBlock
 // so the attempt sees every read and write instead of starting blind and redoing them. An
 // earlier attempt's final response is not replayed (it can hold an unanswered tool_use, or
 // nothing but thinking); its prose travels as before, as the invalid-tool retry's undelivered
-// draft or the guard instruction's previous draft. With no prior exchanges this is exactly
-// the original messages plus the anchor.
-export function buildRegenerateFinalizerMessages(
-  initialMessages: readonly LLMContentBlockMessage[],
-  priorToolExchanges: readonly LLMContentBlockMessage[],
-  anchor: string,
-): LLMContentBlockMessage[] {
+// draft or the guard instruction's previous draft. The anchor is built here, from the same
+// exchanges it describes. With no prior exchanges this is exactly the original messages plus
+// the anchor.
+export function buildRegenerateFinalizerMessages(input: {
+  initialMessages: readonly LLMContentBlockMessage[];
+  priorToolExchanges: readonly LLMContentBlockMessage[];
+  availableEmissionNames: readonly EmissionToolName[];
+  invalidToolCorrective: string | undefined;
+}): LLMContentBlockMessage[] {
   return withTrailingUserMessage(
-    [...initialMessages, ...priorToolExchanges.map(withoutThinkingBlocks)],
-    anchor,
+    [...input.initialMessages, ...input.priorToolExchanges.map(withoutThinkingBlocks)],
+    buildEmissionContractRegenerateAnchor(
+      input.availableEmissionNames,
+      input.invalidToolCorrective,
+      input.priorToolExchanges.length > 0,
+    ),
   );
 }
 
@@ -300,11 +318,12 @@ function buildFinalizerCallOptions(
   // Anchor on every regenerate; initial attempts keep their exact message array.
   const initialMessages =
     variable.finalizerAttempt === "regenerate"
-      ? buildRegenerateFinalizerMessages(
-          context.initialMessages,
-          variable.priorToolExchanges,
-          buildEmissionContractRegenerateAnchor(availableEmissionNames, invalidToolCorrective),
-        )
+      ? buildRegenerateFinalizerMessages({
+          initialMessages: context.initialMessages,
+          priorToolExchanges: variable.priorToolExchanges,
+          availableEmissionNames,
+          invalidToolCorrective,
+        })
       : [...context.initialMessages];
   const configuredSurfaceVariant = options.finalizerSurfaceVariant ?? "legacy";
   const resolvedSurfaceVariant = resolveFinalizerSurfaceVariant(
@@ -507,7 +526,7 @@ export function buildInvalidToolFinalizerRetryPromptSection(
         ];
 
   return [
-    "My previous turn did not emit a valid final response.",
+    "My previous attempt at this turn did not emit a valid final response.",
     invalidToolRetryCause(decision),
     ...previousResponseBlock,
     `I need to emit exactly one of ${availableEmissionNames.join(" / ")} with valid input.`,

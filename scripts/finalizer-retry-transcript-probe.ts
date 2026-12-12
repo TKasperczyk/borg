@@ -14,7 +14,9 @@
  * shape and sends nothing. Without --dry it sends exactly one request through the
  * application's own LLM client, with the options a regenerate attempt sends (no thinking, no
  * effort, the finalizer's tool choice and output cap), and dispatches no tool call. Output
- * never includes message contents, tool inputs or credentials.
+ * never includes message contents, tool inputs or credentials. Those request options mirror
+ * what a regenerate attempt sends in runFinalizer and must be re-checked against that code
+ * before the probe is reused.
  *
  * Usage:
  *   pnpm exec tsx scripts/finalizer-retry-transcript-probe.ts \
@@ -28,7 +30,6 @@ import { z } from "zod";
 import { createLlmFactory } from "../src/borg/clients.js";
 import { loadConfig } from "../src/config/index.js";
 import {
-  buildEmissionContractRegenerateAnchor,
   buildInvalidToolFinalizerRetryPromptSection,
   buildRegenerateFinalizerMessages,
 } from "../src/cognition/deliberation/deliberator.js";
@@ -248,11 +249,12 @@ function buildSecondAttemptMessages(
   return {
     original: original.length,
     exchanges,
-    messages: buildRegenerateFinalizerMessages(
-      original,
-      exchanges,
-      buildEmissionContractRegenerateAnchor(availableEmissionNames, corrective),
-    ),
+    messages: buildRegenerateFinalizerMessages({
+      initialMessages: original,
+      priorToolExchanges: exchanges,
+      availableEmissionNames,
+      invalidToolCorrective: corrective,
+    }),
   };
 }
 

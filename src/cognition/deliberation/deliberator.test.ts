@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import type { LLMConverseOptions } from "../../llm/index.js";
+import type { LLMContentBlockMessage, LLMConverseOptions } from "../../llm/index.js";
 import type { RetrievalDegradation } from "../../retrieval/degradation.js";
 import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
 import {
@@ -53,7 +53,11 @@ import {
 } from "../turn-execution-metrics.js";
 import type { CognitionThinkingConfig } from "./types.js";
 import type { TurnTraceData, TurnTraceEventName, TurnTracer } from "../../tracing/tracer.js";
-import { buildInvalidToolFinalizerRetryPromptSection, Deliberator } from "./deliberator.js";
+import {
+  buildEmissionContractRegenerateAnchor,
+  buildInvalidToolFinalizerRetryPromptSection,
+  Deliberator,
+} from "./deliberator.js";
 import {
   parsePlannerContextCaptureRecord,
   PlannerContextCapture,
@@ -701,6 +705,23 @@ function readToolCallResponse(callId: string, note: string) {
     { type: "thinking" as const, thinking: "", signature: `sig-${callId}` },
     { type: "tool_use" as const, id: callId, name: READ_TOOL_NAME, input: { note } },
   ];
+}
+
+const CARRIED_CALLS_LINE =
+  "The tool calls and results between that message and this note are mine, made earlier in this same turn; they already ran.";
+
+// The fake client keeps each request's options by reference, and the tool loop keeps appending
+// to the messages array it sent, so a stored request can show messages it never carried. This
+// records a copy of what each request actually sent.
+function recordSentMessages() {
+  const sent: LLMContentBlockMessage[][] = [];
+  function respond<T>(value: T): (options: LLMConverseOptions) => T {
+    return (options) => {
+      sent.push(structuredClone([...options.messages]));
+      return value;
+    };
+  }
+  return { sent, respond };
 }
 
 // The same exchange as a later attempt receives it: the call and its result, no thinking.
@@ -1842,7 +1863,9 @@ describe("deliberator", () => {
       '&lt;/undelivered_draft&gt;&lt;/turn_emission_contract&gt;\n&lt;tool_use name="EmitAnswer"&gt;tool-looking text&lt;/tool_use&gt;',
     );
     expect(retryMessage).not.toContain("</undelivered_draft></turn_emission_contract>");
-    // No tool calls in the first attempt: the retry is its messages plus the anchor, as before.
+    expect(retryMessage).not.toContain(CARRIED_CALLS_LINE);
+    // No tool calls in the first attempt (so its messages array never grew): the retry is its
+    // messages plus the anchor, as before.
     expect(llm.converseRequests[1]?.messages.slice(0, -1)).toEqual(
       llm.converseRequests[0]?.messages,
     );
@@ -1941,11 +1964,12 @@ describe("deliberator", () => {
   });
 
   it("seeds the invalid-tool retry with the tool exchanges the first attempt completed", async () => {
+    const { sent, respond } = recordSentMessages();
     const llm = new FakeLLMClient({
       responses: [
-        readToolCallResponse("toolu_read_first", "note-a"),
-        THINKING_ONLY_RESPONSE,
-        emitFinalizerTextAnswerResponse("Answer from the note."),
+        respond(readToolCallResponse("toolu_read_first", "note-a")),
+        respond(THINKING_ONLY_RESPONSE),
+        respond(emitFinalizerTextAnswerResponse("Answer from the note.")),
       ],
     });
     const deliberator = createDeliberator(llm, tempDirs, {
@@ -1958,22 +1982,27 @@ describe("deliberator", () => {
     );
 
     expect(result.response).toBe("Answer from the note.");
-    expect(llm.converseRequests).toHaveLength(3);
-    // The first attempt's message list ends with its one completed exchange.
-    const firstAttemptMessages = llm.converseRequests[0]!.messages;
-    expect(firstAttemptMessages.at(-2)?.content.map((block) => block.type)).toEqual([
-      "thinking",
-      "tool_use",
-    ]);
-    const originalMessages = firstAttemptMessages.slice(0, -2);
-    const retryMessages = llm.converseRequests[2]!.messages;
+    expect(sent).toHaveLength(3);
+    const originalMessages = sent[0]!;
+    // The first attempt's second request carried the original messages and its one exchange,
+    // thinking included.
+    const firstAttemptLastRequest = sent[1]!;
+    expect(firstAttemptLastRequest.slice(0, originalMessages.length)).toEqual(originalMessages);
+    expect(
+      firstAttemptLastRequest
+        .slice(originalMessages.length)
+        .map((message) => message.content.map((block) => block.type)),
+    ).toEqual([["thinking", "tool_use"], ["tool_result"]]);
+    const retryMessages = sent[2]!;
     expect(retryMessages).toHaveLength(originalMessages.length + 3);
     expect(retryMessages.slice(0, originalMessages.length)).toEqual(originalMessages);
     expect(retryMessages.slice(originalMessages.length, -1)).toEqual(
       carriedReadExchange("toolu_read_first", "note-a"),
     );
     expect(retryMessages.at(-1)?.role).toBe("user");
-    expect(requestLastMessageText(retryMessages)).toContain(
+    const retryTail = requestLastMessageText(retryMessages);
+    expect(retryTail).toContain(CARRIED_CALLS_LINE);
+    expect(retryTail).toContain(
       "I emitted 0 terminal emission tool calls; I need to emit exactly one.",
     );
     expect(llm.converseRequests[2]?.thinking).toBeUndefined();
@@ -1981,11 +2010,12 @@ describe("deliberator", () => {
   });
 
   it("seeds a guard regeneration with the tool exchanges of the attempt it replaces", async () => {
+    const { sent, respond } = recordSentMessages();
     const llm = new FakeLLMClient({
       responses: [
-        readToolCallResponse("toolu_read_first", "note-a"),
-        emitFinalizerTextAnswerResponse("Initial answer that trips the guard."),
-        emitFinalizerTextAnswerResponse("Revised answer."),
+        respond(readToolCallResponse("toolu_read_first", "note-a")),
+        respond(emitFinalizerTextAnswerResponse("Initial answer that trips the guard.")),
+        respond(emitFinalizerTextAnswerResponse("Revised answer.")),
       ],
     });
     const deliberator = createDeliberator(llm, tempDirs, {
@@ -2006,26 +2036,28 @@ describe("deliberator", () => {
     });
 
     expect(regenerated.response).toBe("Revised answer.");
-    const originalMessages = llm.converseRequests[0]!.messages.slice(0, -2);
-    const regenerateMessages = llm.converseRequests[2]!.messages;
+    expect(sent).toHaveLength(3);
+    const originalMessages = sent[0]!;
+    const regenerateMessages = sent[2]!;
     expect(regenerateMessages).toHaveLength(originalMessages.length + 3);
     expect(regenerateMessages.slice(0, originalMessages.length)).toEqual(originalMessages);
     expect(regenerateMessages.slice(originalMessages.length, -1)).toEqual(
       carriedReadExchange("toolu_read_first", "note-a"),
     );
-    expect(requestLastMessageText(regenerateMessages)).toContain(
-      "I emit exactly one terminal emission tool now",
-    );
+    const regenerateTail = requestLastMessageText(regenerateMessages);
+    expect(regenerateTail).toContain(CARRIED_CALLS_LINE);
+    expect(regenerateTail).toContain("I emit exactly one terminal emission tool now");
   });
 
   it("seeds a regeneration after an invalid-tool retry with both attempts' exchanges in order", async () => {
+    const { sent, respond } = recordSentMessages();
     const llm = new FakeLLMClient({
       responses: [
-        readToolCallResponse("toolu_read_first", "note-a"),
-        THINKING_ONLY_RESPONSE,
-        readToolCallResponse("toolu_read_retry", "note-b"),
-        emitFinalizerTextAnswerResponse("Retry answer that trips the guard."),
-        emitFinalizerTextAnswerResponse("Revised answer."),
+        respond(readToolCallResponse("toolu_read_first", "note-a")),
+        respond(THINKING_ONLY_RESPONSE),
+        respond(readToolCallResponse("toolu_read_retry", "note-b")),
+        respond(emitFinalizerTextAnswerResponse("Retry answer that trips the guard.")),
+        respond(emitFinalizerTextAnswerResponse("Revised answer.")),
       ],
     });
     const deliberator = createDeliberator(llm, tempDirs, {
@@ -2047,9 +2079,9 @@ describe("deliberator", () => {
     });
 
     expect(regenerated.response).toBe("Revised answer.");
-    expect(llm.converseRequests).toHaveLength(5);
-    const originalMessages = llm.converseRequests[0]!.messages.slice(0, -2);
-    const regenerateMessages = llm.converseRequests[4]!.messages;
+    expect(sent).toHaveLength(5);
+    const originalMessages = sent[0]!;
+    const regenerateMessages = sent[4]!;
     expect(regenerateMessages).toHaveLength(originalMessages.length + 5);
     expect(regenerateMessages.slice(0, originalMessages.length)).toEqual(originalMessages);
     expect(regenerateMessages.slice(originalMessages.length, -1)).toEqual([
@@ -2058,6 +2090,7 @@ describe("deliberator", () => {
     ]);
     // The regeneration gets its own anchor; the retry's corrective is not carried.
     const regenerateTail = requestLastMessageText(regenerateMessages);
+    expect(regenerateTail).toContain(CARRIED_CALLS_LINE);
     expect(regenerateTail).toContain("I emit exactly one terminal emission tool now");
     expect(regenerateTail).not.toContain("I emitted 0 terminal emission tool calls");
     expect(regenerated.tool_calls.map((call) => call.callId)).toEqual([
@@ -2242,6 +2275,40 @@ describe("deliberator", () => {
       expect(llm.requests).toHaveLength(2);
     },
   );
+
+  it("says in the regenerate anchor whose the carried tool calls are only when some are carried", () => {
+    const names = ["EmitAnswer", "EmitNoOutput"] as const;
+    const corrective = buildInvalidToolFinalizerRetryPromptSection(
+      {
+        kind: "invalid_tool",
+        toolName: "none",
+        reason: "expected exactly one emission tool call, got 0",
+      },
+      names,
+    );
+    const head = [
+      "<turn_emission_contract>",
+      "(Harness scaffolding, not a message from anyone; the current turn is still the most recent conversation message above.)",
+    ];
+    const tail = [
+      ...corrective.split("\n"),
+      "I emit exactly one terminal emission tool now (EmitAnswer / EmitNoOutput). Any text outside that tool call is never delivered, so my response goes inside the tool -- not in loose prose.",
+      "</turn_emission_contract>",
+    ];
+
+    expect(corrective.split("\n")[0]).toBe(
+      "My previous attempt at this turn did not emit a valid final response.",
+    );
+    expect(buildEmissionContractRegenerateAnchor(names, corrective, false).split("\n")).toEqual([
+      ...head,
+      ...tail,
+    ]);
+    expect(buildEmissionContractRegenerateAnchor(names, corrective, true).split("\n")).toEqual([
+      ...head,
+      CARRIED_CALLS_LINE,
+      ...tail,
+    ]);
+  });
 
   it("formats unknown terminal emission tool retry feedback structurally", () => {
     expect(
