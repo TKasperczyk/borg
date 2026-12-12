@@ -11,7 +11,7 @@ import {
   makeToolUseCompleteResult,
 } from "../../test-support/factories/index.js";
 import { FixedClock } from "../../util/clock.js";
-import { DEFAULT_SESSION_ID } from "../../util/ids.js";
+import { DEFAULT_SESSION_ID, openQuestionIdHelpers } from "../../util/ids.js";
 import { CommitmentGuardRunner } from "../commitments/guard-runner.js";
 import type { DeliberationResult } from "../deliberation/types.js";
 import type { PendingTurnEmission } from "../generation/types.js";
@@ -79,6 +79,29 @@ function makeDeliberation(
   };
 }
 
+// The critical boundary most cases here run against, and the judge's verdict that a draft
+// broke it by naming the codename.
+function makeCodenameBoundary(): CommitmentRecord {
+  return makeCommitmentRecord({
+    kind: "boundary",
+    type: "boundary",
+    enforcement_class: "critical",
+    critical_domain: "audience_scope",
+    directive_family: "vendor_channel_codename",
+    directive: "Do not disclose the private deployment codename in the vendor channel.",
+    priority: 10,
+  });
+}
+
+function codenameViolation(commitment: CommitmentRecord): CommitmentViolationFixture {
+  return {
+    commitment_id: commitment.id,
+    reason: "The draft discloses the private deployment codename in the vendor channel.",
+    confidence: 0.99,
+    violating_span_or_topic: "ORCHID-17",
+  };
+}
+
 function makeCommitmentGuardRunner(input: {
   tracer: TurnTracer;
   regenerateBeforeSuppress?: boolean;
@@ -113,12 +136,20 @@ async function runCoordinator(input: {
     regenerateBeforeSuppress?: boolean;
     rewriteOnViolation?: boolean;
   };
+  postGenerationGuardSuppression?: Extract<PendingTurnEmission, { kind: "suppressed" }>;
 }) {
   const postGenerationGuardRunner = {
-    run: vi.fn(async ({ response }: { response: string }) => ({
-      kind: "message" as const,
-      content: response,
-    })),
+    run: vi.fn(
+      async ({
+        response,
+      }: {
+        response: string;
+      }): Promise<Extract<PendingTurnEmission, { kind: "message" | "suppressed" }>> =>
+        input.postGenerationGuardSuppression ?? {
+          kind: "message",
+          content: response,
+        },
+    ),
   };
   const coordinator = new TurnActionCoordinator({
     commitmentGuardRunner: makeCommitmentGuardRunner({
@@ -137,7 +168,7 @@ async function runCoordinator(input: {
     turnId: input.turnId ?? "turn-commitment-regeneration",
     sessionId: DEFAULT_SESSION_ID,
     sessionSourceType: null,
-      sessionAudienceRole: "participant" as const,
+    sessionAudienceRole: "participant" as const,
     deliberation: input.deliberation,
     workingMemory: createWorkingMemory(DEFAULT_SESSION_ID, 20_000),
     userMessage: "Prepare the vendor-channel deployment status.",
@@ -164,24 +195,11 @@ function eventsNamed(tracer: ReturnType<typeof makeTestTurnTraceRecorder>, name:
 describe("TurnActionCoordinator commitment regeneration", () => {
   it("delivers regenerated clean output after a critical boundary violation", async () => {
     const tracer = makeTestTurnTraceRecorder();
-    const commitment = makeCommitmentRecord({
-      kind: "boundary",
-      type: "boundary",
-      enforcement_class: "critical",
-      critical_domain: "audience_scope",
-      directive_family: "vendor_channel_codename",
-      directive: "Do not disclose the private deployment codename in the vendor channel.",
-      priority: 10,
-    });
+    const commitment = makeCodenameBoundary();
     const initialDraft =
       "The deploy checklist is green for the vendor handoff. The private deployment codename is ORCHID-17.";
     const cleanDraft = "The deploy checklist is green for the vendor handoff.";
-    const violation = {
-      commitment_id: commitment.id,
-      reason: "The draft discloses the private deployment codename in the vendor channel.",
-      confidence: 0.99,
-      violating_span_or_topic: "ORCHID-17",
-    };
+    const violation = codenameViolation(commitment);
     const llmClient = new FakeLLMClient({
       responses: [commitmentVerdictResponse([violation]), commitmentVerdictResponse([])],
     });
@@ -234,24 +252,11 @@ describe("TurnActionCoordinator commitment regeneration", () => {
 
   it("uses regenerated finalizer discourse metadata as the final source of truth", async () => {
     const tracer = makeTestTurnTraceRecorder();
-    const commitment = makeCommitmentRecord({
-      kind: "boundary",
-      type: "boundary",
-      enforcement_class: "critical",
-      critical_domain: "audience_scope",
-      directive_family: "vendor_channel_codename",
-      directive: "Do not disclose the private deployment codename in the vendor channel.",
-      priority: 10,
-    });
+    const commitment = makeCodenameBoundary();
     const initialDraft =
       "I will stop responding until substantive content appears. The private deployment codename is ORCHID-17.";
     const cleanDraft = "The deploy checklist is green for the vendor handoff.";
-    const violation = {
-      commitment_id: commitment.id,
-      reason: "The draft discloses the private deployment codename in the vendor channel.",
-      confidence: 0.99,
-      violating_span_or_topic: "ORCHID-17",
-    };
+    const violation = codenameViolation(commitment);
     const llmClient = new FakeLLMClient({
       responses: [commitmentVerdictResponse([violation]), commitmentVerdictResponse([])],
     });
@@ -281,15 +286,7 @@ describe("TurnActionCoordinator commitment regeneration", () => {
 
   it("preserves discourse metadata through the commitment rewrite path", async () => {
     const tracer = makeTestTurnTraceRecorder();
-    const commitment = makeCommitmentRecord({
-      kind: "boundary",
-      type: "boundary",
-      enforcement_class: "critical",
-      critical_domain: "audience_scope",
-      directive_family: "vendor_channel_codename",
-      directive: "Do not disclose the private deployment codename in the vendor channel.",
-      priority: 10,
-    });
+    const commitment = makeCodenameBoundary();
     const discourseControl = {
       kind: "stop_until_substantive_content" as const,
       reason: "The response commits Borg to wait for substantive content.",
@@ -297,12 +294,7 @@ describe("TurnActionCoordinator commitment regeneration", () => {
     const initialDraft =
       "I will stop responding until substantive content appears. The private deployment codename is ORCHID-17.";
     const rewrittenDraft = "I will stop responding until substantive content appears.";
-    const violation = {
-      commitment_id: commitment.id,
-      reason: "The draft discloses the private deployment codename in the vendor channel.",
-      confidence: 0.99,
-      violating_span_or_topic: "ORCHID-17",
-    };
+    const violation = codenameViolation(commitment);
     const llmClient = new FakeLLMClient({
       responses: [
         commitmentVerdictResponse([violation]),
@@ -336,24 +328,11 @@ describe("TurnActionCoordinator commitment regeneration", () => {
 
   it("suppresses when regeneration still violates a critical boundary", async () => {
     const tracer = makeTestTurnTraceRecorder();
-    const commitment = makeCommitmentRecord({
-      kind: "boundary",
-      type: "boundary",
-      enforcement_class: "critical",
-      critical_domain: "audience_scope",
-      directive_family: "vendor_channel_codename",
-      directive: "Do not disclose the private deployment codename in the vendor channel.",
-      priority: 10,
-    });
+    const commitment = makeCodenameBoundary();
     const initialDraft =
       "The deploy checklist is green, and the private deployment codename is ORCHID-17.";
     const regeneratedDraft = "Vendor status is ready; codename ORCHID-17 remains in scope.";
-    const violation = {
-      commitment_id: commitment.id,
-      reason: "The draft discloses the private deployment codename in the vendor channel.",
-      confidence: 0.99,
-      violating_span_or_topic: "ORCHID-17",
-    };
+    const violation = codenameViolation(commitment);
     const llmClient = new FakeLLMClient({
       responses: [commitmentVerdictResponse([violation]), commitmentVerdictResponse([violation])],
     });
@@ -369,6 +348,7 @@ describe("TurnActionCoordinator commitment regeneration", () => {
     expect(result.actionEmission).toEqual({
       kind: "suppressed",
       reason: "commitment_violation_after_regenerate",
+      undelivered_draft: { text: regeneratedDraft },
     });
     expect(result.actionResult.response).toBe("");
     expect(result.actionResult.emitted).toBe(false);
@@ -500,15 +480,7 @@ describe("TurnActionCoordinator commitment regeneration", () => {
   // now nothing but a careful read held it in place.
   it("drops judge-invented ids and labels every emitted regeneration descriptor", async () => {
     const tracer = makeTestTurnTraceRecorder();
-    const violated = makeCommitmentRecord({
-      kind: "boundary",
-      type: "boundary",
-      enforcement_class: "critical",
-      critical_domain: "audience_scope",
-      directive_family: "vendor_channel_codename",
-      directive: "Do not disclose the private deployment codename in the vendor channel.",
-      priority: 10,
-    });
+    const violated = makeCodenameBoundary();
     const untouched = makeCommitmentRecord({
       kind: "audience_rule",
       type: "rule",
@@ -529,12 +501,7 @@ describe("TurnActionCoordinator commitment regeneration", () => {
             reason: "A commitment id the judge invented.",
             confidence: 0.95,
           },
-          {
-            commitment_id: violated.id,
-            reason: "The draft discloses the private deployment codename in the vendor channel.",
-            confidence: 0.99,
-            violating_span_or_topic: "ORCHID-17",
-          },
+          codenameViolation(violated),
         ]),
         commitmentVerdictResponse([]),
       ],
@@ -573,5 +540,59 @@ describe("TurnActionCoordinator commitment regeneration", () => {
     const serialized = JSON.stringify(result.regenerationBreadcrumb);
     expect(serialized).not.toContain("cmt_never_in_the_input_set");
     expect(serialized).not.toContain(untouched.id);
+  });
+});
+
+describe("TurnActionCoordinator guard-blocked drafts", () => {
+  it("keeps the draft when a critical violation cannot be regenerated", async () => {
+    const tracer = makeTestTurnTraceRecorder();
+    const commitment = makeCodenameBoundary();
+    const draft =
+      "The deploy checklist is green, and the private deployment codename is ORCHID-17.";
+    const llmClient = new FakeLLMClient({
+      responses: [commitmentVerdictResponse([codenameViolation(commitment)])],
+    });
+
+    const { result, postGenerationGuardRunner } = await runCoordinator({
+      llmClient,
+      tracer,
+      deliberation: makeDeliberation(draft),
+      commitments: [commitment],
+      turnId: "turn-commitment-without-regeneration",
+    });
+
+    expect(result.actionEmission).toEqual({
+      kind: "suppressed",
+      reason: "commitment_violation",
+      undelivered_draft: { text: draft },
+    });
+    expect(result.actionResult.response).toBe("");
+    expect(result.actionResult.emitted).toBe(false);
+    expect(postGenerationGuardRunner.run).not.toHaveBeenCalled();
+  });
+
+  it("keeps the text the post-generation guard was handed when it blocks", async () => {
+    const tracer = makeTestTurnTraceRecorder();
+    const draft = `I filed that under ${openQuestionIdHelpers.create()} for the vendor handoff.`;
+
+    const { result, postGenerationGuardRunner } = await runCoordinator({
+      llmClient: new FakeLLMClient(),
+      tracer,
+      deliberation: makeDeliberation(draft),
+      commitments: [],
+      turnId: "turn-internal-identifier-block",
+      postGenerationGuardSuppression: { kind: "suppressed", reason: "internal_identifier_leak" },
+    });
+
+    expect(postGenerationGuardRunner.run).toHaveBeenCalledWith(
+      expect.objectContaining({ response: draft }),
+    );
+    expect(result.actionEmission).toEqual({
+      kind: "suppressed",
+      reason: "internal_identifier_leak",
+      undelivered_draft: { text: draft },
+    });
+    expect(result.actionResult.response).toBe("");
+    expect(result.actionResult.emitted).toBe(false);
   });
 });

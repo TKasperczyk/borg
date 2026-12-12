@@ -14,7 +14,7 @@ import type { AutonomyTriggerContext } from "../autonomy-trigger.js";
 import type { CommitmentGuardResult, CommitmentGuardRunner } from "../commitments/guard-runner.js";
 import type { DeliberationResult } from "../deliberation/deliberator.js";
 import type { ClosureLoopDialogueAct } from "../generation/closure-loop.js";
-import type { PendingTurnEmission } from "../generation/types.js";
+import type { PendingTurnEmission, UndeliveredDraft } from "../generation/types.js";
 import type { TurnPostGenerationGuardRunner } from "../generation/turn-post-generation-guard.js";
 import { traceTurnPhase } from "../lifecycle/turn-phase/phase-trace.js";
 import { toTraceJsonValue, type TurnTracer } from "../../tracing/tracer.js";
@@ -123,6 +123,26 @@ function withMessageMetadata<T extends PendingTurnEmission>(
       ? {}
       : { discourse_control: source.discourse_control }),
   } as T;
+}
+
+// A guard that suppresses a message withholds text that was ready to send. Keep that text on
+// the suppression, as the finalizer's invalid-tool path does, so the stored marker can show
+// the entity what it tried to say. The text is the one handed to the guard that suppressed:
+// after a regeneration that is the redraft, not the first attempt, and after a commitment
+// rewrite it is the rewrite. A suppression that already carries a draft keeps its own.
+function withGuardBlockedDraft<T extends PendingTurnEmission>(emission: T, guardedText: string): T {
+  if (
+    emission.kind !== "suppressed" ||
+    emission.undelivered_draft !== undefined ||
+    guardedText.length === 0
+  ) {
+    return emission;
+  }
+
+  return {
+    ...emission,
+    undelivered_draft: { text: guardedText } satisfies UndeliveredDraft,
+  };
 }
 
 function pendingEmissionFromDeliberation(deliberation: DeliberationResult): PendingTurnEmission {
@@ -391,32 +411,35 @@ export class TurnActionCoordinator {
         const commitmentEmission =
           rawCommitmentEmission.kind === "message"
             ? withMessageMetadata(rawCommitmentEmission, currentDeliberationEmission)
-            : rawCommitmentEmission;
+            : withGuardBlockedDraft(rawCommitmentEmission, currentDeliberation.response);
         const guardedEmission =
           commitmentEmission.kind === "suppressed"
             ? commitmentEmission
             : withMessageMetadata(
-                await this.options.postGenerationGuardRunner.run({
-                  llmClient: input.llmClient,
-                  turnId: input.turnId,
-                  response: commitmentEmission.content,
-                  sessionId: input.sessionId,
-                  sessionSourceType: input.sessionSourceType,
-                  sessionAudienceRole: input.sessionAudienceRole,
-                  persistedUserEntry: input.persistedUserEntry,
-                  retrievedEpisodes: input.retrievedEpisodes,
-                  activeCommitments: input.applicableCommitments,
-                  closureLoop: input.workingMemory.discourse_state?.closure_loop ?? null,
-                  closurePressureHistory:
-                    input.workingMemory.discourse_state?.closure_pressure_history ?? [],
-                  recentSuppressions:
-                    input.workingMemory.discourse_state?.recent_suppressions ?? [],
-                  currentUserClosureKind: input.currentUserClosureKind,
-                  currentTurn: input.workingMemory.turn_counter,
-                  audienceEntityId: input.audienceEntityId,
-                  knownInternalIdentifiers: input.knownInternalIdentifiers,
-                  persistedUserEntries: input.persistedUserEntries,
-                }),
+                withGuardBlockedDraft(
+                  await this.options.postGenerationGuardRunner.run({
+                    llmClient: input.llmClient,
+                    turnId: input.turnId,
+                    response: commitmentEmission.content,
+                    sessionId: input.sessionId,
+                    sessionSourceType: input.sessionSourceType,
+                    sessionAudienceRole: input.sessionAudienceRole,
+                    persistedUserEntry: input.persistedUserEntry,
+                    retrievedEpisodes: input.retrievedEpisodes,
+                    activeCommitments: input.applicableCommitments,
+                    closureLoop: input.workingMemory.discourse_state?.closure_loop ?? null,
+                    closurePressureHistory:
+                      input.workingMemory.discourse_state?.closure_pressure_history ?? [],
+                    recentSuppressions:
+                      input.workingMemory.discourse_state?.recent_suppressions ?? [],
+                    currentUserClosureKind: input.currentUserClosureKind,
+                    currentTurn: input.workingMemory.turn_counter,
+                    audienceEntityId: input.audienceEntityId,
+                    knownInternalIdentifiers: input.knownInternalIdentifiers,
+                    persistedUserEntries: input.persistedUserEntries,
+                  }),
+                  commitmentEmission.content,
+                ),
                 commitmentEmission,
               );
 
