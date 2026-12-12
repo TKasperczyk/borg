@@ -126,6 +126,12 @@ export type ToolLoopResult = {
   text: string;
   iterations: number;
   toolCallsMade: ToolLoopCallRecord[];
+  /**
+   * The completed tool exchanges, in order: each assistant message that called tools
+   * (all its blocks), then the user message carrying their results. The final response
+   * is never among them. Empty when no tool was called.
+   */
+  toolExchanges: LLMContentBlockMessage[];
   terminalToolCalls: LLMToolUseBlock[];
   stopReason: "text" | "max_iterations" | "terminal_tool";
   usage: ToolLoopUsage;
@@ -324,6 +330,10 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
   const autonomousToolRoundDeadline = loopStartedAt + AUTONOMOUS_TOOL_LOOP_TOOL_ROUND_BUDGET_MS;
   const autonomousLoopDeadline = loopStartedAt + AUTONOMOUS_TOOL_LOOP_WALL_CLOCK_BUDGET_MS;
   const messages = options.initialMessages.map((message) => cloneMessage(message));
+  // Everything after the initial messages is a completed exchange: the loop appends an
+  // assistant tool-call message together with its results, and never the final response.
+  const completedToolExchanges = (): LLMContentBlockMessage[] =>
+    messages.slice(options.initialMessages.length);
   const anthropicTools = toAnthropicToolDefinitions(options.tools);
   const allowedToolNames = new Set(options.tools.map((tool) => tool.name));
   const unavailableToolNames = new Set(options.unavailableToolNames ?? []);
@@ -369,6 +379,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
           text: lastResponseText,
           iterations,
           toolCallsMade,
+          toolExchanges: completedToolExchanges(),
           terminalToolCalls: [],
           stopReason: "max_iterations",
           usage,
@@ -474,6 +485,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         text: lastResponseText,
         iterations,
         toolCallsMade,
+        toolExchanges: completedToolExchanges(),
         terminalToolCalls: [],
         stopReason: "max_iterations",
         usage,
@@ -522,6 +534,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         text: extractText(response.messageBlocks),
         iterations,
         toolCallsMade,
+        toolExchanges: completedToolExchanges(),
         terminalToolCalls,
         stopReason: "terminal_tool",
         usage,
@@ -533,6 +546,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         text: extractText(response.messageBlocks),
         iterations,
         toolCallsMade,
+        toolExchanges: completedToolExchanges(),
         terminalToolCalls: [],
         stopReason: forcedTextOnly ? "max_iterations" : "text",
         usage,
@@ -843,7 +857,7 @@ function countBlockChars(block: LLMContentBlock): number {
   return block.tool_use_id.length + content.length;
 }
 
-function countConversePromptChars(
+export function countConversePromptChars(
   system: LLMConverseOptions["system"],
   messages: readonly LLMContentBlockMessage[],
 ): number {

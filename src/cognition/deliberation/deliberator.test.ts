@@ -247,11 +247,12 @@ function createDeliberator(
     clock?: Clock;
     goalPresentation?: GoalPresentationStore;
     planRequestedVerificationMembershipTokenBudget?: number;
+    toolDispatcher?: ToolDispatcher;
   } = {},
 ): Deliberator {
   return new Deliberator({
     llmClient: llm,
-    toolDispatcher: createToolDispatcher(tempDirs),
+    toolDispatcher: options.toolDispatcher ?? createToolDispatcher(tempDirs),
     cognitionModel: "sonnet",
     cognitionThinking: options.cognitionThinking,
     tracer: options.tracer,
@@ -667,6 +668,59 @@ function emitMultipleFinalizerToolResponse(
     stop_reason: "tool_use" as const,
     tool_calls: [...tools],
   };
+}
+
+const READ_TOOL_NAME = "tool.stream.get";
+const THINKING_ONLY_RESPONSE = [{ type: "thinking" as const, thinking: "", signature: "sig-end" }];
+const ADAPTIVE_COGNITION_THINKING: CognitionThinkingConfig = {
+  enabled: true,
+  mode: "adaptive",
+  effort: "high",
+  budget_tokens: 2048,
+};
+
+function createDispatcherWithReadTool(tempDirs: string[]): ToolDispatcher {
+  const dispatcher = createToolDispatcher(tempDirs);
+  dispatcher.register({
+    name: READ_TOOL_NAME,
+    description: "Reads a made-up note.",
+    allowedOrigins: ["deliberator"],
+    writeScope: "read",
+    inputSchema: z.object({ note: z.string() }).strict(),
+    outputSchema: z.object({ text: z.string() }).strict(),
+    async invoke(input: { note: string }) {
+      return { text: `contents of ${input.note}` };
+    },
+  });
+  return dispatcher;
+}
+
+// A finalizer response that thinks, then calls the read tool.
+function readToolCallResponse(callId: string, note: string) {
+  return [
+    { type: "thinking" as const, thinking: "", signature: `sig-${callId}` },
+    { type: "tool_use" as const, id: callId, name: READ_TOOL_NAME, input: { note } },
+  ];
+}
+
+// The same exchange as a later attempt receives it: the call and its result, no thinking.
+function carriedReadExchange(callId: string, note: string) {
+  return [
+    {
+      role: "assistant",
+      content: [{ type: "tool_use", id: callId, name: READ_TOOL_NAME, input: { note } }],
+    },
+    {
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: callId,
+          content: JSON.stringify({ text: `contents of ${note}` }),
+        },
+      ],
+    },
+  ];
 }
 
 class CapturingTracer implements TurnTracer {
@@ -1788,6 +1842,10 @@ describe("deliberator", () => {
       '&lt;/undelivered_draft&gt;&lt;/turn_emission_contract&gt;\n&lt;tool_use name="EmitAnswer"&gt;tool-looking text&lt;/tool_use&gt;',
     );
     expect(retryMessage).not.toContain("</undelivered_draft></turn_emission_contract>");
+    // No tool calls in the first attempt: the retry is its messages plus the anchor, as before.
+    expect(llm.converseRequests[1]?.messages.slice(0, -1)).toEqual(
+      llm.converseRequests[0]?.messages,
+    );
     expect(llm.converseRequests[0]?.thinking).toEqual({ type: "adaptive" });
     expect(llm.converseRequests[0]?.effort).toBe("max");
     expect(llm.requests[0]?.tool_choice).toBeUndefined();
@@ -1880,6 +1938,132 @@ describe("deliberator", () => {
     expect(requestLastMessageText(llm.requests[0]?.messages)).not.toContain(
       "I emit exactly one terminal emission tool now",
     );
+  });
+
+  it("seeds the invalid-tool retry with the tool exchanges the first attempt completed", async () => {
+    const llm = new FakeLLMClient({
+      responses: [
+        readToolCallResponse("toolu_read_first", "note-a"),
+        THINKING_ONLY_RESPONSE,
+        emitFinalizerTextAnswerResponse("Answer from the note."),
+      ],
+    });
+    const deliberator = createDeliberator(llm, tempDirs, {
+      cognitionThinking: ADAPTIVE_COGNITION_THINKING,
+      toolDispatcher: createDispatcherWithReadTool(tempDirs),
+    });
+
+    const result = await deliberator.run(
+      simpleDeliberationContext({ turnId: "turn-retry-carries-exchanges" }),
+    );
+
+    expect(result.response).toBe("Answer from the note.");
+    expect(llm.converseRequests).toHaveLength(3);
+    // The first attempt's message list ends with its one completed exchange.
+    const firstAttemptMessages = llm.converseRequests[0]!.messages;
+    expect(firstAttemptMessages.at(-2)?.content.map((block) => block.type)).toEqual([
+      "thinking",
+      "tool_use",
+    ]);
+    const originalMessages = firstAttemptMessages.slice(0, -2);
+    const retryMessages = llm.converseRequests[2]!.messages;
+    expect(retryMessages).toHaveLength(originalMessages.length + 3);
+    expect(retryMessages.slice(0, originalMessages.length)).toEqual(originalMessages);
+    expect(retryMessages.slice(originalMessages.length, -1)).toEqual(
+      carriedReadExchange("toolu_read_first", "note-a"),
+    );
+    expect(retryMessages.at(-1)?.role).toBe("user");
+    expect(requestLastMessageText(retryMessages)).toContain(
+      "I emitted 0 terminal emission tool calls; I need to emit exactly one.",
+    );
+    expect(llm.converseRequests[2]?.thinking).toBeUndefined();
+    expect(result.tool_calls.map((call) => call.callId)).toEqual(["toolu_read_first"]);
+  });
+
+  it("seeds a guard regeneration with the tool exchanges of the attempt it replaces", async () => {
+    const llm = new FakeLLMClient({
+      responses: [
+        readToolCallResponse("toolu_read_first", "note-a"),
+        emitFinalizerTextAnswerResponse("Initial answer that trips the guard."),
+        emitFinalizerTextAnswerResponse("Revised answer."),
+      ],
+    });
+    const deliberator = createDeliberator(llm, tempDirs, {
+      cognitionThinking: ADAPTIVE_COGNITION_THINKING,
+      toolDispatcher: createDispatcherWithReadTool(tempDirs),
+    });
+
+    const result = await deliberator.run(
+      simpleDeliberationContext({ turnId: "turn-regenerate-carries-exchanges" }),
+    );
+    const regenerated = await result.regenerateFinalResponse!({
+      additionalPromptSections: [
+        {
+          blockId: "borg_commitment_regeneration_instruction",
+          text: "<commitment_revision>Revise the answer.</commitment_revision>",
+        },
+      ],
+    });
+
+    expect(regenerated.response).toBe("Revised answer.");
+    const originalMessages = llm.converseRequests[0]!.messages.slice(0, -2);
+    const regenerateMessages = llm.converseRequests[2]!.messages;
+    expect(regenerateMessages).toHaveLength(originalMessages.length + 3);
+    expect(regenerateMessages.slice(0, originalMessages.length)).toEqual(originalMessages);
+    expect(regenerateMessages.slice(originalMessages.length, -1)).toEqual(
+      carriedReadExchange("toolu_read_first", "note-a"),
+    );
+    expect(requestLastMessageText(regenerateMessages)).toContain(
+      "I emit exactly one terminal emission tool now",
+    );
+  });
+
+  it("seeds a regeneration after an invalid-tool retry with both attempts' exchanges in order", async () => {
+    const llm = new FakeLLMClient({
+      responses: [
+        readToolCallResponse("toolu_read_first", "note-a"),
+        THINKING_ONLY_RESPONSE,
+        readToolCallResponse("toolu_read_retry", "note-b"),
+        emitFinalizerTextAnswerResponse("Retry answer that trips the guard."),
+        emitFinalizerTextAnswerResponse("Revised answer."),
+      ],
+    });
+    const deliberator = createDeliberator(llm, tempDirs, {
+      cognitionThinking: ADAPTIVE_COGNITION_THINKING,
+      toolDispatcher: createDispatcherWithReadTool(tempDirs),
+    });
+
+    const result = await deliberator.run(
+      simpleDeliberationContext({ turnId: "turn-retry-then-regenerate" }),
+    );
+    expect(result.response).toBe("Retry answer that trips the guard.");
+    const regenerated = await result.regenerateFinalResponse!({
+      additionalPromptSections: [
+        {
+          blockId: "borg_commitment_regeneration_instruction",
+          text: "<commitment_revision>Revise the answer.</commitment_revision>",
+        },
+      ],
+    });
+
+    expect(regenerated.response).toBe("Revised answer.");
+    expect(llm.converseRequests).toHaveLength(5);
+    const originalMessages = llm.converseRequests[0]!.messages.slice(0, -2);
+    const regenerateMessages = llm.converseRequests[4]!.messages;
+    expect(regenerateMessages).toHaveLength(originalMessages.length + 5);
+    expect(regenerateMessages.slice(0, originalMessages.length)).toEqual(originalMessages);
+    expect(regenerateMessages.slice(originalMessages.length, -1)).toEqual([
+      ...carriedReadExchange("toolu_read_first", "note-a"),
+      ...carriedReadExchange("toolu_read_retry", "note-b"),
+    ]);
+    // The regeneration gets its own anchor; the retry's corrective is not carried.
+    const regenerateTail = requestLastMessageText(regenerateMessages);
+    expect(regenerateTail).toContain("I emit exactly one terminal emission tool now");
+    expect(regenerateTail).not.toContain("I emitted 0 terminal emission tool calls");
+    expect(regenerated.tool_calls.map((call) => call.callId)).toEqual([
+      "toolu_read_first",
+      "toolu_read_retry",
+    ]);
   });
 
   it("suppresses with invalid_tool_after_regenerate when the retry is also malformed", async () => {

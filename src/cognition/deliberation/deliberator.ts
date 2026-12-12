@@ -7,7 +7,7 @@ import { withRetrievedRecordEvidence } from "../record-evidence.js";
 import type { StreamWriter } from "../../stream/index.js";
 import { SystemClock, type Clock } from "../../util/clock.js";
 import { escapeXmlText } from "../../util/prompt-tags.js";
-import type { LLMCompleteOptions } from "../../llm/index.js";
+import type { LLMCompleteOptions, LLMContentBlockMessage } from "../../llm/index.js";
 import { renderAutonomyTriggerPresentation } from "../autonomy-trigger.js";
 import {
   DEFAULT_DELIBERATION_PLAN_MAX_TOKENS,
@@ -183,8 +183,14 @@ type FinalizerCallOptionsContext = {
 type FinalizerCallVariableOptions = {
   path: RunFinalizerOptions["path"];
   additionalPromptSections?: RunFinalizerOptions["additionalPromptSections"];
-  finalizerAttempt: NonNullable<RunFinalizerOptions["finalizerAttempt"]>;
-};
+} & (
+  | { finalizerAttempt: "initial" }
+  | {
+      finalizerAttempt: "regenerate";
+      // The completed tool exchanges of this turn's earlier attempts, in order.
+      priorToolExchanges: FinalizerResult["toolExchanges"];
+    }
+);
 type FinalizerTriadResultInput = {
   finalized: FinalizerEmission;
   toolCalls: FinalizerResult["toolCallsMade"];
@@ -215,7 +221,7 @@ const EMISSION_CONTRACT_REMINDER_TAG = "turn_emission_contract";
 // passes fail; a commitment-guard regenerate has no retry net of its own), so every second
 // pass is hardened. The initial attempt is carried by the top-of-prompt contract, so ordinary
 // turns keep their message shape unchanged.
-function buildEmissionContractRegenerateAnchor(
+export function buildEmissionContractRegenerateAnchor(
   availableEmissionNames: readonly EmissionToolName[],
   invalidToolCorrective: string | undefined,
 ): string {
@@ -233,6 +239,39 @@ function buildEmissionContractRegenerateAnchor(
     `I emit exactly one terminal emission tool now (${toolList}). Any text outside that tool call is never delivered, so my response goes inside the tool -- not in loose prose.`,
     `</${EMISSION_CONTRACT_REMINDER_TAG}>`,
   ].join("\n");
+}
+
+// A thinking block is signed against the request that produced it: the system prompt, the
+// tools and every message before it. A later attempt renders its own system prompt (a guard
+// regeneration always adds its instruction), so a carried block no longer matches its prefix,
+// and the provider can reject the whole request for it. Leaving out every thinking block of
+// the carried exchanges is an edit the provider accepts. The calls and their results stay,
+// and every carried assistant message keeps its tool_use blocks, so none is left empty.
+function withoutThinkingBlocks(message: LLMContentBlockMessage): LLMContentBlockMessage {
+  return {
+    role: message.role,
+    content: message.content.filter(
+      (block) => block.type !== "thinking" && block.type !== "redacted_thinking",
+    ),
+  };
+}
+
+// A second finalizer attempt continues from what the turn's earlier attempts already did:
+// their completed tool exchanges sit between the original messages and the trailing anchor,
+// so the attempt sees every read and write instead of starting blind and redoing them. An
+// earlier attempt's final response is not replayed (it can hold an unanswered tool_use, or
+// nothing but thinking); its prose travels as before, as the invalid-tool retry's undelivered
+// draft or the guard instruction's previous draft. With no prior exchanges this is exactly
+// the original messages plus the anchor.
+export function buildRegenerateFinalizerMessages(
+  initialMessages: readonly LLMContentBlockMessage[],
+  priorToolExchanges: readonly LLMContentBlockMessage[],
+  anchor: string,
+): LLMContentBlockMessage[] {
+  return withTrailingUserMessage(
+    [...initialMessages, ...priorToolExchanges.map(withoutThinkingBlocks)],
+    anchor,
+  );
 }
 
 function buildFinalizerCallOptions(
@@ -261,8 +300,9 @@ function buildFinalizerCallOptions(
   // Anchor on every regenerate; initial attempts keep their exact message array.
   const initialMessages =
     variable.finalizerAttempt === "regenerate"
-      ? withTrailingUserMessage(
+      ? buildRegenerateFinalizerMessages(
           context.initialMessages,
+          variable.priorToolExchanges,
           buildEmissionContractRegenerateAnchor(availableEmissionNames, invalidToolCorrective),
         )
       : [...context.initialMessages];
@@ -812,6 +852,7 @@ export class Deliberator {
               ],
             ),
             finalizerAttempt: "regenerate",
+            priorToolExchanges: response.toolExchanges,
           }),
         ),
     });
@@ -821,6 +862,10 @@ export class Deliberator {
     let toolCalls = [
       ...response.toolCallsMade,
       ...(responseForResult === response ? [] : responseForResult.toolCallsMade),
+    ];
+    const toolExchanges = [
+      ...response.toolExchanges,
+      ...(responseForResult === response ? [] : responseForResult.toolExchanges),
     ];
     let usage =
       input.priorUsage === undefined
@@ -865,6 +910,7 @@ export class Deliberator {
             regeneration.additionalPromptSections,
           ),
           finalizerAttempt: "regenerate",
+          priorToolExchanges: toolExchanges,
         }),
       );
       const regeneratedFinalized = buildFinalizerEmission(

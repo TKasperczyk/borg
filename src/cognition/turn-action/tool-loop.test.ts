@@ -124,6 +124,7 @@ describe("executeToolLoop", () => {
       text: "done",
       iterations: 0,
       toolCallsMade: [],
+      toolExchanges: [],
       stopReason: "text",
     });
     expect(llm.converseRequests[0]?.tools).toBeUndefined();
@@ -273,6 +274,7 @@ describe("executeToolLoop", () => {
       text: "discard me",
       iterations: 0,
       toolCallsMade: [],
+      toolExchanges: [],
       stopReason: "terminal_tool",
     });
     expect(result.terminalToolCalls).toMatchObject([
@@ -351,23 +353,29 @@ describe("executeToolLoop", () => {
         },
       ],
     });
-    expect(llm.converseRequests[1]?.messages.at(-2)).toEqual({
-      role: "assistant",
-      content: [
-        { type: "thinking", thinking: "", signature: "sig-before-tool" },
-        { type: "tool_use", id: "toolu_1", name: "tool.test.echo", input: { value: "hello" } },
-      ],
-    });
-    expect(llm.converseRequests[1]?.messages.at(-1)).toEqual({
-      role: "user",
-      content: [
-        {
-          type: "tool_result",
-          tool_use_id: "toolu_1",
-          content: '{"echoed":"hello"}',
-        },
-      ],
-    });
+    const exchanges = [
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "", signature: "sig-before-tool" },
+          { type: "tool_use", id: "toolu_1", name: "tool.test.echo", input: { value: "hello" } },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_1",
+            content: '{"echoed":"hello"}',
+          },
+        ],
+      },
+    ];
+    expect(llm.converseRequests[1]?.messages.slice(-2)).toEqual(exchanges);
+    // The completed exchange comes back in full, thinking included; the final text
+    // response is not among the exchanges.
+    expect(result.toolExchanges).toEqual(exchanges);
 
     const entries = new StreamReader({
       dataDir: tempDir,
