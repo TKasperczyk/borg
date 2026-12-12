@@ -223,7 +223,8 @@ const EMISSION_CONTRACT_REMINDER_TAG = "turn_emission_contract";
 // turns keep their message shape unchanged.
 //
 // When earlier attempts' tool exchanges sit between the current turn and this note, one line
-// says whose they are and that they already ran; without them the anchor is unchanged.
+// says whose they are and that each result shows what its call did (a call the loop skipped
+// did not run, and its result says so); without them the anchor is unchanged.
 export function buildEmissionContractRegenerateAnchor(
   availableEmissionNames: readonly EmissionToolName[],
   invalidToolCorrective: string | undefined,
@@ -241,7 +242,7 @@ export function buildEmissionContractRegenerateAnchor(
     "(Harness scaffolding, not a message from anyone; the current turn is still the most recent conversation message above.)",
     ...(carriesToolExchanges
       ? [
-          "The tool calls and results between that message and this note are mine, made earlier in this same turn; they already ran.",
+          "The tool calls and results between that message and this note are mine, made earlier in this same turn; each result shows what its call did.",
         ]
       : []),
     ...(invalidToolCorrective === undefined ? [] : [invalidToolCorrective]),

@@ -708,7 +708,7 @@ function readToolCallResponse(callId: string, note: string) {
 }
 
 const CARRIED_CALLS_LINE =
-  "The tool calls and results between that message and this note are mine, made earlier in this same turn; they already ran.";
+  "The tool calls and results between that message and this note are mine, made earlier in this same turn; each result shows what its call did.";
 
 // The fake client keeps each request's options by reference, and the tool loop keeps appending
 // to the messages array it sent, so a stored request can show messages it never carried. This
