@@ -9,9 +9,9 @@ import type { SpeakerEntityRepository } from "../speaker-tags.js";
 import {
   actorForStreamEntry,
   optionalStateMetadata,
-  replyTargetStateMetadata,
   streamPersistenceClass,
   transcriptState,
+  transcriptStateMetadata,
 } from "./entry-metadata.js";
 import { TRANSCRIPT_TRUST_RANK } from "./section-buckets.js";
 import type { ScopeResolver } from "./scope-resolver.js";
@@ -65,7 +65,7 @@ function transcriptRawEntry(
   resolver: ScopeResolver,
   entityRepository: SpeakerEntityRepository | undefined,
 ): EvidenceLedgerEntry {
-  const stateMetadata = replyTargetStateMetadata(entry, entityRepository);
+  const stateMetadata = transcriptStateMetadata(entry, entityRepository);
 
   return {
     id: `current_session_stream:${entry.id}`,

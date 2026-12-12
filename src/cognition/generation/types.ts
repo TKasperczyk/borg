@@ -1,4 +1,4 @@
-import type { StreamEntryPersistenceClass } from "../../stream/index.js";
+import type { StreamEntry, StreamEntryPersistenceClass } from "../../stream/index.js";
 import type { ClosurePressureHistoryReason } from "../../memory/working/index.js";
 import { entityIdHelpers, type EntityId, type StreamEntryId } from "../../util/ids.js";
 import { isPlainRecord } from "../../util/guards.js";
@@ -93,6 +93,22 @@ export function undeliveredDraftFromContent(content: unknown): UndeliveredDraft 
   }
 
   return { text: draft.text };
+}
+
+// The reason code a suppression or observation marker was written with, read off the stored
+// row; "unknown" when the row carries none.
+export function markerReason(entry: StreamEntry): string {
+  if (entry.kind !== "agent_suppressed" && entry.kind !== "agent_observed") {
+    return "unknown";
+  }
+
+  const content = entry.content;
+
+  if (isPlainRecord(content) && typeof content.reason === "string" && content.reason.length > 0) {
+    return content.reason;
+  }
+
+  return "unknown";
 }
 
 export const NATURAL_SILENCE_SUPPRESSION_REASONS = [

@@ -7,7 +7,7 @@ import {
 } from "../../stream/index.js";
 import type { StreamEntryId } from "../../util/ids.js";
 import { escapeXmlText } from "../../util/prompt-tags.js";
-import { undeliveredDraftFromContent } from "../generation/types.js";
+import { markerReason, undeliveredDraftFromContent } from "../generation/types.js";
 
 import type { RecencyMessage, RecencyWindow } from "./types.js";
 
@@ -77,24 +77,6 @@ function streamKindToRole(kind: StreamEntry["kind"]): RecencyMessage["role"] | n
   }
 
   return null;
-}
-
-function markerReason(entry: StreamEntry): string {
-  if (entry.kind !== "agent_suppressed" && entry.kind !== "agent_observed") {
-    return "unknown";
-  }
-
-  const content = entry.content;
-
-  if (content !== null && typeof content === "object" && !Array.isArray(content)) {
-    const reason = (content as Record<string, unknown>).reason;
-
-    if (typeof reason === "string" && reason.length > 0) {
-      return reason;
-    }
-  }
-
-  return "unknown";
 }
 
 function sanitizeObservationReason(reason: string): string {

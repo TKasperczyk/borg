@@ -2467,6 +2467,7 @@ describe("EvidenceLedgerBuilder", () => {
       actor: "assistant",
       state: "undelivered_draft",
       text: draftText,
+      state_metadata: { suppression_reason: "invalid_tool_after_regenerate" },
     });
     expect(
       ledger.sections

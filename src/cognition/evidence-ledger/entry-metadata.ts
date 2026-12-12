@@ -8,7 +8,7 @@ import {
 } from "../../retrieval/index.js";
 import type { StreamEntry, TranscriptStreamEntry } from "../../stream/index.js";
 import type { EntityId } from "../../util/ids.js";
-import { undeliveredDraftFromContent } from "../generation/types.js";
+import { markerReason, undeliveredDraftFromContent } from "../generation/types.js";
 import type { EvidenceLedgerBuildInput } from "./builder-types.js";
 import { resolveSpeakerDisplayName, type SpeakerEntityRepository } from "../speaker-tags.js";
 import type { ScopeResolver } from "./scope-resolver.js";
@@ -66,7 +66,26 @@ export function speakerStateMetadata(
   };
 }
 
-export function replyTargetStateMetadata(
+// A suppression row that carries a draft renders the draft as its text, which displaces the
+// content a draft-less row shows its reason code in. Carry the reason on the same row, so a
+// withheld draft never reads as text that merely failed to go out.
+export function transcriptStateMetadata(
+  entry: TranscriptStreamEntry,
+  entityRepository: SpeakerEntityRepository | undefined,
+): Record<string, unknown> | undefined {
+  const replyTarget = replyTargetStateMetadata(entry, entityRepository);
+
+  if (
+    entry.kind !== "agent_suppressed" ||
+    undeliveredDraftFromContent(entry.content) === undefined
+  ) {
+    return replyTarget;
+  }
+
+  return { ...replyTarget, suppression_reason: markerReason(entry) };
+}
+
+function replyTargetStateMetadata(
   entry: TranscriptStreamEntry,
   entityRepository: SpeakerEntityRepository | undefined,
 ): Record<string, unknown> | undefined {
