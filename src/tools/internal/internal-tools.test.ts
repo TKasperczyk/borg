@@ -1987,6 +1987,8 @@ describe("internal tools", () => {
         sessionId,
         entryIndex,
         writer,
+        append,
+        message,
         audience,
         privateTo,
         records: { before, quarantined, thought, elsewhere, literal, after },
@@ -2001,8 +2003,17 @@ describe("internal tools", () => {
     };
 
     it("finds records by folded literal text in every session, inactive ones included, with disclosure labels", async () => {
-      const { harness, sessionId, writer, audience, privateTo, records, quarantinedText } =
-        await openSearchFixture();
+      const {
+        harness,
+        sessionId,
+        writer,
+        append,
+        message,
+        audience,
+        privateTo,
+        records,
+        quarantinedText,
+      } = await openSearchFixture();
       const { before, quarantined, thought, elsewhere, literal, after } = records;
 
       try {
@@ -2073,16 +2084,14 @@ describe("internal tools", () => {
           quarantined.id,
           before.id,
         ]);
-        const bounded = await search({
-          query,
+        // Both bounds are inclusive: each lands exactly on a matching record.
+        const bounds = {
           since: new Date(quarantined.timestamp).toISOString(),
-          until: new Date(literal.timestamp).toISOString(),
-        });
+          until: new Date(elsewhere.timestamp).toISOString(),
+        };
+        const bounded = await search({ query, ...bounds });
         expect(ids(bounded)).toEqual([elsewhere.id, quarantined.id]);
-        expect(bounded.searched).toMatchObject({
-          since: new Date(quarantined.timestamp).toISOString(),
-          until: new Date(literal.timestamp).toISOString(),
-        });
+        expect(bounded.searched).toMatchObject(bounds);
         expect(ids(await search({ query, kinds: ["thought"] }))).toEqual([thought.id]);
         expect(ids(await search({ query, kinds: ["thought", "user_msg"] }))).toEqual([
           after.id,
@@ -2092,7 +2101,7 @@ describe("internal tools", () => {
           before.id,
         ]);
 
-        for (const literalQuery of ["(a+b)*[c]?", '"hallo"', "c:\\temp\\", "$5"]) {
+        for (const literalQuery of ["(a+b)*[c]?", '"hallo"', "c:\\temp\\", "$5", "$"]) {
           expect(ids(await search({ query: literalQuery })), literalQuery).toEqual([literal.id]);
         }
         expect(ids(await search({ query: "a.b" }))).toEqual([]);
@@ -2106,9 +2115,18 @@ describe("internal tools", () => {
           await dispatcher.dispatch({
             toolName: STREAM_SEARCH_TOOL_NAME,
             origin: "autonomous",
-            input: { query: "  x " },
+            input: { query: "   " },
           }),
         ).toMatchObject({ ok: false, errorCode: "TOOL_INPUT_INVALID" });
+
+        // İ lower-cases to two UTF-16 units; positions still count the original text.
+        const dottedText = `${"İ".repeat(150)} zażółć gęślą ${"ж".repeat(150)}`;
+        const dotted = await append({ ...message, content: dottedText });
+        const [dottedRow] = (
+          await search({ query, since: new Date(dotted.timestamp).toISOString() })
+        ).records;
+        expect(dottedRow).toMatchObject({ id: dotted.id, match_start: 151, content_start: 77 });
+        expect(dottedRow!.content).toBe(dottedText.slice(77, 237));
       } finally {
         writer.close();
         await harness.cleanup();

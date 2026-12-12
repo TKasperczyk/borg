@@ -577,7 +577,7 @@ function scanForwardStreamEntries(
   return scannedEntries;
 }
 
-export type StreamEntryRangeFilters = {
+type StreamEntryRangeFilters = {
   sessionId?: SessionId;
   sinceTs?: number;
   untilTs?: number;
@@ -586,7 +586,7 @@ export type StreamEntryRangeFilters = {
   cursor?: StreamCursor;
 };
 
-export type StreamEntryRangeRecord = {
+type StreamEntryRangeRecord = {
   entry_id: StreamEntryId;
   session_id: SessionId;
   timestamp: number;
@@ -1261,8 +1261,10 @@ export class StreamEntryIndexRepository {
     }
 
     const { filters, values } = streamEntryRangeFilters(input);
-    // Naming both active states lets idx_stream_entry_kind_active_time apply the cursor as a range
-    // within each (kind, active) pair, so a page does not read every row of its kinds.
+    // The page walks idx_stream_entry_kind_active_time from the cursor down within each
+    // (kind, active) pair; naming both active states makes the cursor a range there. Left to
+    // itself, a session-scoped query takes the (session_id, kind) index and sorts every row of the
+    // session's kinds for each page.
     filters.push("active IN (0, 1)");
 
     if (input.excludeEntryId !== undefined) {
@@ -1273,7 +1275,7 @@ export class StreamEntryIndexRepository {
     const rows = this.db
       .prepare(
         `SELECT entry_id, session_id, timestamp, sender_entity_id, active
-         FROM stream_entry_index
+         FROM stream_entry_index INDEXED BY idx_stream_entry_kind_active_time
          WHERE ${filters.join(" AND ")}
          ORDER BY timestamp DESC, entry_id DESC
          LIMIT ?`,

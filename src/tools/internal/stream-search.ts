@@ -35,11 +35,14 @@ export const STREAM_SEARCH_TOOL_NAME = "tool.stream.search";
 export const STREAM_SEARCH_TOOL_MENU_SUMMARY =
   "Find raw stream records in any session whose text contains a literal string, newest first, with an excerpt around the match and IDs to open with tool.stream.get.";
 
-const MIN_QUERY_CHARS = 2;
+// One character can be a whole word in some scripts.
+const MIN_QUERY_CHARS = 1;
 const MAX_QUERY_CHARS = 100;
-// Bounds one call's work: past it the call returns a cursor instead of running longer. Sized so one
-// call covers every user_msg and agent_msg record of the live-size store it was measured on.
-const MAX_EXAMINED_RECORDS_PER_CALL = 10_000;
+// Bounds one call's work: past it the call returns a cursor instead of running longer. Sized well
+// above the user_msg and agent_msg records of the live-size store it was measured on (about nine
+// thousand, read in about two seconds), so a search over them stays one call as the store grows: a
+// second model round trip costs more than the extra reading.
+const MAX_EXAMINED_RECORDS_PER_CALL = 25_000;
 // Records read between yields to the event loop. Small, because one tool_result can hold megabytes.
 const EXAMINE_BATCH_SIZE = 25;
 
@@ -138,7 +141,8 @@ export function createStreamSearchTool(
     name: STREAM_SEARCH_TOOL_NAME,
     description:
       STREAM_SEARCH_TOOL_MENU_SUMMARY +
-      " The match is a case-insensitive literal substring of the record's text, not a word or meaning match, so a shorter stem also finds inflected forms." +
+      " The match is a literal substring of the record's text that ignores letter case and nothing else, so accents and spelling must match exactly." +
+      " It is not a word or meaning match; a shorter fragment also finds longer words that contain it." +
       " A record with structured content is matched on its JSON text, as tool.stream.get shows it." +
       ` kinds defaults to ${NARRATIVE_STREAM_ENTRY_KINDS.join(" and ")}; inactive records are included.` +
       " Optional filters: session_id, inclusive since and until bounds, and recorded sender ID. " +
@@ -163,10 +167,12 @@ export function createStreamSearchTool(
       const kinds = [...new Set(input.kinds ?? NARRATIVE_STREAM_ENTRY_KINDS)];
       const limit = input.limit ?? MAX_STREAM_PAGE_ROWS;
       const query = foldCase(input.query);
+      const sinceTs = input.since === undefined ? undefined : Date.parse(input.since);
+      const untilTs = input.until === undefined ? undefined : Date.parse(input.until);
       const filters = {
         sessionId: input.session_id,
-        sinceTs: input.since === undefined ? undefined : Date.parse(input.since),
-        untilTs: input.until === undefined ? undefined : Date.parse(input.until),
+        sinceTs,
+        untilTs,
         senderEntityId: input.sender_entity_id,
         kinds,
         // This call's own tool_call record already carries the query.
@@ -199,9 +205,11 @@ export function createStreamSearchTool(
         for (const candidate of candidates) {
           const entry = entries.get(candidate.entry_id);
           if (entry === undefined) {
-            throw new ToolError("Could not read an indexed stream record while searching", {
-              code: "STREAM_SEARCH_RECORD_UNREADABLE",
-            });
+            throw new ToolError(
+              `Could not read indexed stream record ${candidate.entry_id} ` +
+                `(${epochMsToIso(candidate.timestamp) ?? candidate.timestamp}) while searching`,
+              { code: "STREAM_SEARCH_RECORD_UNREADABLE" },
+            );
           }
 
           examined += 1;
@@ -247,8 +255,8 @@ export function createStreamSearchTool(
         next_cursor: complete ? null : (cursor ?? null),
         searched: {
           kinds,
-          since: input.since === undefined ? null : epochMsToIso(Date.parse(input.since)),
-          until: input.until === undefined ? null : epochMsToIso(Date.parse(input.until)),
+          since: sinceTs === undefined ? null : epochMsToIso(sinceTs),
+          until: untilTs === undefined ? null : epochMsToIso(untilTs),
           examined,
           complete,
         },
