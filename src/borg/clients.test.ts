@@ -7,7 +7,7 @@ import { DEFAULT_CONFIG } from "../config/index.js";
 import { AnthropicLLMClient, callStructuredTool, type LLMCompleteOptions } from "../llm/index.js";
 import { getLlmErrorUsage } from "../llm/usage.js";
 import { getBudgetErrorTokens, withBudget, wrapLlmClientWithSink } from "../offline/budget.js";
-import { JsonlTracer } from "../tracing/tracer.js";
+import { CallbackTracer, JsonlTracer, type CallbackTraceEntry } from "../tracing/tracer.js";
 import { SystemClock } from "../util/clock.js";
 import { LLMError } from "../util/errors.js";
 import { createLazyLlmClient, createLlmFactory } from "./clients.js";
@@ -189,6 +189,43 @@ describe("production LLM compatibility wiring", () => {
       budget: request.budget,
       model: request.model,
       ...response(false).usage,
+    });
+  });
+
+  it("records a failed call of the factory's client with its status and attempts", async () => {
+    const entries: CallbackTraceEntry[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          json({ type: "error", error: { type: "invalid_request_error", message: "bad" } }, 400),
+        ),
+    );
+    const client = createLlmFactory(
+      DEFAULT_CONFIG,
+      undefined,
+      { ANTHROPIC_API_KEY: "test-key" },
+      new SystemClock(),
+      undefined,
+      new CallbackTracer({ sink: (entry) => entries.push(entry) }),
+    )();
+
+    await expect(
+      client.complete({ ...request, tools: undefined, tool_choice: undefined }),
+    ).rejects.toBeInstanceOf(LLMError);
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      event: "provider_call.failed",
+      client: "model",
+      method: "complete",
+      budget: request.budget,
+      model: request.model,
+      outcome: "threw",
+      errorName: "LLMError",
+      status: 400,
+      attempts: 1,
     });
   });
 

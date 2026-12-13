@@ -93,6 +93,7 @@ import { TurnReflectionCoordinator } from "./reflection/turn-reflection-coordina
 import { TurnRetrievalCoordinator } from "./retrieval/turn-coordinator.js";
 import { SessionLock } from "./session-lock.js";
 import { TurnSelfContextBuilder } from "./self/turn-self-context.js";
+import { runInProviderCallScope } from "../tracing/provider-call-trace.js";
 import { NOOP_TRACER, type TurnTerminalOutcome, type TurnTracer } from "../tracing/tracer.js";
 import type { TurnOrchestratorInput } from "./turn-input.js";
 import { isAutonomousLikeTurnOrigin, type CognitiveMode, type IntentRecord } from "./types.js";
@@ -604,14 +605,16 @@ export class TurnOrchestrator {
       try {
         try {
           const result = await turnExecutionMetricsStorage.run(executionMetrics, () =>
-            this.turnPhaseCoordinator.run({
-              input: phaseInput,
-              globalTurnCounter,
-              sessionId,
-              turnId,
-              streamWriter,
-              lifecycleTracker,
-            }),
+            runInProviderCallScope({ turnId, sessionId }, () =>
+              this.turnPhaseCoordinator.run({
+                input: phaseInput,
+                globalTurnCounter,
+                sessionId,
+                turnId,
+                streamWriter,
+                lifecycleTracker,
+              }),
+            ),
           );
           lifecycleTracker.commitTurnState({ turnId, sessionId });
           terminalOutcome =

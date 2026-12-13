@@ -97,6 +97,7 @@ export const TRACE_EVENT_TAXONOMY = {
     "finalizer.completed",
   ],
   tools: ["tool_call.started", "tool_call.completed"],
+  provider: ["provider_call.failed"],
   commitments: [
     "commitment_guard.shadow_observation",
     "commitment_guard.advisory_violation_observed",

@@ -11,7 +11,13 @@ export {
   type LLMRefusalStopDetails,
   type LLMStopReasonClassification,
 } from "./stop-reason.js";
-import { addLlmUsage, attachLlmErrorUsage, reportLlmErrorUsage, type LLMUsage } from "./usage.js";
+import {
+  addLlmUsage,
+  attachLlmErrorAttempts,
+  attachLlmErrorUsage,
+  reportLlmErrorUsage,
+  type LLMUsage,
+} from "./usage.js";
 import Anthropic from "@anthropic-ai/sdk";
 import { APIConnectionError as OpenAIConnectionError, APIError as OpenAIAPIError } from "openai";
 import type {
@@ -1103,6 +1109,8 @@ type AnthropicCallState = {
   allowRetries: boolean;
   refusalRetries: number;
   statusRetries: number;
+  // Provider requests made for this logical call, across retries, auth recovery and reminders.
+  attempts: number;
   usage: LLMUsage;
 };
 
@@ -1135,6 +1143,7 @@ async function runWithAnthropicTransportRetries(
 
   while (true) {
     attempt += 1;
+    options.callState.attempts += 1;
     const progress: AnthropicAttemptProgress = { responseStarted: false };
 
     try {
@@ -2840,6 +2849,7 @@ export class AnthropicLLMClient implements LLMClient {
       allowRetries: options.singleAttempt !== true,
       refusalRetries: 0,
       statusRetries: 0,
+      attempts: 0,
       usage: { input_tokens: 0, output_tokens: 0 },
     };
     let result: T;
@@ -2854,6 +2864,7 @@ export class AnthropicLLMClient implements LLMClient {
       });
     } catch (error) {
       attachLlmErrorUsage(error, state.usage);
+      attachLlmErrorAttempts(error, state.attempts);
       await reportLlmErrorUsage(error, this.usageSink, {
         model: options.model,
         budget: options.budget,

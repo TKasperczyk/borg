@@ -52,6 +52,24 @@ export function getLlmErrorUsage(error: unknown): LLMUsage | undefined {
   return errorUsageRecord(error)?.usage;
 }
 
+// How many provider requests a failed logical call made, kept the same way as its usage.
+const consumedAttempts = new WeakMap<object, number>();
+
+export function attachLlmErrorAttempts(error: unknown, attempts: number): void {
+  if (error !== null && typeof error === "object") {
+    consumedAttempts.set(error, attempts);
+  }
+}
+
+export function getLlmErrorAttempts(error: unknown): number | undefined {
+  const carrier = findInErrorCauseChain(
+    error,
+    (candidate): candidate is object =>
+      candidate !== null && typeof candidate === "object" && consumedAttempts.has(candidate),
+  );
+  return carrier === undefined ? undefined : consumedAttempts.get(carrier);
+}
+
 export async function reportLlmErrorUsage(
   error: unknown,
   sink: TokenUsageSink | undefined,

@@ -7,12 +7,16 @@ import { sleep, SystemClock, type Clock } from "../util/clock.js";
 import { runWithDeadline } from "../util/deadline.js";
 import {
   EmbeddingBackoffError,
-  embeddingHttpError,
   embeddingRetryAt,
   type EmbeddingRequestState,
 } from "./request-retry.js";
 export { EmbeddingBackoffError, type EmbeddingRequestState } from "./request-retry.js";
-import { ConfigError, EmbeddingError, findInErrorCauseChain } from "../util/errors.js";
+import {
+  ConfigError,
+  EmbeddingError,
+  findHttpErrorInCauseChain,
+  findInErrorCauseChain,
+} from "../util/errors.js";
 import { toWellFormedUtf16 } from "../util/utf16-boundary.js";
 import { utf8SafePrefix } from "../util/utf8-boundary.js";
 
@@ -513,7 +517,7 @@ export class OpenAICompatibleEmbeddingClient implements EmbeddingClient {
                   }),
               });
             } catch (error) {
-              const http = embeddingHttpError(error);
+              const http = findHttpErrorInCauseChain(error);
               // Retain provider backoff even when this error cannot be retried.
               // The next caller, and every retry path below, share this floor.
               const providerRetryAt = embeddingRetryAt(http?.headers, this.clock.now());

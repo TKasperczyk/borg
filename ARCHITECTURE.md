@@ -2516,6 +2516,17 @@ rescues with `attempt`, `kind` (`stall` or `connection`), optional `code`, and
 `retry_transport`. A streaming stall retry deliberately switches to
 non-streaming transport.
 
+Those `llm_call.*` events are written by the call sites that pass a tracer.
+`provider_call.failed` is written at the clients themselves: `Borg.open` wraps
+the model client and the embedding client it uses, built or injected, so every
+call that throws after the client's own retries, and every model result whose
+stop reason classifies as a refusal, leaves one event whichever site made it.
+It carries `client`, `method`, the request's `budget`, `model`, `outcome`, the
+error's name, code, bounded message and HTTP status, the stop reason and refusal
+category, the client's attempt count when known, `durationMs` and `aborted`;
+never prompt, response or refusal explanation text. Calls inside a turn or a
+maintenance run carry its id; other calls carry `no_turn`.
+
 ### Suppression And Abort Shapes
 
 Invalid finalizer tool protocol is a structural finalization failure. If the

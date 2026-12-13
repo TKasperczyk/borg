@@ -1,4 +1,4 @@
-import { getLlmErrorUsage } from "./usage.js";
+import { getLlmErrorAttempts, getLlmErrorUsage } from "./usage.js";
 import { traceLlmCallRetryHook } from "../tracing/llm-call-trace.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -2706,6 +2706,7 @@ describe("llm", () => {
       stopReasonClassification: { kind: "refusal", raw: "refusal" },
     });
     expect(getLlmErrorUsage(error)).toMatchObject({ input_tokens: 36, output_tokens: 21 });
+    expect(getLlmErrorAttempts(error)).toBe(3);
     expect(create).toHaveBeenCalledTimes(3);
     expect(create.mock.calls[0]?.[0]).toEqual(create.mock.calls[1]?.[0]);
     expect(create.mock.calls[2]?.[0].messages).toHaveLength(3);

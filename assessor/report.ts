@@ -107,6 +107,7 @@ function coverageSection(results: readonly ScenarioResult[]): string {
     retrieval: "retrieval",
     deliberation: "deliberation S1/S2",
     tools: "tool use",
+    provider: "provider calls",
     commitments: "commitments",
     extraction: "extraction",
     discourse: "discourse",

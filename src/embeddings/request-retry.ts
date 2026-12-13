@@ -1,4 +1,4 @@
-import { EmbeddingError, findInErrorCauseChain } from "../util/errors.js";
+import { EmbeddingError } from "../util/errors.js";
 
 export const EMBEDDING_PROVIDER_BACKOFF_MAX_MS = 600_000;
 
@@ -18,19 +18,6 @@ export class EmbeddingBackoffError extends EmbeddingError {
       cause,
     });
   }
-}
-
-export function embeddingHttpError(
-  error: unknown,
-): { status: number; headers?: unknown } | undefined {
-  return findInErrorCauseChain(
-    error,
-    (value): value is { status: number; headers?: unknown } =>
-      typeof value === "object" &&
-      value !== null &&
-      "status" in value &&
-      typeof value.status === "number",
-  );
 }
 
 // Provider protocol metadata only. No request or model-output text is inspected.

@@ -7,6 +7,8 @@ import { AnthropicLLMClient, type LLMClient } from "../llm/index.js";
 import type { Clock } from "../util/clock.js";
 import type { AttachmentService } from "../attachments/index.js";
 import { observeTurnLlmClient } from "../cognition/turn-execution-metrics.js";
+import { traceModelCallFailures } from "../tracing/provider-call-trace.js";
+import { NOOP_TRACER, type TurnTracer } from "../tracing/tracer.js";
 
 export function createEmbeddingClient(config: Config): EmbeddingClient {
   const inner = new OpenAICompatibleEmbeddingClient({
@@ -36,13 +38,15 @@ export function createLlmFactory(
   env: NodeJS.ProcessEnv | undefined,
   clock: Clock,
   attachmentService?: AttachmentService,
+  tracer: TurnTracer = NOOP_TRACER,
 ): () => LLMClient {
   if (llmClient !== undefined) {
-    const observed = observeTurnLlmClient(llmClient);
+    const observed = observeTurnLlmClient(traceModelCallFailures(llmClient, tracer));
     return () => observed;
   }
 
   let cached: LLMClient | undefined;
+  let traced: LLMClient | undefined;
 
   return () => {
     cached ??= new AnthropicLLMClient({
@@ -65,7 +69,8 @@ export function createLlmFactory(
             attachmentResolver: (attachmentId) => attachmentService.fetchImageForLlm(attachmentId),
           }),
     });
-    return observeTurnLlmClient(cached);
+    traced ??= observeTurnLlmClient(traceModelCallFailures(cached, tracer));
+    return traced;
   };
 }
 

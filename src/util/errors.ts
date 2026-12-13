@@ -334,6 +334,20 @@ export function findInErrorCauseChain<T>(
   return undefined;
 }
 
+/** The first link in the cause chain that carries a numeric HTTP status, as SDK HTTP errors do. */
+export function findHttpErrorInCauseChain(
+  error: unknown,
+): { status: number; headers?: unknown } | undefined {
+  return findInErrorCauseChain(
+    error,
+    (value): value is { status: number; headers?: unknown } =>
+      typeof value === "object" &&
+      value !== null &&
+      "status" in value &&
+      typeof value.status === "number",
+  );
+}
+
 export abstract class BorgError extends Error {
   readonly code: BorgErrorCode;
 

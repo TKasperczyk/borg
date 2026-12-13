@@ -31,6 +31,7 @@ import {
   MessageEnqueuer,
   type ChatResponseCatchUpWorkerConfig,
 } from "../cognition/ingestion/index.js";
+import { traceEmbeddingCallFailures } from "../tracing/provider-call-trace.js";
 import { compositeTracer, createTurnTracer } from "../tracing/tracer.js";
 import type { LanceDbStore } from "../storage/lancedb/index.js";
 import type { SqliteDatabase } from "../storage/sqlite/index.js";
@@ -89,8 +90,9 @@ export async function openBorgDependencies(
   try {
     const resolvedConfig = resolveBorgConfig(options);
     assertBankNotFenced(resolvedConfig.dataDir);
-    const embeddingClient = options.embeddingClient ?? createEmbeddingClient(resolvedConfig);
-    const effectiveEmbeddingProfile = requireEmbeddingClientProfile(embeddingClient);
+    const providerEmbeddingClient =
+      options.embeddingClient ?? createEmbeddingClient(resolvedConfig);
+    const effectiveEmbeddingProfile = requireEmbeddingClientProfile(providerEmbeddingClient);
     if (options.embeddingProfile !== undefined)
       assertEmbeddingProfilesMatch(effectiveEmbeddingProfile, options.embeddingProfile);
     if (options.embeddingDimensions !== undefined)
@@ -124,6 +126,7 @@ export async function openBorgDependencies(
       }),
       options.tracer,
     ]);
+    const embeddingClient = traceEmbeddingCallFailures(providerEmbeddingClient, tracer);
     const storage = openBorgStorage(config);
     sqlite = storage.sqlite;
     lance = storage.lance;
@@ -162,6 +165,7 @@ export async function openBorgDependencies(
       options.env,
       clock,
       attachmentService,
+      tracer,
     );
     const lazyLlmClient = createLazyLlmClient(llmFactory);
     const onStreamAppend: NonNullable<BorgOpenOptions["onStreamAppend"]> = (entries) => {

@@ -2,6 +2,7 @@ import type { SerializedEmbeddingPreparer } from "../embeddings/serialized.js";
 import { performance } from "node:perf_hooks";
 
 import { StreamWriter } from "../stream/index.js";
+import { runInProviderCallScope } from "../tracing/provider-call-trace.js";
 import { createMaintenanceRunId, type MaintenanceRunId } from "../util/ids.js";
 import { BorgError } from "../util/errors.js";
 
@@ -248,10 +249,10 @@ export class MaintenanceOrchestrator {
   }
 
   async plan(input: MaintenanceRunOptions): Promise<MaintenancePlan> {
-    return this.runExclusive(
-      () => this.planUnlocked(input, input.runId ?? createMaintenanceRunId()),
-      input.cadence,
-    );
+    return this.runExclusive(() => {
+      const runId = input.runId ?? createMaintenanceRunId();
+      return runInProviderCallScope({ turnId: runId }, () => this.planUnlocked(input, runId));
+    }, input.cadence);
   }
 
   private previewWithRunId(rawPlan: MaintenancePlan, runId: MaintenanceRunId): OrchestratorResult {
@@ -347,7 +348,9 @@ export class MaintenanceOrchestrator {
 
   async apply(rawPlan: MaintenancePlan): Promise<OrchestratorResult> {
     const plan = maintenancePlanSchema.parse(rawPlan);
-    return this.runExclusive(() => this.applyUnlocked(plan, plan.run_id));
+    return this.runExclusive(() =>
+      runInProviderCallScope({ turnId: plan.run_id }, () => this.applyUnlocked(plan, plan.run_id)),
+    );
   }
 
   async runMechanicalMaintenance<T>(
@@ -358,15 +361,17 @@ export class MaintenanceOrchestrator {
   }
 
   async run(input: MaintenanceRunOptions): Promise<OrchestratorResult> {
-    return this.runExclusive(async () => {
+    return this.runExclusive(() => {
       const runId = input.runId ?? createMaintenanceRunId();
-      const plan = await this.planUnlocked(input, runId);
-      const result =
-        input.opts?.dryRun === true
-          ? this.previewWithRunId(plan, runId)
-          : await this.applyUnlocked(plan, runId);
-      await input.afterRun?.(result);
-      return result;
+      return runInProviderCallScope({ turnId: runId }, async () => {
+        const plan = await this.planUnlocked(input, runId);
+        const result =
+          input.opts?.dryRun === true
+            ? this.previewWithRunId(plan, runId)
+            : await this.applyUnlocked(plan, runId);
+        await input.afterRun?.(result);
+        return result;
+      });
     }, input.cadence);
   }
 }

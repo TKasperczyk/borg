@@ -95,6 +95,7 @@ export type TurnTraceEventName =
   | "llm_call.schema_repair.attempted"
   | "llm_call.schema_repair.succeeded"
   | "llm_call.schema_repair.failed"
+  | "provider_call.failed"
   | "deliberation.plan.completed"
   | "deliberation.planner.degraded"
   | "deliberation.planner_context_capture.captured"
