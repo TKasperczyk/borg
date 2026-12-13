@@ -4,7 +4,12 @@ import {
   makeActionRecord,
   makeCompletedActionRecord,
 } from "../../test-support/factories/memory.js";
-import { DEFAULT_SESSION_ID, createEntityId, createGoalId } from "../../util/ids.js";
+import {
+  DEFAULT_SESSION_ID,
+  createEntityId,
+  createGoalId,
+  createStreamEntryId,
+} from "../../util/ids.js";
 import {
   MEMORY_DISCLOSURE_INTERNAL_USE_NOTE,
   publicMemoryDisclosureLabel,
@@ -236,6 +241,77 @@ describe("allocateActionThreadRenderSlots", () => {
       ...Array.from({ length: 5 }, () => "borg_memory_tracking_action"),
       "completed_recent",
     ]);
+  });
+
+  it("gives a record this turn's action pass closed a slot on a page full of recent open records", () => {
+    const nowMs = 3_000;
+    const currentEntryId = createStreamEntryId();
+    const asThread = (record: ActionRecord): ActionThread => ({
+      id: record.id,
+      records: [record],
+      origin: record,
+      current: record,
+      scope: "current_session",
+    });
+    const classify = (record: ActionRecord): ActionThreadWithSalience => {
+      const thread = asThread(record);
+      return {
+        ...thread,
+        salienceClass: actionSalienceClass({
+          thread,
+          currentUserStreamEntryIds: [currentEntryId],
+          nowMs,
+        }),
+      };
+    };
+    const openRecent = Array.from({ length: 12 }, (_unused, index) =>
+      classify(
+        makeActionRecord({
+          state: "committed_to_do",
+          audience_entity_id: DOMINANT_AUDIENCE,
+          updated_at: 2_000 - index,
+        }),
+      ),
+    );
+    // The pass matched this record to the turn's message and closed it: the match appends the
+    // message to its provenance and moves updated_at to the pass stamp.
+    const closedThisTurn = classify(
+      makeCompletedActionRecord({
+        audience_entity_id: QUIET_AUDIENCE_A,
+        provenance_stream_entry_ids: [createStreamEntryId(), currentEntryId],
+        created_at: 100,
+        updated_at: 2_900,
+      }),
+    );
+    // Closed later than any open record, but by an earlier turn.
+    const closedEarlier = classify(
+      makeCompletedActionRecord({
+        audience_entity_id: QUIET_AUDIENCE_A,
+        created_at: 100,
+        updated_at: 2_950,
+      }),
+    );
+    const threads = [...openRecent, closedEarlier, closedThisTurn];
+    const allocate = (
+      currentUserStreamEntryIds?: readonly ReturnType<typeof createStreamEntryId>[],
+    ) =>
+      allocateActionThreadRenderSlots({
+        nowMs,
+        threads,
+        limit: 6,
+        audienceEntityId: DOMINANT_AUDIENCE,
+        ...(currentUserStreamEntryIds === undefined ? {} : { currentUserStreamEntryIds }),
+      }).map((thread) => thread.id);
+
+    expect(closedThisTurn.salienceClass).toBe("completed_recent");
+    expect(allocate()).not.toContain(closedThisTurn.id);
+    const withTurnEntries = allocate([currentEntryId]);
+    expect(withTurnEntries).toHaveLength(6);
+    expect(withTurnEntries).toContain(closedThisTurn.id);
+    expect(withTurnEntries).not.toContain(closedEarlier.id);
+    // Open records still lead; the closed record renders after them.
+    expect(withTurnEntries.at(-1)).toBe(closedThisTurn.id);
+    expect(allocate([createStreamEntryId()])).toEqual(allocate());
   });
 });
 

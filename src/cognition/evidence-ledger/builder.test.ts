@@ -4394,6 +4394,91 @@ describe("EvidenceLedgerBuilder", () => {
     expect(renderedText).toContain("Alice audience action survives");
   });
 
+  it("renders a record this turn's action pass closed when recent open records fill the section", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
+    tempDirs.push(tempDir);
+    const writer = new StreamWriter({
+      dataDir: tempDir,
+      sessionId: DEFAULT_SESSION_ID,
+      clock: new FixedClock(NOW_MS),
+    });
+    const earlierEntry = await writer.append({
+      kind: "user_msg",
+      content: "Here are the things I still owe.",
+    });
+    const userEntry = await writer.append({
+      kind: "user_msg",
+      content: "You already did the first one in September.",
+    });
+    const openFlood = Array.from({ length: 6 }, (_, index) =>
+      makeAction(earlierEntry.id, {
+        description: `Open action ${index}`,
+        state: "committed_to_do",
+        committed_at: NOW_MS - 100 - index,
+        updated_at: NOW_MS - 100 - index,
+        scheduled_at: null,
+        last_referenced_at_ms: null,
+      }),
+    );
+    // Matched to this turn's message and closed by the pass: provenance gains the message, and
+    // updated_at is the pass stamp.
+    const closedThisTurn = makeAction(earlierEntry.id, {
+      description: "Closed by this turn's pass",
+      state: "completed",
+      provenance_stream_entry_ids: [earlierEntry.id, userEntry.id],
+      created_at: NOW_MS - 5_000,
+      completed_at: NOW_MS - 50,
+      updated_at: NOW_MS - 50,
+      scheduled_at: null,
+      last_referenced_at_ms: null,
+    });
+    const closedEarlier = makeAction(earlierEntry.id, {
+      description: "Closed by an earlier turn",
+      state: "completed",
+      created_at: NOW_MS - 5_000,
+      completed_at: NOW_MS - 40,
+      updated_at: NOW_MS - 40,
+      scheduled_at: null,
+      last_referenced_at_ms: null,
+    });
+    const builder = new EvidenceLedgerBuilder({
+      createStreamReader: (sessionId) => new StreamReader({ dataDir: tempDir, sessionId }),
+      relationalSlotRepository: { list: () => [] },
+      actionRepository: {
+        list: () => [...openFlood, closedEarlier, closedThisTurn],
+        findSimilarDescriptionPairs: async () => [],
+      },
+      currentSessionTranscriptTokenBudget: 50_000,
+      actionThreadRenderLimit: 4,
+    });
+
+    const ledger = await builder.build({
+      sessionId: DEFAULT_SESSION_ID,
+      audienceEntityId: null,
+      currentUserMessage: String(userEntry.content),
+      currentUserEntry: userEntry,
+      workingMemory: makeWorkingMemory(),
+      applicableCommitments: [],
+      retrievedEvidence: [],
+      retrievedEpisodes: [],
+      retrievedSemantic: null,
+      openQuestions: [],
+      pendingCorrections: [],
+      frameAnomaly: null,
+    });
+    const actionEntries =
+      ledger.sections
+        .find((section) => section.id === "action_states")
+        ?.entries.filter((entry) => entry.id.startsWith("action_thread:")) ?? [];
+
+    expect(actionEntries).toHaveLength(4);
+    expect(actionEntries.map((entry) => entry.id)).toContain(`action_thread:${closedThisTurn.id}`);
+    expect(actionEntries.map((entry) => entry.id)).not.toContain(
+      `action_thread:${closedEarlier.id}`,
+    );
+    expect(actionEntries.at(-1)?.text).toContain("current: completed (closed by outcome)");
+  });
+
   it("gives two audiences distinct live slots after a global flood exceeds the draw, preserving global labels", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "borg-action-audience-"));
     tempDirs.push(tempDir);
@@ -4983,6 +5068,12 @@ describe("EvidenceLedgerBuilder", () => {
       sessionId: DEFAULT_SESSION_ID,
       clock: new FixedClock(NOW_MS),
     });
+    // The closed records came from an earlier message: a closed record citing the current one
+    // would be a change this turn's action pass made, which takes a reserved slot.
+    const earlierEntry = await writer.append({
+      kind: "user_msg",
+      content: "Close two of the action notes.",
+    });
     const userEntry = await writer.append({
       kind: "user_msg",
       content: "Track several independent action notes.",
@@ -5001,7 +5092,7 @@ describe("EvidenceLedgerBuilder", () => {
         considering_at: NOW_MS + 50,
         scheduled_at: null,
       }),
-      makeAction(userEntry.id, {
+      makeAction(earlierEntry.id, {
         description:
           "completed omitted thread with enough extra context to require a short bounded sample tail should not appear",
         state: "completed",
@@ -5022,7 +5113,7 @@ describe("EvidenceLedgerBuilder", () => {
         committed_at: NOW_MS + 20,
         scheduled_at: null,
       }),
-      makeAction(userEntry.id, {
+      makeAction(earlierEntry.id, {
         description: "completed older omitted thread",
         state: "completed",
         updated_at: NOW_MS + 10,

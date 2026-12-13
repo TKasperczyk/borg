@@ -402,11 +402,13 @@ export function allocateActionThreadRenderSlots(input: {
   audienceReservedSlots?: number;
   audienceEntityId?: EntityId | null;
   reservedActors?: readonly ActionRecord["actor"][];
+  currentUserStreamEntryIds?: readonly StreamEntryId[];
 }): ActionThreadWithSalience[] {
   const ordered = orderActionThreadsBySalience(input.threads, input.nowMs);
   const selectedIds = new Set<string>();
   const selected: ActionThreadWithSalience[] = [];
   let staleOpenSelected = 0;
+  const currentTurnEntryIds = input.currentUserStreamEntryIds ?? [];
 
   function select(thread: ActionThreadWithSalience): boolean {
     if (selectedIds.has(thread.id) || selected.length >= input.limit) return false;
@@ -466,6 +468,23 @@ export function allocateActionThreadRenderSlots(input: {
       ],
       input.audienceReservedSlots ?? DEFAULT_ACTION_THREAD_AUDIENCE_RESERVED_SLOTS,
       true,
+    );
+  }
+  // The action pass runs before this page is built. A record it moved this turn cites the turn's
+  // input entries (a reference alone adds no provenance) and carries the pass stamp; moved to a
+  // closed state, it is a recent closed record and ranks behind every recent open record, so
+  // without these slots the page can omit the change its own turn just made. A record the pass
+  // left open stays in the recent open tier, which is allocated first.
+  if (currentTurnEntryIds.length > 0) {
+    reserve(
+      [
+        ordered.filter(
+          (thread) =>
+            actionActivityTier(thread.current, input.nowMs) === 1 &&
+            isCurrentTurnAction(thread.current, undefined, currentTurnEntryIds),
+        ),
+      ],
+      input.limit,
     );
   }
   for (const tier of [0, 1, 2, 3]) {

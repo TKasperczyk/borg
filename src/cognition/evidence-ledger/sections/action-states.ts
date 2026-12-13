@@ -95,6 +95,10 @@ export async function addActionStatesSection(context: BuilderSectionContext): Pr
         .filter((p) => p.role === "speaker")
         .map((p) => p.entityId),
     ],
+    currentUserStreamEntryIds: [
+      ...(context.input.currentUserEntry === undefined ? [] : [context.input.currentUserEntry.id]),
+      ...(context.input.currentUserEntries ?? []).map((entry) => entry.id),
+    ],
   });
 
   for (const thread of renderedThreads) {
