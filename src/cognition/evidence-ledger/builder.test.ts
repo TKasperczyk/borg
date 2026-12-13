@@ -5419,7 +5419,7 @@ describe("EvidenceLedgerBuilder", () => {
             disclosure_class: "self_private",
           }),
           resolution_note: "The user explicitly said the dish worked out well.",
-          resolved_at: NOW_MS,
+          resolved_at: new Date(NOW_MS).toISOString(),
           resolution_evidence_stream_entry_ids: [resolvedEntry.id],
           // A closed row shows neither the counter nor the stamp, because the closing write zeroed
           // both. The note count is taken from the repository rather than the row, so it is the one

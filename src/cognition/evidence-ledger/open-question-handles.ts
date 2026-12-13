@@ -196,6 +196,18 @@ function ruminationRefusalStateFor(
   };
 }
 
+// A closed row's age is counted from the write that closed it; a row whose stamp was never set
+// (a legacy closure) carries none.
+function closedRelativeAge(
+  key: "resolved_relative_age" | "abandoned_relative_age",
+  closedAtMs: number | null,
+  nowMs: number | undefined,
+): Record<string, string> {
+  return closedAtMs === null || nowMs === undefined
+    ? {}
+    : { [key]: formatRelativeAge(closedAtMs, nowMs) };
+}
+
 export function openQuestionStateMetadata(
   question: OpenQuestion,
   nowMs?: number,
@@ -256,7 +268,9 @@ export function openQuestionStateMetadata(
       resolution_note: question.resolution_note,
       // The ledger compactor budgets these rows against the complete section, newest first.
       ...formatResolutionCorrections({ resolution_corrections: question.resolution_corrections }),
-      resolved_at: question.resolved_at,
+      created_at: new Date(question.created_at).toISOString(),
+      resolved_at: epochMsToIso(question.resolved_at),
+      ...closedRelativeAge("resolved_relative_age", question.resolved_at, nowMs),
       resolution_evidence_episode_ids: question.resolution_evidence_episode_ids,
       resolution_evidence_stream_entry_ids: question.resolution_evidence_stream_entry_ids,
       ...recordedNotes,
@@ -268,7 +282,9 @@ export function openQuestionStateMetadata(
     return {
       ...openQuestionReviewFields(question),
       abandoned_reason: question.abandoned_reason,
-      abandoned_at: question.abandoned_at,
+      created_at: new Date(question.created_at).toISOString(),
+      abandoned_at: epochMsToIso(question.abandoned_at),
+      ...closedRelativeAge("abandoned_relative_age", question.abandoned_at, nowMs),
       unresolved_rumination_ticks: question.unresolved_rumination_ticks,
       last_ruminated_at:
         question.last_ruminated_at === null

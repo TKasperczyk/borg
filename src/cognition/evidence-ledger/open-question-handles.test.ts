@@ -387,6 +387,58 @@ describe("openQuestionStateMetadata", () => {
     expect(metadata).not.toHaveProperty("dismissal_threshold_ticks");
   });
 
+  it("dates a closed row by when it was asked and when it was closed", () => {
+    const createdAt = NOW_MS - 3 * DAY_MS;
+    const resolved = openQuestionStateMetadata(
+      openQuestion({
+        status: "resolved",
+        resolution_note: "settled",
+        created_at: createdAt,
+        resolved_at: NOW_MS - DAY_MS,
+      }),
+      NOW_MS,
+    );
+    const abandoned = openQuestionStateMetadata(
+      openQuestion({
+        status: "abandoned",
+        abandoned_reason: "stale",
+        created_at: createdAt,
+        abandoned_at: NOW_MS - 2 * DAY_MS,
+      }),
+      NOW_MS,
+    );
+
+    expect(resolved).toMatchObject({
+      created_at: new Date(createdAt).toISOString(),
+      resolved_at: new Date(NOW_MS - DAY_MS).toISOString(),
+      resolved_relative_age: "1d ago",
+    });
+    expect(abandoned).toMatchObject({
+      created_at: new Date(createdAt).toISOString(),
+      abandoned_at: new Date(NOW_MS - 2 * DAY_MS).toISOString(),
+      abandoned_relative_age: "2d ago",
+    });
+  });
+
+  it("gives a closed row no age without a clock or without a closing stamp", () => {
+    const noClock = openQuestionStateMetadata(
+      openQuestion({
+        status: "resolved",
+        resolution_note: "settled",
+        resolved_at: NOW_MS - DAY_MS,
+      }),
+    );
+    const noStamp = openQuestionStateMetadata(
+      openQuestion({ status: "abandoned", abandoned_reason: "stale", abandoned_at: null }),
+      NOW_MS,
+    );
+
+    expect(noClock).toMatchObject({ resolved_at: new Date(NOW_MS - DAY_MS).toISOString() });
+    expect(noClock).not.toHaveProperty("resolved_relative_age");
+    expect(noStamp).toMatchObject({ abandoned_at: null });
+    expect(noStamp).not.toHaveProperty("abandoned_relative_age");
+  });
+
   it("leaves resolved and abandoned metadata alone", () => {
     const resolved = openQuestionStateMetadata(
       openQuestion({
