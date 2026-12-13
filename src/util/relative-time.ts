@@ -12,11 +12,10 @@ export function formatHoursAndMinutes(
   return minutes === 0 && !showZeroMinutes ? `${hours}h` : `${hours}h ${minutes}m`;
 }
 
+// An elapsed duration, not a calendar reading: anything from 24 to 47 hours reads "1d ago",
+// however many midnights it crosses.
 export function formatRelativeAge(timestampMs: number, nowMs: number): string {
-  const elapsedMs = Math.max(0, nowMs - timestampMs);
-  const duration = formatRelativeDuration(elapsedMs);
-
-  return duration === "1d" ? "yesterday" : `${duration} ago`;
+  return `${formatRelativeDuration(Math.max(0, nowMs - timestampMs))} ago`;
 }
 
 export function formatRelativeUntil(timestampMs: number, nowMs: number): string {

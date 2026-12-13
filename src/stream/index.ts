@@ -6,6 +6,7 @@ export {
   STREAM_ENTRY_PERSISTENCE_CLASSES,
   isEpisodicSourceEntry,
   isNarrativeStreamEntry,
+  streamEntryObservedAt,
   streamCursorSchema,
   streamConversationSchema,
   streamEntryInputSchema,

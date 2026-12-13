@@ -194,3 +194,11 @@ export function isNarrativeStreamEntry(
 export function isEpisodicSourceEntry(entry: StreamEntry): boolean {
   return isNarrativeStreamEntry(entry);
 }
+
+// When an entry happened: the host's observed time when it supplied one, otherwise the time the
+// entry was written to the stream.
+export function streamEntryObservedAt(
+  entry: Pick<StreamEntry, "observed_at" | "timestamp">,
+): number {
+  return entry.observed_at ?? entry.timestamp;
+}

@@ -10,6 +10,7 @@ import {
 import {
   hydrateStreamEntriesById,
   readStreamEntryAtOffset,
+  streamEntryObservedAt,
   type StreamEntry,
   type StreamEntryIndexRepository,
   type StreamWriter,
@@ -218,7 +219,7 @@ export class TenantFactRememberer {
                 id: entry.id,
                 kind: entry.kind,
                 sender_entity_id: entry.sender_entity_id,
-                occurred_at: new Date(entry.observed_at ?? entry.timestamp).toISOString(),
+                occurred_at: new Date(streamEntryObservedAt(entry)).toISOString(),
                 text: entry.content,
                 disclosure: relationshipPrivateMemoryDisclosureLabel(
                   entry.audience != null && entityIdHelpers.is(entry.audience)

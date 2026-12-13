@@ -42,7 +42,11 @@ import type {
 import type { ReviewQueueRepository } from "../memory/review-queue/review-queue.js";
 import type { SemanticNode } from "../memory/semantic/types.js";
 import type { SocialProfile } from "../memory/social/index.js";
-import type { StreamEntry, StreamEntryIndexRepository } from "../stream/index.js";
+import {
+  streamEntryObservedAt,
+  type StreamEntry,
+  type StreamEntryIndexRepository,
+} from "../stream/index.js";
 import { NOOP_TRACER, type TurnTracer } from "../tracing/tracer.js";
 import { SystemClock, type Clock } from "../util/clock.js";
 import { mapWithConcurrency } from "../util/collections.js";
@@ -1082,6 +1086,7 @@ export class RetrievalPipeline {
       },
       recallIntentId: WARM_RECALL_INTENT_ID,
       matchedTerms: [],
+      episodeEndAtMs: episode.end_time,
       score: warmRecallScore(stateHandle),
       scoreBreakdown: {
         provenance: 1,
@@ -1147,7 +1152,10 @@ export class RetrievalPipeline {
       matchedTerms: [],
       ...(onlyEntry === undefined
         ? {}
-        : { streamEntryKind: onlyEntry.kind, streamEntryAtMs: onlyEntry.timestamp }),
+        : {
+            streamEntryKind: onlyEntry.kind,
+            streamEntryAtMs: streamEntryObservedAt(onlyEntry),
+          }),
       score: warmRecallScore(stateHandle),
       scoreBreakdown: {
         provenance: 1,
@@ -2993,6 +3001,7 @@ function episodeCandidateToEvidence(item: EpisodeEvidenceCandidate): EvidenceIte
     },
     recallIntentId: item.intent.id,
     matchedTerms: [...item.matchedTerms],
+    episodeEndAtMs: episode.end_time,
     score: item.score.score,
     rawScore: item.score.rawScore,
     scoreBreakdown: {
@@ -3260,7 +3269,7 @@ function streamEntryToEvidence(
     recallIntentId: intent.id,
     matchedTerms: [],
     streamEntryKind: entry.kind,
-    streamEntryAtMs: entry.timestamp,
+    streamEntryAtMs: streamEntryObservedAt(entry),
     streamEntrySessionId: entry.session_id,
     score:
       intent.kind === "recent"

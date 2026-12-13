@@ -312,6 +312,7 @@ describe("retrieval recall_state", () => {
     const serialized = JSON.stringify(loadSerializedState(harness, sessionId));
 
     expect(warm).toBeDefined();
+    expect(warm?.episodeEndAtMs).toBe(episode.end_time);
     expect(warm?.id).not.toBe(staleEvidenceId);
     expect(serialized).toContain(episode.id);
     expect(serialized).not.toContain(staleEvidenceId);

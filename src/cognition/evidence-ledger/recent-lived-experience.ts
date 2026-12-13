@@ -29,10 +29,13 @@ export function buildRecentLivedExperienceLedgerEntry(input: {
         lived_experience_kind: input.row.kind,
         // Raw epoch ms, not an ISO string. One key name, two conventions across the ledger: this
         // section, the observed-event rows in audience-standing.ts and sections/autobiographical-
-        // recall.ts all emit the number, while sections/episodes.ts and sections/semantic-graph.ts
-        // emit `new Date(...).toISOString()` under the same `occurred_at`. On the epoch side the
-        // only human-readable time beside it is the coarse `relative_age` ("yesterday", "22h ago"),
-        // so any exact clock reading of these rows is arithmetic the model does by hand.
+        // recall.ts all emit the number, while every row built with occurredAtStateMetadata in
+        // entry-metadata.ts emits an ISO string under the same `occurred_at`: episode rows
+        // (sections/episodes.ts), current-session transcript rows (transcript-compaction.ts) and
+        // the dated rows of sections/retrieved-evidence.ts. sections/semantic-graph.ts prints ISO
+        // under other keys (source_occurred_at, recorded_at). On the epoch side the only
+        // human-readable time beside it is the coarse `relative_age` ("1d ago", "22h ago"), so
+        // any exact clock reading of these rows is arithmetic the model does by hand.
         // Measured 2026-08-18 against a live finalizer prompt (turn 5f9c3495, 2026-08-17): five
         // inbound arrival stamps appeared exactly once each as bare epochs, no clock form of them
         // -- correct or otherwise -- appeared anywhere in the prompt, and 22 other epochs in that

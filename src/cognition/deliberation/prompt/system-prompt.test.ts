@@ -361,11 +361,12 @@ function makeOperatorSessionSnapshot(
 }
 
 describe("formatRelativeAge", () => {
-  it("formats minute, hour, yesterday, and day buckets", () => {
+  it("formats second, minute, hour, and day buckets as elapsed durations", () => {
     expect(formatRelativeAge(NOW_MS - 41_000, NOW_MS)).toBe("~41s ago");
     expect(formatRelativeAge(NOW_MS - 5 * 60_000, NOW_MS)).toBe("5m ago");
     expect(formatRelativeAge(NOW_MS - 2 * 60 * 60_000, NOW_MS)).toBe("2h ago");
-    expect(formatRelativeAge(NOW_MS - 25 * 60 * 60_000, NOW_MS)).toBe("yesterday");
+    expect(formatRelativeAge(NOW_MS - 25 * 60 * 60_000, NOW_MS)).toBe("1d ago");
+    expect(formatRelativeAge(NOW_MS - 47 * 60 * 60_000, NOW_MS)).toBe("1d ago");
     expect(formatRelativeAge(NOW_MS - 48 * 60 * 60_000, NOW_MS)).toBe("2d ago");
     expect(formatRelativeAge(NOW_MS - 72 * 60 * 60_000, NOW_MS)).toBe("3d ago");
   });

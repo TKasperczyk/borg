@@ -2,7 +2,7 @@ import {
   frameAnomalyAnnotationFields,
   renderFrameAnomalyAnnotations,
 } from "../../stream/frame-anomaly.js";
-import { type TranscriptStreamEntry } from "../../stream/index.js";
+import { streamEntryObservedAt, type TranscriptStreamEntry } from "../../stream/index.js";
 import { estimatePromptTokens, stringifyPromptContent } from "../../util/token-estimate.js";
 import { undeliveredDraftFromContent } from "../generation/types.js";
 import type { SpeakerEntityRepository } from "../speaker-tags.js";
@@ -79,7 +79,7 @@ function transcriptRawEntry(
     state: transcriptState(entry),
     state_metadata: {
       ...transcriptStateMetadata(entry, entityRepository),
-      ...occurredAtStateMetadata(entry.timestamp, nowMs),
+      ...occurredAtStateMetadata(streamEntryObservedAt(entry), nowMs),
     },
     taint: "none",
     ...streamPersistenceClass(entry),

@@ -19,7 +19,7 @@ import {
   addEntry,
   cappedTrustRank,
 } from "../section-buckets.js";
-import { unknownMemoryDisclosureLabel, type EvidenceItem } from "../../../retrieval/index.js";
+import { unknownMemoryDisclosureLabel } from "../../../retrieval/index.js";
 import {
   persistenceClassFromProvenance,
   persistenceClassFromStreamIds,
@@ -28,36 +28,13 @@ import {
   streamIndexFromSingleCurrentSessionStreamId,
 } from "../scope-resolver.js";
 import {
+  evidenceItemOccurredAtMs,
   evidenceItemProvenanceMetadata,
   evidenceItemScope,
   evidenceItemSourceType,
   evidenceItemState,
   rawStreamSourceType,
 } from "../retrieved-evidence-mapping.js";
-
-function optionalOccurredAt(
-  occurredAtMs: number | undefined,
-  nowMs: number | undefined,
-): Record<string, unknown> {
-  return occurredAtMs === undefined ? {} : occurredAtStateMetadata(occurredAtMs, nowMs);
-}
-
-// A row holding one stream entry's text carries that entry's instant, as a transcript row does; a
-// join of several entries has no single instant. An episode row carries its episode's end, as the
-// episodes section does, when the episode is among this turn's retrieved episodes. Nothing else
-// is looked up, so a row the item and the build input cannot date stays undated.
-function structuredRowOccurredAtMs(
-  item: EvidenceItem,
-  episodeEndTimeById: ReadonlyMap<string, number>,
-): number | undefined {
-  if (item.streamEntryAtMs !== undefined) {
-    return item.streamEntryAtMs;
-  }
-
-  const episodeId = item.provenance?.episodeId;
-
-  return episodeId === undefined ? undefined : episodeEndTimeById.get(episodeId);
-}
 
 export function addRetrievedRawStreamEvidenceSection(context: BuilderSectionContext): void {
   for (const item of context.input.retrievedEvidence) {
@@ -97,7 +74,7 @@ export function addRetrievedRawStreamEvidenceSection(context: BuilderSectionCont
     const stateMetadata = appendMemoryDisclosureStateMetadata({
       stateMetadata: {
         ...(itemStreamIds.length === 0 ? {} : { stream_ids: [...itemStreamIds] }),
-        ...optionalOccurredAt(item.streamEntryAtMs, context.nowMs),
+        ...occurredAtStateMetadata(evidenceItemOccurredAtMs(item), context.nowMs),
       },
       disclosureLabel,
     });
@@ -128,13 +105,6 @@ export function addRetrievedRawStreamEvidenceSection(context: BuilderSectionCont
 }
 
 export function addRetrievedStructuredEvidenceSection(context: BuilderSectionContext): void {
-  const episodeEndTimeById = new Map<string, number>(
-    (context.input.retrievedEpisodes ?? []).map((result) => [
-      result.episode.id,
-      result.episode.end_time,
-    ]),
-  );
-
   for (const item of context.input.retrievedEvidence) {
     if (item.source === "raw_stream" || item.source === "recent_raw_stream") {
       continue;
@@ -167,10 +137,7 @@ export function addRetrievedStructuredEvidenceSection(context: BuilderSectionCon
       ...frameAnomalyAnnotationFields(item.frame_anomalies),
       value: item.source,
       state: evidenceItemState(item),
-      state_metadata: evidenceItemProvenanceMetadata(
-        item,
-        optionalOccurredAt(structuredRowOccurredAtMs(item, episodeEndTimeById), context.nowMs),
-      ),
+      state_metadata: evidenceItemProvenanceMetadata(item, context.nowMs),
       citation_type: item.citationType,
       taint: "none" as const,
       via_retrieval: true,

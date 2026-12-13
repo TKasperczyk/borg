@@ -116,11 +116,16 @@ export function optionalStateMetadata(
 }
 
 // When what a row renders happened: the instant in UTC, plus its age when the build carries a
-// `nowMs`. A build has one `nowMs`, so every row of one ledger is aged from the same instant.
+// `nowMs`. A build has one `nowMs`, so every row of one ledger is aged from the same instant. A
+// row with no known instant gets neither key.
 export function occurredAtStateMetadata(
-  occurredAtMs: number,
+  occurredAtMs: number | undefined,
   nowMs: number | undefined,
-): { occurred_at: string; relative_age?: string } {
+): { occurred_at?: string; relative_age?: string } {
+  if (occurredAtMs === undefined) {
+    return {};
+  }
+
   return {
     occurred_at: new Date(occurredAtMs).toISOString(),
     ...(nowMs === undefined ? {} : { relative_age: formatRelativeAge(occurredAtMs, nowMs) }),

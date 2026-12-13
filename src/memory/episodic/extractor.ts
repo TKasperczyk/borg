@@ -21,6 +21,7 @@ import {
   filterActiveStreamEntries,
   isEpisodicSourceEntry,
   isNarrativeStreamEntry,
+  streamEntryObservedAt,
   taskEventSchema,
   type StreamCursor,
   type StreamEntry,
@@ -942,7 +943,7 @@ function buildEpisodeFromCandidate(
   embedding: Float32Array,
   nowMs: number,
 ): Episode {
-  const timestamps = sourceEntries.map((entry) => entry.observed_at ?? entry.timestamp);
+  const timestamps = sourceEntries.map(streamEntryObservedAt);
   const location =
     candidate.location === null || candidate.location.trim() === ""
       ? conversationLocationForEpisode(sourceEntries)

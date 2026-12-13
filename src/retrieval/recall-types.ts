@@ -132,6 +132,11 @@ export type EvidenceItem = {
   // site holds the whole StreamEntry and drops both.
   streamEntryKind?: StreamEntryKind;
   streamEntryAtMs?: number;
+  // Set where a row holds one episode (episode hits, warm recalls of an episode): that episode's
+  // end_time, which the ledger prints on episode rows as occurred_at. The constructing site holds
+  // the whole episode; the ledger otherwise has it only for projected episodes, whose evidence
+  // rows provenance dedupe folds into the episode's own row.
+  episodeEndAtMs?: number;
   // Same reason, one field further: the ledger's raw-stream lane resolves scope and
   // actor out of the builder's entry map, which holds this session's reverse scan plus
   // recalled episodes' citation chains -- and a recalled entry is often in neither. The

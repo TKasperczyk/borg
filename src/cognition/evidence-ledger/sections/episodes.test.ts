@@ -418,11 +418,11 @@ describe("evidence-ledger episode section", () => {
     const renderRows = (
       add: (context: BuilderSectionContext) => void,
       sectionId: "retrieved_raw_stream_evidence" | "retrieved_memory_evidence",
-      input: { retrievedEvidence: EvidenceItem[]; retrievedEpisodes?: RetrievedEpisode[] },
+      retrievedEvidence: EvidenceItem[],
     ) => {
       const buckets = createSectionBuckets();
       add({
-        input,
+        input: { retrievedEvidence },
         nowMs: NOW_MS,
         resolver: {
           currentSessionId: DEFAULT_SESSION_ID,
@@ -442,7 +442,7 @@ describe("evidence-ledger episode section", () => {
       const [withInstant, withoutInstant] = renderRows(
         addRetrievedRawStreamEvidenceSection,
         "retrieved_raw_stream_evidence",
-        { retrievedEvidence: [evidenceItem({ streamEntryAtMs: writtenAt }), evidenceItem({})] },
+        [evidenceItem({ streamEntryAtMs: writtenAt }), evidenceItem({})],
       );
 
       expect(withInstant?.state_metadata).toMatchObject(dated);
@@ -454,51 +454,18 @@ describe("evidence-ledger episode section", () => {
       const [single, join] = renderRows(
         addRetrievedStructuredEvidenceSection,
         "retrieved_memory_evidence",
-        {
-          retrievedEvidence: [
-            evidenceItem({ source: "warm_recall", streamEntryAtMs: writtenAt }),
-            evidenceItem({
-              source: "warm_recall",
-              provenance: { streamIds: [createStreamEntryId(), createStreamEntryId()] },
-            }),
-          ],
-        },
+        [
+          evidenceItem({ source: "warm_recall", streamEntryAtMs: writtenAt }),
+          evidenceItem({
+            source: "warm_recall",
+            provenance: { streamIds: [createStreamEntryId(), createStreamEntryId()] },
+          }),
+        ],
       );
 
       expect(single?.state_metadata).toMatchObject(dated);
       expect(join?.state_metadata).not.toHaveProperty("occurred_at");
       expect(join?.state_metadata).not.toHaveProperty("relative_age");
-    });
-
-    it("dates an episode row only from this turn's retrieved episodes", () => {
-      const retrievedEpisode: RetrievedEpisode = {
-        episode: createEpisodeFixture({ id: createEpisodeId(), end_time: writtenAt }),
-        score: 0.8,
-        rawScore: 0.8,
-        scoreBreakdown: createRetrievalScoreFixture(),
-        citationChain: [],
-      };
-      const [retrieved, notRetrieved] = renderRows(
-        addRetrievedStructuredEvidenceSection,
-        "retrieved_memory_evidence",
-        {
-          retrievedEvidence: [
-            evidenceItem({
-              source: "episode",
-              provenance: { episodeId: retrievedEpisode.episode.id, streamIds: [] },
-            }),
-            evidenceItem({
-              source: "episode",
-              provenance: { episodeId: createEpisodeId(), streamIds: [] },
-            }),
-          ],
-          retrievedEpisodes: [retrievedEpisode],
-        },
-      );
-
-      expect(retrieved?.state_metadata).toMatchObject(dated);
-      expect(notRetrieved?.state_metadata).not.toHaveProperty("occurred_at");
-      expect(notRetrieved?.state_metadata).not.toHaveProperty("relative_age");
     });
   });
 });

@@ -2114,6 +2114,7 @@ describe("Recall Core", () => {
     );
 
     expect(episodeEvidenceIndex).toBeGreaterThanOrEqual(0);
+    expect(result.evidence[episodeEvidenceIndex]?.episodeEndAtMs).toBe(episode.end_time);
     expect(recentTailIndex).toBeGreaterThanOrEqual(0);
     expect(episodeEvidenceIndex).toBeLessThan(recentTailIndex);
   });

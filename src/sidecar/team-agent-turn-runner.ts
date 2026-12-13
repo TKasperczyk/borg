@@ -10,6 +10,7 @@ import type { BorgActivityFacade } from "../borg/public-facade.js";
 import { buildInboxReplyActivityProjection } from "../memory/activity/inbox-reply-projection.js";
 import type { EntityRepository } from "../memory/commitments/index.js";
 import type { SessionsRepository } from "../sessions/index.js";
+import { streamEntryObservedAt } from "../stream/index.js";
 import type { Clock } from "../util/clock.js";
 import { createIdHelpers, type EntityId } from "../util/ids.js";
 import { jsonValueSchema } from "../util/json-value.js";
@@ -165,9 +166,7 @@ export class TeamAgentTurnRunner implements ChatResponseCatchUpRunner {
     });
 
     const staleBefore = this.options.clock.now() - this.options.staleMs;
-    if (
-      batch.sourceEntries.every((entry) => (entry.observed_at ?? entry.timestamp) < staleBefore)
-    ) {
+    if (batch.sourceEntries.every((entry) => streamEntryObservedAt(entry) < staleBefore)) {
       await this.options.terminal.sealStaleBacklog({
         sessionId: input.sessionId,
         staleBefore,
@@ -192,7 +191,7 @@ export class TeamAgentTurnRunner implements ChatResponseCatchUpRunner {
             senderEntity?.canonical_name ||
             entryMetadata.teams_inbox.sender.external_id,
         },
-        observed_at: new Date(entry.observed_at ?? entry.timestamp).toISOString(),
+        observed_at: new Date(streamEntryObservedAt(entry)).toISOString(),
         mentioned: entryMetadata.teams_inbox.mentioned,
         quotes_bot: entryMetadata.teams_inbox.quotes_bot,
       };

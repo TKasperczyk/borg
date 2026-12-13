@@ -2,6 +2,7 @@ import type { AgentObservedStreamContent } from "../generation/types.js";
 import {
   hydrateStreamEntriesById,
   readStreamEntryAtOffset,
+  streamEntryObservedAt,
   type StreamCursor,
   type StreamEntry,
   type StreamEntryIndexRecord,
@@ -444,9 +445,7 @@ export class BacklogTerminalService {
     const firstExcludedIndex =
       staleBefore === undefined
         ? -1
-        : all.sourceEntries.findIndex(
-            (entry) => (entry.observed_at ?? entry.timestamp) >= staleBefore,
-          );
+        : all.sourceEntries.findIndex((entry) => streamEntryObservedAt(entry) >= staleBefore);
     const prefixLength = firstExcludedIndex === -1 ? all.sourceEntries.length : firstExcludedIndex;
     if (prefixLength === 0) {
       return null;

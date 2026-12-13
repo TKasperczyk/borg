@@ -631,8 +631,7 @@ describe("EvidenceLedgerBuilder", () => {
           scoreBreakdown: { vector: 0.9 },
           imageAttachmentId: attachmentA,
           imageLabel: "Image: first",
-          imageOriginFrame:
-            "[remembered image -- not sent in this message; first shared yesterday]",
+          imageOriginFrame: "[remembered image -- not sent in this message; first shared 1d ago]",
           citationType: "generated_perception_text",
         },
         {
@@ -657,7 +656,7 @@ describe("EvidenceLedgerBuilder", () => {
     expect(ledger.imageAttachments).toEqual([
       expect.objectContaining({
         attachment_id: attachmentA,
-        originFrame: "[remembered image -- not sent in this message; first shared yesterday]",
+        originFrame: "[remembered image -- not sent in this message; first shared 1d ago]",
         citation_type: "original_image",
       }),
     ]);
@@ -3784,7 +3783,12 @@ describe("EvidenceLedgerBuilder", () => {
     const WRITTEN_AT = NOW_MS - 20 * 60_000;
 
     async function buildTranscript(input: {
-      writes: readonly { atMs: number; kind: "user_msg" | "agent_msg"; content: string }[];
+      writes: readonly {
+        atMs: number;
+        observedAt?: number;
+        kind: "user_msg" | "agent_msg";
+        content: string;
+      }[];
       nowMs?: number;
     }) {
       const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
@@ -3795,7 +3799,13 @@ describe("EvidenceLedgerBuilder", () => {
 
       for (const write of input.writes) {
         clock.set(write.atMs);
-        entries.push(await writer.append({ kind: write.kind, content: write.content }));
+        entries.push(
+          await writer.append({
+            kind: write.kind,
+            content: write.content,
+            ...(write.observedAt === undefined ? {} : { observed_at: write.observedAt }),
+          }),
+        );
       }
 
       const ledger = await new EvidenceLedgerBuilder({
@@ -3856,8 +3866,95 @@ describe("EvidenceLedgerBuilder", () => {
         nowMs: NOW_MS,
       });
 
-      expect(rows.map((row) => row?.state_metadata?.relative_age)).toEqual(["yesterday", "5m ago"]);
+      expect(rows.map((row) => row?.state_metadata?.relative_age)).toEqual(["1d ago", "5m ago"]);
     });
+
+    it("dates an entry the host observed earlier at its observed time, as episodes do", async () => {
+      const observedAt = WRITTEN_AT - 90 * 60_000;
+      const [row] = await buildTranscript({
+        writes: [{ atMs: WRITTEN_AT, observedAt, kind: "user_msg", content: "Catch-up line." }],
+        nowMs: NOW_MS,
+      });
+
+      expect(row?.state_metadata).toMatchObject({
+        occurred_at: new Date(observedAt).toISOString(),
+        relative_age: "1h ago",
+      });
+    });
+  });
+
+  it("dates the recalled episode rows that stay on the compacted page", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
+    tempDirs.push(tempDir);
+    const hourMs = 60 * 60_000;
+    const episodeEvidence = (
+      id: string,
+      source: "episode" | "warm_recall",
+      episodeId: ReturnType<typeof createEpisodeId>,
+      endTime: number,
+    ): EvidenceItem => ({
+      id,
+      source,
+      text: `${id} narrative`,
+      provenance: { episodeId, streamIds: [] },
+      recallIntentId: "intent-episode-times",
+      matchedTerms: [],
+      score: 0.7,
+      scoreBreakdown: {},
+      episodeEndAtMs: endTime,
+    });
+    const projected = makeRetrievedEpisode({
+      id: createEpisodeId(),
+      narrative: "Projected episode.",
+      sourceStreamIds: [],
+      citationChain: [],
+    });
+    const notProjectedId = createEpisodeId();
+    const warmId = createEpisodeId();
+    const ledger = await new EvidenceLedgerBuilder({
+      createStreamReader: (sessionId) => new StreamReader({ dataDir: tempDir, sessionId }),
+      relationalSlotRepository: { list: () => [] },
+      actionRepository: { list: () => [] },
+      currentSessionTranscriptTokenBudget: 50_000,
+    }).build({
+      sessionId: DEFAULT_SESSION_ID,
+      turnId: "turn-episode-times",
+      nowMs: NOW_MS,
+      audienceEntityId: null,
+      currentUserMessage: "Next message",
+      workingMemory: makeWorkingMemory(),
+      applicableCommitments: [],
+      retrievedEvidence: [
+        episodeEvidence(
+          "evidence_episode_projected",
+          "episode",
+          projected.episode.id,
+          projected.episode.end_time,
+        ),
+        episodeEvidence(
+          "evidence_episode_not_projected",
+          "episode",
+          notProjectedId,
+          NOW_MS - 2 * hourMs,
+        ),
+        episodeEvidence("warm_recall_episode_warm", "warm_recall", warmId, NOW_MS - 3 * hourMs),
+      ],
+      retrievedEpisodes: [projected],
+      retrievedSemantic: null,
+      openQuestions: [],
+      pendingCorrections: [],
+      frameAnomaly: null,
+    });
+    const rows =
+      compactEvidenceLedger(ledger).ledger.sections.find(
+        (section) => section.id === "retrieved_memory_evidence",
+      )?.entries ?? [];
+
+    expect(rows.map((row) => [row.id, row.state_metadata?.relative_age])).toEqual([
+      ["retrieved_evidence:evidence_episode_not_projected", "2h ago"],
+      ["retrieved_evidence:warm_recall_episode_warm", "3h ago"],
+    ]);
+    expect(rows.every((row) => typeof row.state_metadata?.occurred_at === "string")).toBe(true);
   });
 
   it("keeps current user message rendering unchanged when sender is omitted", async () => {

@@ -120,7 +120,11 @@ import {
   MAX_RECALL_QUERY_HANDLE_CHARS,
   MIN_RECALL_EXPANSION_SEMANTIC_VARIANTS,
 } from "../retrieval/recall-expansion.js";
-import { isNarrativeStreamEntry, type StreamEntry } from "../stream/index.js";
+import {
+  isNarrativeStreamEntry,
+  streamEntryObservedAt,
+  type StreamEntry,
+} from "../stream/index.js";
 import { sessionIdSchema, streamEntryIdSchema } from "../util/id-schemas.js";
 import { dedupePreservingOrder } from "../util/collections.js";
 import { ConfigError, EmbeddingError } from "../util/errors.js";
@@ -1151,7 +1155,7 @@ function projectEpisodeHitsForResponse(
             return {
               id: entry.id,
               kind: entry.kind,
-              occurred_at: entry.observed_at ?? entry.timestamp,
+              occurred_at: streamEntryObservedAt(entry),
               ...(speaker === null ? {} : { speaker_name: speaker.canonical_name }),
               text: clipRecalledEvidenceText(content),
             };

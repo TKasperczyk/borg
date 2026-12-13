@@ -16,6 +16,7 @@ import {
   type ScopeResolver,
 } from "./scope-resolver.js";
 import type { EvidenceLedgerSessionScope, EvidenceLedgerSourceType } from "./types.js";
+import { occurredAtStateMetadata } from "./entry-metadata.js";
 
 export function rawStreamSourceType(scope: EvidenceLedgerSessionScope): EvidenceLedgerSourceType {
   if (scope === "current_session") {
@@ -103,14 +104,19 @@ function evidenceItemDisclosureNote(item: EvidenceItem): string {
   );
 }
 
-// `occurredAt` is the row's own time fields, placed with the provenance they describe and ahead
-// of the disclosure label.
+// The instant a row holding one stream entry's text, or one episode, prints as occurred_at. Rows
+// the item carries neither for (a join of entries, a semantic record, a commitment) stay undated.
+export function evidenceItemOccurredAtMs(item: EvidenceItem): number | undefined {
+  return item.streamEntryAtMs ?? item.episodeEndAtMs;
+}
+
 export function evidenceItemProvenanceMetadata(
   item: EvidenceItem,
-  occurredAt: Record<string, unknown> = {},
+  nowMs: number | undefined,
 ): Record<string, unknown> | undefined {
   const provenance = item.provenance;
   const disclosureLabel = item.disclosureLabel ?? unknownMemoryDisclosureLabel();
+  const occurredAt = occurredAtStateMetadata(evidenceItemOccurredAtMs(item), nowMs);
 
   if (provenance === undefined) {
     return {
