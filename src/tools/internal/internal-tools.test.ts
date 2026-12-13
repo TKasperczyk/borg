@@ -31,6 +31,13 @@ import {
 } from "../../stream/index.js";
 import { SourceStreamAudienceDisclosureResolver } from "../../memory/common/index.js";
 import {
+  actionMemoryDisclosureLabel,
+  memoryDisclosurePayloadFields,
+} from "../../memory/common/disclosure-serializers.js";
+import type { ActionRecord } from "../../memory/actions/index.js";
+import { makeActionRecord } from "../../test-support/factories/memory.js";
+import { archiveStaleAction } from "../../memory/lifecycle-ops/index.js";
+import {
   combineMemoryDisclosureLabels,
   memoryDisclosureLabelMetadata,
   relationshipPrivateMemoryDisclosureLabel,
@@ -52,17 +59,19 @@ import { ManualClock } from "../../util/clock.js";
 import { SessionsRepository } from "../../sessions/index.js";
 import { AutonomousOutboundPolicy } from "../../outbound/index.js";
 import { createOutboundPostTool } from "./outbound-post.js";
+import { ACTION_GET_TOOL_NAME } from "./actions-get.js";
 import { GOAL_GET_TOOL_NAME, GOAL_PROGRESS_NOTES_PAGE_CHARS } from "./goals-get.js";
 import { OPEN_QUESTION_GET_TOOL_NAME } from "./open-questions-get.js";
 import { RESOLUTION_CORRECTION_TOOL_NAME } from "../../memory/self/resolution-corrections.js";
 import { createOpenQuestionDormantTrigger } from "../../autonomy/triggers/open-question-dormant.js";
-import { annotateEpochFields } from "../../util/iso-instant.js";
+import { annotateEpochFields, epochMsToIso } from "../../util/iso-instant.js";
 import { SEMANTIC_GET_TOOL_NAME } from "./semantic-get.js";
 import { STREAM_LIST_TOOL_NAME } from "./stream-list.js";
 import { STREAM_SEARCH_TOOL_NAME } from "./stream-search.js";
 import type { ToolDispatchCall } from "../dispatcher.js";
 import { estimatePromptTokens } from "../../util/token-estimate.js";
 import {
+  createActionId,
   createAttachmentId,
   createConsolidationFamilyId,
   createEntityId,
@@ -157,6 +166,7 @@ function createHarnessToolDispatcher(
     goalsRepository: harness.goalsRepository,
     executiveStepsRepository: harness.executiveStepsRepository,
     openQuestionsRepository: harness.openQuestionsRepository,
+    actionRepository: harness.actionRepository,
     identityService: harness.identityService,
     skillRepository: harness.skillRepository,
     trainOfThoughtRepository: new TrainOfThoughtRepository({ db: harness.db, clock }),
@@ -1767,6 +1777,217 @@ describe("internal tools", () => {
         expect(
           resolveFinalizerNonTerminalTools({ dispatcher, turnOrigin }).map((tool) => tool.name),
         ).toContain(OPEN_QUESTION_GET_TOOL_NAME);
+      }
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("reads an action record by id with its stored fields, state times and updates in time order", async () => {
+    const clock = new ManualClock(1_000_000);
+    const harness = await createOfflineTestHarness({ clock });
+    try {
+      const actions = harness.actionRepository;
+      const participantName = "合成の参加者";
+      const audienceName = "合成の聞き手";
+      const participant = harness.entityRepository.resolve(participantName);
+      const audience = harness.entityRepository.resolve(audienceName);
+      const goal = harness.goalsRepository.add({
+        description: "行動の目標。",
+        priority: 1,
+        provenance: { kind: "manual" },
+      });
+      const createdAt = clock.now();
+      const minute = 60_000;
+      const continued = makeActionRecord({
+        description: "合成の行動 — إجراء تجريبي",
+        actor: participant,
+        audience_entity_id: audience,
+        goal_id: goal.id,
+        goal_link_basis: "extractor",
+        state: "considering",
+        created_at: createdAt,
+        origin_stream_entry_ids: [createStreamEntryId()],
+      });
+      actions.add(continued);
+      const continueWith = (
+        state: ActionRecord["state"],
+        updatedAt: number,
+        text: string,
+        turnId: string,
+      ) =>
+        actions.appendExtractionUpdate(
+          continued.id,
+          {
+            ...continued,
+            description: text,
+            state,
+            updated_at: updatedAt,
+            provenance_stream_entry_ids: [createStreamEntryId()],
+            selection_audit: {
+              turn_id: turnId,
+              candidate_index: 0,
+              candidate_ids: [continued.id],
+              candidate_omitted_count: 0,
+              chosen_action_id: continued.id,
+              rejection_reason: null,
+              supplied_goal_ids: [],
+              chosen_goal_id: null,
+              goal_rejection_reason: null,
+            },
+          },
+          turnId,
+        );
+      expect(
+        continueWith("committed_to_do", createdAt + minute, "合成の約束。", "turn-a"),
+      ).toMatchObject({ status: "applied" });
+      expect(
+        continueWith("completed", createdAt + 2 * minute, "合成の完了。", "turn-b"),
+      ).toMatchObject({ status: "applied" });
+
+      const plain = makeActionRecord({ description: "更新のない行動。", created_at: createdAt });
+      actions.add(plain);
+      const archived = makeActionRecord({ description: "片付けた行動。", created_at: createdAt });
+      actions.add(archived);
+      clock.advance(3 * minute);
+      expect(
+        archiveStaleAction({ actionId: archived.id, repository: actions, nowMs: clock.now() }),
+      ).toMatchObject({ status: "success" });
+
+      const dispatcher = createHarnessToolDispatcher(harness);
+      const dispatch = (input: unknown, origin: ToolDispatchCall["origin"]) =>
+        dispatcher.dispatch({
+          toolName: ACTION_GET_TOOL_NAME,
+          input,
+          origin,
+          sessionId: createSessionId(),
+          audienceEntityId: createEntityId(),
+        });
+      type ReadAction = Record<string, unknown> & { updates: Record<string, unknown>[] };
+      const read = async (id: string, origin: ToolDispatchCall["origin"]) => {
+        const result = await dispatch({ action_id: id }, origin);
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+        return (result as { output: { action: ReadAction | null } }).output.action;
+      };
+      // Every ISO sibling names the same instant as the stored number beside it.
+      const expectIsoSiblings = (action: ReadAction) => {
+        const rows: Record<string, unknown>[] = [action, ...action.updates];
+        for (const row of rows) {
+          for (const [key, value] of Object.entries(row)) {
+            if (!key.endsWith("_iso")) continue;
+            const storedValue = row[key.slice(0, -"_iso".length)];
+            expect(value, key).toBe(epochMsToIso(storedValue));
+          }
+        }
+      };
+      const storedLabel = (record: ActionRecord) =>
+        memoryDisclosurePayloadFields(actionMemoryDisclosureLabel(record));
+
+      const stored = actions.get(continued.id)!;
+      const history = actions.readUpdateHistory(continued.id, 5).updates.reverse();
+      const iso = (ms: number) => new Date(ms).toISOString();
+      for (const origin of ["autonomous", "deliberator"] as const) {
+        const action = (await read(continued.id, origin))!;
+        expect(action).toEqual({
+          id: continued.id,
+          state: "completed",
+          state_disposition: "closed by outcome",
+          description: continued.description,
+          actor: participant,
+          actor_display_name: participantName,
+          audience_entity_id: audience,
+          audience_display_name: audienceName,
+          confidence: continued.confidence,
+          goal_id: goal.id,
+          goal_link_basis: "extractor",
+          open_question_id: null,
+          session_scope: null,
+          session_anchor_id: null,
+          canonicalized_by_artifact_entry_id: null,
+          provenance_episode_ids: [],
+          provenance_stream_entry_ids: stored.provenance_stream_entry_ids,
+          origin_stream_entry_ids: continued.origin_stream_entry_ids,
+          created_at: createdAt,
+          created_at_iso: iso(createdAt),
+          updated_at: createdAt + 2 * minute,
+          updated_at_iso: iso(createdAt + 2 * minute),
+          considering_at: createdAt,
+          considering_at_iso: iso(createdAt),
+          committed_at: createdAt + minute,
+          committed_at_iso: iso(createdAt + minute),
+          scheduled_at: null,
+          scheduled_at_iso: null,
+          completed_at: createdAt + 2 * minute,
+          completed_at_iso: iso(createdAt + 2 * minute),
+          not_done_at: null,
+          not_done_at_iso: null,
+          declined_at: null,
+          declined_at_iso: null,
+          expired_at: null,
+          expired_at_iso: null,
+          archived_at: null,
+          archived_at_iso: null,
+          unknown_at: null,
+          unknown_at_iso: null,
+          last_referenced_at_ms: createdAt,
+          last_referenced_at_ms_iso: iso(createdAt),
+          ...storedLabel(stored),
+          update_count: 2,
+          updates_omitted: 0,
+          updates: history.map((update, index) => ({
+            timestamp: createdAt + (index + 1) * minute,
+            timestamp_iso: iso(createdAt + (index + 1) * minute),
+            from_state: index === 0 ? "considering" : "committed_to_do",
+            to_state: index === 0 ? "committed_to_do" : "completed",
+            text: index === 0 ? "合成の約束。" : "合成の完了。",
+            turn_id: index === 0 ? "turn-a" : "turn-b",
+            source_stream_entry_ids: update.source_stream_entry_ids,
+            ...memoryDisclosurePayloadFields(update.disclosure_label),
+          })),
+        });
+        expectIsoSiblings(action);
+      }
+
+      const plainRead = (await read(plain.id, "autonomous"))!;
+      expect(plainRead).toMatchObject({
+        id: plain.id,
+        state: "scheduled",
+        state_disposition: "open",
+        description: plain.description,
+        actor: "borg",
+        actor_display_name: null,
+        audience_entity_id: null,
+        audience_display_name: null,
+        origin_stream_entry_ids: null,
+        ...storedLabel(plain),
+        update_count: 0,
+        updates_omitted: 0,
+        updates: [],
+      });
+      expectIsoSiblings(plainRead);
+
+      const archivedRead = (await read(archived.id, "deliberator"))!;
+      expect(archivedRead).toMatchObject({
+        id: archived.id,
+        state: "archived",
+        state_disposition: "closed without an outcome",
+        archived_at: clock.now(),
+        archived_at_iso: iso(clock.now()),
+        update_count: 0,
+        updates: [],
+      });
+      expectIsoSiblings(archivedRead);
+
+      for (const origin of ["autonomous", "deliberator"] as const) {
+        expect(await read(createActionId(), origin)).toBeNull();
+      }
+      expect(await dispatch({ action_id: "not-an-action-id" }, "autonomous")).toMatchObject({
+        ok: false,
+      });
+      for (const turnOrigin of ["user", "autonomous"] as const) {
+        expect(
+          resolveFinalizerNonTerminalTools({ dispatcher, turnOrigin }).map((tool) => tool.name),
+        ).toContain(ACTION_GET_TOOL_NAME);
       }
     } finally {
       await harness.cleanup();

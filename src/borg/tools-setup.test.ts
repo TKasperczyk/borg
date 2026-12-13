@@ -87,6 +87,7 @@ describe("buildToolDispatcher", () => {
         listRuminationsInRange: vi.fn(() => []),
         get: vi.fn(() => null),
       } as never,
+      actionRepository: { get: () => null, readUpdateHistory: () => ({ updates: [], total: 0 }) },
       identityService: {} as never,
       skillRepository: {} as never,
       trainOfThoughtRepository: {} as never,

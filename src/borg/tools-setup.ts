@@ -25,6 +25,7 @@ import {
   goalMemoryDisclosureLabel,
   identityEventMemoryDisclosureLabel,
 } from "../memory/common/disclosure-serializers.js";
+import type { ActionRepository } from "../memory/actions/index.js";
 import type { CommitmentRepository } from "../memory/commitments/index.js";
 import type { EntityRepository } from "../memory/commitments/index.js";
 import type { EpisodicRepository } from "../memory/episodic/index.js";
@@ -83,6 +84,7 @@ import {
   createOpenQuestionsCorrectResolutionTool,
   createOpenQuestionsRuminationsTool,
   createOpenQuestionsGetTool,
+  createActionsGetTool,
   createOwnRecordsListTool,
   createPromptSurfaceChangesTool,
   createScheduledWakesCancelTool,
@@ -116,6 +118,7 @@ export type BuildToolDispatcherOptions = {
   goalsRepository: GoalsRepository;
   executiveStepsRepository: Pick<ExecutiveStepsRepository, "topOpen">;
   openQuestionsRepository: OpenQuestionsRepository;
+  actionRepository: Pick<ActionRepository, "get" | "readUpdateHistory">;
   identityService: IdentityService;
   skillRepository: SkillRepository;
   trainOfThoughtRepository: TrainOfThoughtRepository;
@@ -455,6 +458,12 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
       createOpenQuestionsGetTool({
         openQuestionsRepository: options.openQuestionsRepository,
         identityService: options.identityService,
+      }),
+    )
+    .register(
+      createActionsGetTool({
+        actionRepository: options.actionRepository,
+        entityRepository: options.entityRepository,
       }),
     )
     .register(

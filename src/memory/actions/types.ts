@@ -120,6 +120,26 @@ export function isActionTerminalClosureGuardState(state: ActionState): boolean {
   return ACTION_STATE_METADATA[state].terminal_closure_guard;
 }
 
+// The state name alone says little about a record's disposition, and two of the eight names point
+// the wrong way. `not_done` reads as a pending item and is `terminal: true` -- the final outcome
+// vocabulary, a record the harness will not revisit. `expired` reads as a settled ending and is
+// `terminal: false` -- a lifecycle retirement that recorded no outcome at all. A reader holding one
+// page cannot recover either fact from the name, so a count of `not_done` reads as a to-do list
+// when it is the opposite. Rendered in words rather than as a token: a bare flag would be one more
+// enumeration member whose contrast set never appears on the same page. Derived from the metadata
+// table for every state, so a new state inherits the phrasing instead of falling through to the
+// misreading.
+export function actionStateDisposition(state: ActionState): string {
+  if (state === "declined") return "closed by choice to decline";
+  const metadata = ACTION_STATE_METADATA[state];
+
+  if (metadata.active) {
+    return "open";
+  }
+
+  return metadata.terminal ? "closed by outcome" : "closed without an outcome";
+}
+
 export const ACTION_SESSION_SCOPES = ["current_session", "next_session"] as const;
 
 export const actionIdSchema = z

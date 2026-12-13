@@ -290,6 +290,7 @@ So when my current knowledge differs from what those past decisions assumed, I r
 - tool.selfDecisions.get: Read one of my own decisions by id, with its full summary and rationale, source stream IDs, and self-private disclosure label.
 - tool.goals.get: Read one of my goals by its goal id (i on goal and goal_detail rows, g on next_step rows), in any status, with its full description and terminal condition, block history, next step, disclosure label, and progress notes from the newest part back.
 - tool.openQuestions.get: Read one of my open questions by its oq_ id, in any status, with its full text, its full resolution note and every correction to it, how it was resolved or abandoned, its related record ids, its review and refusal state, and disclosure labels.
+- tool.actions.get: Read one action record by its act_ id, in any state, archived included, with its full description, its state and when it entered each state, actor and audience, goal and open question links, source ids, disclosure label, and the updates my action pass recorded on it, in time order.
 - tool.semantic.walk: Walk semantic memory from a known node.
 - tool.promptSurface.changes: Review structural prompt-surface changes.
 - tool.scheduledWakes.create: Schedule a one-time wake for my future self.

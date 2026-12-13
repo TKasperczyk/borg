@@ -10,6 +10,7 @@ export {
 } from "./dispatcher.js";
 export { toAnthropicToolDefinitions } from "./anthropic.js";
 export {
+  createActionsGetTool,
   createCommitmentsListTool,
   createEpisodicRecentTool,
   createEpisodicGetTool,

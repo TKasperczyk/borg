@@ -274,6 +274,7 @@ export async function openBorgDependencies(
       goalsRepository: repositories.goalsRepository,
       executiveStepsRepository: repositories.executiveStepsRepository,
       openQuestionsRepository: repositories.openQuestionsRepository,
+      actionRepository: repositories.actionRepository,
       identityService: repositories.identityService,
       skillRepository: repositories.skillRepository,
       trainOfThoughtRepository: repositories.trainOfThoughtRepository,

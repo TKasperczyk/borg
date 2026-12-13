@@ -52,6 +52,7 @@ function createHarnessToolDispatcher(
     goalsRepository: harness.goalsRepository,
     executiveStepsRepository: harness.executiveStepsRepository,
     openQuestionsRepository: harness.openQuestionsRepository,
+    actionRepository: harness.actionRepository,
     identityService: harness.identityService,
     skillRepository: harness.skillRepository,
     trainOfThoughtRepository: new TrainOfThoughtRepository({ db: harness.db, clock }),

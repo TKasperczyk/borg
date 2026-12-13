@@ -2,6 +2,10 @@ import { transformToolNameForOAuth } from "../../llm/index.js";
 import { RESOLUTION_CORRECTION_TOOL_NAME } from "../../memory/self/resolution-corrections.js";
 import { RECORD_CORRECTION_TOOL_NAME } from "../../memory/identity/annotations.js";
 import type { ToolDefinition, ToolDispatcher } from "../../tools/dispatcher.js";
+import {
+  ACTION_GET_TOOL_MENU_SUMMARY,
+  ACTION_GET_TOOL_NAME,
+} from "../../tools/internal/actions-get.js";
 import { GOAL_GET_TOOL_MENU_SUMMARY, GOAL_GET_TOOL_NAME } from "../../tools/internal/goals-get.js";
 import {
   OBSERVED_EVENT_GET_TOOL_MENU_SUMMARY,
@@ -44,6 +48,7 @@ export const LIVE_TURN_READ_FINALIZER_TOOL_NAMES = [
   SELF_DECISION_GET_TOOL_NAME,
   GOAL_GET_TOOL_NAME,
   OPEN_QUESTION_GET_TOOL_NAME,
+  ACTION_GET_TOOL_NAME,
 ] as const;
 
 export const LIVE_TURN_READ_FINALIZER_TOOL_MENU = [
@@ -57,6 +62,7 @@ export const LIVE_TURN_READ_FINALIZER_TOOL_MENU = [
   `- ${SELF_DECISION_GET_TOOL_NAME}: ${SELF_DECISION_GET_TOOL_MENU_SUMMARY}`,
   `- ${GOAL_GET_TOOL_NAME}: ${GOAL_GET_TOOL_MENU_SUMMARY}`,
   `- ${OPEN_QUESTION_GET_TOOL_NAME}: ${OPEN_QUESTION_GET_TOOL_MENU_SUMMARY}`,
+  `- ${ACTION_GET_TOOL_NAME}: ${ACTION_GET_TOOL_MENU_SUMMARY}`,
   `- tool.ownRecords.list: Browse my own durable thoughts, journal, and goal dispositions globally by inclusive origin-time range; the optional session filter applies to thoughts and journal. ${OWN_RECORDS_PAGE_END_CLAIM}`,
   "- tool.openQuestions.ruminations: Browse the rumination notes my offline mind-maintenance wrote against my open questions, by inclusive created-at range and optionally one question id. A note outlives its question, so this reaches ones I later resolved and ones the loop abandoned for me -- which it does only on a pass where it did not ask me, when a question's still-open passes reach the no-traction threshold and no episode created after it cites it; nothing else in my turn carries those notes, and a pass can write none, so an empty range counts notes, not passes.",
   "I may use these at my own initiative when I need to check what I thought or noticed at an earlier time. They read records by id, browse structural time ranges, or find stream records by their text.",

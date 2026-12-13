@@ -2,6 +2,7 @@ import {
   ACTION_STATE_METADATA,
   ACTION_STATES,
   actionActivityTier,
+  actionStateDisposition,
   lastActionActivityAt,
   isStaleOpenAction,
   type ActionUpdateHistory,
@@ -220,26 +221,6 @@ export async function buildActionThreads(input: {
     );
 }
 
-// The state name is the only thing this section says about a thread's disposition, and two of the
-// eight names point the wrong way. `not_done` reads as a pending item and is `terminal: true` -- the
-// final outcome vocabulary, a thread the harness will not revisit. `expired` reads as a settled
-// ending and is `terminal: false` -- a lifecycle retirement that recorded no outcome at all. A
-// reader holding one page cannot recover either fact from the name, so a count of `not_done` reads
-// as a to-do list when it is the opposite. Rendered in words rather than as a token: a bare flag
-// would be one more enumeration member whose contrast set never appears on the same page. Derived
-// from the metadata table for every state, so a new state inherits the phrasing instead of falling
-// through to the misreading.
-function renderActionStateDisposition(state: ActionState): string {
-  if (state === "declined") return "closed by choice to decline";
-  const metadata = ACTION_STATE_METADATA[state];
-
-  if (metadata.active) {
-    return "open";
-  }
-
-  return metadata.terminal ? "closed by outcome" : "closed without an outcome";
-}
-
 export function renderActionThreadText(
   thread: ActionThread,
   entityRepository: Pick<EntityRepository, "get"> | undefined,
@@ -268,7 +249,7 @@ export function renderActionThreadText(
     `actor: ${actionActorDisplay(action.actor, entityRepository)}`,
     goalLabel,
     `action: ${action.description}`,
-    `records: 1, current: ${action.state} (${renderActionStateDisposition(action.state)}) since ${new Date(actionTimestampForState(action)).toISOString()}`,
+    `records: 1, current: ${action.state} (${actionStateDisposition(action.state)}) since ${new Date(actionTimestampForState(action)).toISOString()}`,
     ...(history === undefined
       ? []
       : [

@@ -37,6 +37,7 @@ export {
   ACTION_STATES,
   ACTION_SESSION_SCOPES,
   isActionTerminalClosureGuardState,
+  actionStateDisposition,
   actionActorSchema,
   actionEntityIdSchema,
   actionEpisodeIdSchema,
