@@ -398,4 +398,107 @@ describe("evidence-ledger episode section", () => {
       expect(entry?.actor).toBe("memory");
     });
   });
+
+  describe("recalled row times", () => {
+    const writtenAt = NOW_MS - 3 * 24 * 60 * 60_000;
+    const dated = { occurred_at: new Date(writtenAt).toISOString(), relative_age: "3d ago" };
+
+    const evidenceItem = (overrides: Partial<EvidenceItem>): EvidenceItem => ({
+      id: `evidence_row_time_${createStreamEntryId()}`,
+      source: "raw_stream",
+      text: "Recalled detail.",
+      provenance: { streamIds: [createStreamEntryId()] },
+      recallIntentId: "intent",
+      matchedTerms: [],
+      score: 1,
+      scoreBreakdown: { provenance: 1 },
+      ...overrides,
+    });
+
+    const renderRows = (
+      add: (context: BuilderSectionContext) => void,
+      sectionId: "retrieved_raw_stream_evidence" | "retrieved_memory_evidence",
+      input: { retrievedEvidence: EvidenceItem[]; retrievedEpisodes?: RetrievedEpisode[] },
+    ) => {
+      const buckets = createSectionBuckets();
+      add({
+        input,
+        nowMs: NOW_MS,
+        resolver: {
+          currentSessionId: DEFAULT_SESSION_ID,
+          streamEntriesById: new Map(),
+          streamOrderById: new Map(),
+          episodeScopesById: new Map(),
+          episodeSourceStreamIdsById: new Map(),
+        },
+        transcript: { rawStreamIds: new Set() },
+        buckets,
+      } as unknown as BuilderSectionContext);
+
+      return buckets.get(sectionId)?.entries ?? [];
+    };
+
+    it("dates a raw-stream row from its entry's instant and leaves one without it undated", () => {
+      const [withInstant, withoutInstant] = renderRows(
+        addRetrievedRawStreamEvidenceSection,
+        "retrieved_raw_stream_evidence",
+        { retrievedEvidence: [evidenceItem({ streamEntryAtMs: writtenAt }), evidenceItem({})] },
+      );
+
+      expect(withInstant?.state_metadata).toMatchObject(dated);
+      expect(withoutInstant?.state_metadata).not.toHaveProperty("occurred_at");
+      expect(withoutInstant?.state_metadata).not.toHaveProperty("relative_age");
+    });
+
+    it("dates a single-entry warm recall and leaves a join undated", () => {
+      const [single, join] = renderRows(
+        addRetrievedStructuredEvidenceSection,
+        "retrieved_memory_evidence",
+        {
+          retrievedEvidence: [
+            evidenceItem({ source: "warm_recall", streamEntryAtMs: writtenAt }),
+            evidenceItem({
+              source: "warm_recall",
+              provenance: { streamIds: [createStreamEntryId(), createStreamEntryId()] },
+            }),
+          ],
+        },
+      );
+
+      expect(single?.state_metadata).toMatchObject(dated);
+      expect(join?.state_metadata).not.toHaveProperty("occurred_at");
+      expect(join?.state_metadata).not.toHaveProperty("relative_age");
+    });
+
+    it("dates an episode row only from this turn's retrieved episodes", () => {
+      const retrievedEpisode: RetrievedEpisode = {
+        episode: createEpisodeFixture({ id: createEpisodeId(), end_time: writtenAt }),
+        score: 0.8,
+        rawScore: 0.8,
+        scoreBreakdown: createRetrievalScoreFixture(),
+        citationChain: [],
+      };
+      const [retrieved, notRetrieved] = renderRows(
+        addRetrievedStructuredEvidenceSection,
+        "retrieved_memory_evidence",
+        {
+          retrievedEvidence: [
+            evidenceItem({
+              source: "episode",
+              provenance: { episodeId: retrievedEpisode.episode.id, streamIds: [] },
+            }),
+            evidenceItem({
+              source: "episode",
+              provenance: { episodeId: createEpisodeId(), streamIds: [] },
+            }),
+          ],
+          retrievedEpisodes: [retrievedEpisode],
+        },
+      );
+
+      expect(retrieved?.state_metadata).toMatchObject(dated);
+      expect(notRetrieved?.state_metadata).not.toHaveProperty("occurred_at");
+      expect(notRetrieved?.state_metadata).not.toHaveProperty("relative_age");
+    });
+  });
 });

@@ -8,6 +8,7 @@ import {
 } from "../../retrieval/index.js";
 import type { StreamEntry, TranscriptStreamEntry } from "../../stream/index.js";
 import type { EntityId } from "../../util/ids.js";
+import { formatRelativeAge } from "../../util/relative-time.js";
 import { markerReason, undeliveredDraftFromContent } from "../generation/types.js";
 import type { EvidenceLedgerBuildInput } from "./builder-types.js";
 import { resolveSpeakerDisplayName, type SpeakerEntityRepository } from "../speaker-tags.js";
@@ -112,6 +113,18 @@ export function optionalStateMetadata(
   stateMetadata: Record<string, unknown> | undefined,
 ): Pick<EvidenceLedgerEntry, "state_metadata"> {
   return stateMetadata === undefined ? {} : { state_metadata: stateMetadata };
+}
+
+// When what a row renders happened: the instant in UTC, plus its age when the build carries a
+// `nowMs`. A build has one `nowMs`, so every row of one ledger is aged from the same instant.
+export function occurredAtStateMetadata(
+  occurredAtMs: number,
+  nowMs: number | undefined,
+): { occurred_at: string; relative_age?: string } {
+  return {
+    occurred_at: new Date(occurredAtMs).toISOString(),
+    ...(nowMs === undefined ? {} : { relative_age: formatRelativeAge(occurredAtMs, nowMs) }),
+  };
 }
 
 export function appendMemoryDisclosureState(input: {

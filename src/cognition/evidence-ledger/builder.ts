@@ -184,6 +184,7 @@ export class EvidenceLedgerBuilder {
       currentUserEntryIds: input.currentUserEntries?.map((entry) => entry.id),
       resolver,
       entityRepository: this.options.entityRepository,
+      nowMs: input.nowMs,
     });
     const imageBudget = collectLedgerImageAttachments(input.retrievedEvidence, {
       attachmentRepository: this.options.attachmentRepository,

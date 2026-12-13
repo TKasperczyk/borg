@@ -103,8 +103,11 @@ function evidenceItemDisclosureNote(item: EvidenceItem): string {
   );
 }
 
+// `occurredAt` is the row's own time fields, placed with the provenance they describe and ahead
+// of the disclosure label.
 export function evidenceItemProvenanceMetadata(
   item: EvidenceItem,
+  occurredAt: Record<string, unknown> = {},
 ): Record<string, unknown> | undefined {
   const provenance = item.provenance;
   const disclosureLabel = item.disclosureLabel ?? unknownMemoryDisclosureLabel();
@@ -112,6 +115,7 @@ export function evidenceItemProvenanceMetadata(
   if (provenance === undefined) {
     return {
       ...openQuestionReviewFields(item),
+      ...occurredAt,
       disclosure_label: memoryDisclosureLabelMetadata(disclosureLabel),
       disclosure_note: evidenceItemDisclosureNote(item),
     };
@@ -137,6 +141,7 @@ export function evidenceItemProvenanceMetadata(
     ...(provenance.streamIds === undefined || provenance.streamIds.length === 0
       ? {}
       : { stream_ids: provenance.streamIds }),
+    ...occurredAt,
     disclosure_label: memoryDisclosureLabelMetadata(disclosureLabel),
     ...(disclosureLabel.disclosureClass === "public"
       ? {}

@@ -8,7 +8,7 @@ import { undeliveredDraftFromContent } from "../generation/types.js";
 import type { SpeakerEntityRepository } from "../speaker-tags.js";
 import {
   actorForStreamEntry,
-  optionalStateMetadata,
+  occurredAtStateMetadata,
   streamPersistenceClass,
   transcriptState,
   transcriptStateMetadata,
@@ -60,13 +60,13 @@ function transcriptPromptText(entry: TranscriptStreamEntry): string {
   return undeliveredDraft?.text ?? stringifyPromptContent(entry.content);
 }
 
+// One session's transcript can span days, so each row carries its own entry's instant.
 function transcriptRawEntry(
   entry: TranscriptStreamEntry,
   resolver: ScopeResolver,
   entityRepository: SpeakerEntityRepository | undefined,
+  nowMs: number | undefined,
 ): EvidenceLedgerEntry {
-  const stateMetadata = transcriptStateMetadata(entry, entityRepository);
-
   return {
     id: `current_session_stream:${entry.id}`,
     source_type: "current_session_stream",
@@ -77,7 +77,10 @@ function transcriptRawEntry(
     ...frameAnomalyAnnotationFields(entry.frame_anomalies),
     stream_index: resolver.streamOrderById.get(entry.id),
     state: transcriptState(entry),
-    ...optionalStateMetadata(stateMetadata),
+    state_metadata: {
+      ...transcriptStateMetadata(entry, entityRepository),
+      ...occurredAtStateMetadata(entry.timestamp, nowMs),
+    },
     taint: "none",
     ...streamPersistenceClass(entry),
   };
@@ -187,6 +190,7 @@ export function compactTranscriptEntries(input: {
   currentUserEntryIds?: readonly string[];
   resolver: ScopeResolver;
   entityRepository?: SpeakerEntityRepository;
+  nowMs?: number;
 }): TranscriptCompactionResult {
   const currentUserEntryIds = new Set(input.currentUserEntryIds ?? []);
   const transcriptTokens = estimateTranscriptTokens(input.entries);
@@ -196,7 +200,7 @@ export function compactTranscriptEntries(input: {
 
     return {
       entries: rawEntries.map((entry) =>
-        transcriptRawEntry(entry, input.resolver, input.entityRepository),
+        transcriptRawEntry(entry, input.resolver, input.entityRepository, input.nowMs),
       ),
       rawStreamIds: new Set(rawEntries.map((entry) => entry.id)),
       compacted: false,
@@ -238,7 +242,9 @@ export function compactTranscriptEntries(input: {
       )
     ) {
       flushCompactedRun();
-      renderedEntries.push(transcriptRawEntry(entry, input.resolver, input.entityRepository));
+      renderedEntries.push(
+        transcriptRawEntry(entry, input.resolver, input.entityRepository, input.nowMs),
+      );
       rawStreamIds.add(entry.id);
       if (entry.kind === "user_msg") {
         rawPreservedUserEntryCount += 1;

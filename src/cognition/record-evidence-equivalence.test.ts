@@ -55,7 +55,7 @@ it("preserves operator-only record payload bytes from eaf0c3e8", async () => {
   // Hash the complete outputs, including the annotation clipping, counts, and ledger framing.
   expect(Object.keys(live)).toHaveLength(19);
   expect(createHash("sha256").update(JSON.stringify(live)).digest("hex")).toBe(
-    "522b830ffc33d43d79159794eed8d13aa24f8c797d723bd3846118ca4696cbce",
+    "4bcd1867cd81ea824fae83c82f9b60f0b57cccf2cdbe11f85d0da75e418966a5",
   );
   const row = {
     id: input.node.id,

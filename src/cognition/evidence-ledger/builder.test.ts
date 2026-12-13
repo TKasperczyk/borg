@@ -42,7 +42,7 @@ import {
   StreamWriter,
   type StreamEntry,
 } from "../../stream/index.js";
-import { FixedClock } from "../../util/clock.js";
+import { FixedClock, ManualClock } from "../../util/clock.js";
 import {
   DEFAULT_SESSION_ID,
   createActionId,
@@ -78,6 +78,7 @@ import {
 } from "./renderer.js";
 
 const NOW_MS = 1_800_000_000_000;
+const NOW_ISO = new Date(NOW_MS).toISOString();
 
 function makeWorkingMemory() {
   return {
@@ -2467,7 +2468,10 @@ describe("EvidenceLedgerBuilder", () => {
       actor: "assistant",
       state: "undelivered_draft",
       text: draftText,
-      state_metadata: { suppression_reason: "invalid_tool_after_regenerate" },
+      state_metadata: {
+        suppression_reason: "invalid_tool_after_regenerate",
+        occurred_at: NOW_ISO,
+      },
     });
     expect(
       ledger.sections
@@ -3709,13 +3713,15 @@ describe("EvidenceLedgerBuilder", () => {
       {
         sender_entity_id: aliceEntityId,
         sender_display_name: "Alice",
+        occurred_at: NOW_ISO,
       },
       {
         reply_target_kind: "entity",
         reply_target_entity_id: aliceEntityId,
         reply_target_display_name: "Alice",
+        occurred_at: NOW_ISO,
       },
-      undefined,
+      { occurred_at: NOW_ISO },
     ]);
   });
 
@@ -3770,7 +3776,88 @@ describe("EvidenceLedgerBuilder", () => {
     expect(transcriptEntries.map((entry) => entry.id)).toContain(
       `current_session_stream:${userEntry.id}`,
     );
-    expect(agentEntry).not.toHaveProperty("state_metadata");
+    expect(agentEntry?.state_metadata).toEqual({ occurred_at: NOW_ISO });
+  });
+
+  describe("transcript row times", () => {
+    const DAY_MS = 24 * 60 * 60_000;
+    const WRITTEN_AT = NOW_MS - 20 * 60_000;
+
+    async function buildTranscript(input: {
+      writes: readonly { atMs: number; kind: "user_msg" | "agent_msg"; content: string }[];
+      nowMs?: number;
+    }) {
+      const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
+      tempDirs.push(tempDir);
+      const clock = new ManualClock();
+      const writer = new StreamWriter({ dataDir: tempDir, sessionId: DEFAULT_SESSION_ID, clock });
+      const entries: StreamEntry[] = [];
+
+      for (const write of input.writes) {
+        clock.set(write.atMs);
+        entries.push(await writer.append({ kind: write.kind, content: write.content }));
+      }
+
+      const ledger = await new EvidenceLedgerBuilder({
+        createStreamReader: (sessionId) => new StreamReader({ dataDir: tempDir, sessionId }),
+        relationalSlotRepository: { list: () => [] },
+        actionRepository: { list: () => [] },
+        currentSessionTranscriptTokenBudget: 50_000,
+      }).build({
+        sessionId: DEFAULT_SESSION_ID,
+        turnId: "turn-transcript-times",
+        ...(input.nowMs === undefined ? {} : { nowMs: input.nowMs }),
+        audienceEntityId: null,
+        currentUserMessage: "Next message",
+        workingMemory: makeWorkingMemory(),
+        applicableCommitments: [],
+        retrievedEvidence: [],
+        retrievedEpisodes: [],
+        retrievedSemantic: null,
+        openQuestions: [],
+        pendingCorrections: [],
+        frameAnomaly: null,
+      });
+      const rows =
+        ledger.sections.find((section) => section.id === "current_session_transcript")?.entries ??
+        [];
+
+      return entries.map((entry) =>
+        rows.find((row) => row.id === `current_session_stream:${entry.id}`),
+      );
+    }
+
+    it("carries each row's own entry time and its age on the build's clock", async () => {
+      const [row] = await buildTranscript({
+        writes: [{ atMs: WRITTEN_AT, kind: "user_msg", content: "Ist der Plan fertig?" }],
+        nowMs: NOW_MS,
+      });
+
+      expect(row?.state_metadata).toMatchObject({
+        occurred_at: new Date(WRITTEN_AT).toISOString(),
+        relative_age: "20m ago",
+      });
+    });
+
+    it("carries the entry time without an age when the build has no clock", async () => {
+      const [row] = await buildTranscript({
+        writes: [{ atMs: WRITTEN_AT, kind: "agent_msg", content: "Le plan est prêt." }],
+      });
+
+      expect(row?.state_metadata).toEqual({ occurred_at: new Date(WRITTEN_AT).toISOString() });
+    });
+
+    it("tells apart two rows of one session written a day apart", async () => {
+      const rows = await buildTranscript({
+        writes: [
+          { atMs: NOW_MS - DAY_MS - 5 * 60_000, kind: "user_msg", content: "Argument one." },
+          { atMs: NOW_MS - 5 * 60_000, kind: "user_msg", content: "Argument two." },
+        ],
+        nowMs: NOW_MS,
+      });
+
+      expect(rows.map((row) => row?.state_metadata?.relative_age)).toEqual(["yesterday", "5m ago"]);
+    });
   });
 
   it("keeps current user message rendering unchanged when sender is omitted", async () => {
