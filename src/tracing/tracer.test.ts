@@ -714,6 +714,8 @@ describe("TurnTracer", () => {
       "retrieval.started",
       "retrieval.raw_query",
       "llm_call.started",
+      // The recall-expansion call has no scripted response and fails at the client.
+      "provider_call.failed",
       "llm_call.completed",
       "retrieval.degraded",
       "retrieval.intent_candidates",

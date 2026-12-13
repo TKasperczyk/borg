@@ -2,12 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 
 import type { EmbeddingClient } from "../embeddings/index.js";
-import {
-  LLMStructuredOutputParseError,
-  type LLMClient,
-  type LLMCompleteOptions,
-  type LLMCompleteResult,
-  type LLMConverseResult,
+import type {
+  LLMClient,
+  LLMCompleteOptions,
+  LLMCompleteResult,
+  LLMConverseResult,
 } from "../llm/index.js";
 import {
   classifyLlmStopReason,
@@ -17,18 +16,20 @@ import {
   type LLMRefusalStopDetails,
 } from "../llm/stop-reason.js";
 import { getLlmErrorAttempts } from "../llm/usage.js";
-import { findHttpErrorInCauseChain } from "../util/errors.js";
+import { errorCode, findHttpErrorInCauseChain, findInErrorCauseChain } from "../util/errors.js";
 import type { SessionId } from "../util/ids.js";
 import { utf16SafePrefix } from "../util/utf16-boundary.js";
 import type { TurnTraceData, TurnTracer } from "./tracer.js";
 
-// One provider_call.failed event per failed model or embedding call, written by wrappers around the
-// clients every call passes through, so the record does not depend on the call site tracing itself.
-// A failure is a call that throws after the client's own retries, or a model call that returns a
-// result whose stop reason classifies as a refusal. The event carries no prompt, no response and no
-// refusal explanation, so it is written whether or not payload tracing is on.
+// One provider_call.failed event per failed call to a wrapped model or embedding client, written by
+// wrappers around the clients every call passes through, so the record does not depend on the call
+// site tracing itself. A failure is a call that throws after the client's own retries, or a model call
+// that returns a result whose stop reason classifies as a refusal. The event carries no prompt, no
+// response and no refusal explanation, so it is written whether or not payload tracing is on. Its
+// turnId is the turn or maintenance run that started the call, including work that turn or run leaves
+// running after it ends; no_turn means the call was started outside any turn or run.
 
-// The id a call made outside any turn or maintenance run is recorded under.
+// The id of a call started outside any turn or maintenance run.
 const NO_TURN_ID = "no_turn";
 // Provider error messages are short; the bound keeps a malformed one from filling a trace line.
 const ERROR_MESSAGE_MAX_CHARS = 500;
@@ -40,7 +41,10 @@ type ProviderCallScope = {
 
 const providerCallScope = new AsyncLocalStorage<ProviderCallScope>();
 
-/** Names the turn or maintenance run that the provider calls made inside `run` belong to. */
+/**
+ * Records provider calls started inside `run`, and in work it leaves running (timers, pending
+ * promises), under this turn or maintenance run, also after `run` settles.
+ */
 export function runInProviderCallScope<T>(scope: ProviderCallScope, run: () => T): T {
   return providerCallScope.run(scope, run);
 }
@@ -78,13 +82,8 @@ function refusalCategory(details: LLMRefusalStopDetails | undefined): ProviderCa
   return details === undefined ? {} : { stopDetailsCategory: details.category };
 }
 
-function errorCode(error: unknown): string | undefined {
-  return error !== null &&
-    typeof error === "object" &&
-    "code" in error &&
-    typeof error.code === "string"
-    ? error.code
-    : undefined;
+function isSyntaxError(candidate: unknown): candidate is SyntaxError {
+  return candidate instanceof SyntaxError;
 }
 
 function recordThrown(call: ProviderCall, error: unknown): void {
@@ -97,8 +96,8 @@ function recordThrown(call: ProviderCall, error: unknown): void {
       outcome: "threw",
       errorName: error instanceof Error ? error.name : typeof error,
       ...(code === undefined ? {} : { errorCode: code }),
-      // This error's message carries the JSON parser's excerpt of the response it could not parse.
-      ...(error instanceof LLMStructuredOutputParseError
+      // A SyntaxError's message can quote a few characters of what it parsed: here, the response.
+      ...(findInErrorCauseChain(error, isSyntaxError) !== undefined
         ? {}
         : {
             errorMessage: utf16SafePrefix(

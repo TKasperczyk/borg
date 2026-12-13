@@ -8,6 +8,7 @@ import {
 import { storageOptimizationErrorCount } from "../offline/storage-optimization.js";
 import type { OfflineProcessError, OfflineProcessName } from "../offline/types.js";
 import type { LanceDbOptimizeStorageResult } from "../storage/lancedb/index.js";
+import { errorCode } from "../util/errors.js";
 import { createMaintenanceRunId, type MaintenanceRunId } from "../util/ids.js";
 
 export type MemoryMaintenanceMode = "light" | "heavy";
@@ -171,13 +172,6 @@ const DEFAULT_MAX_LAST_TENANTS = 64;
 
 function errorMessage(error: unknown): string {
   return formatOfflineProcessErrorMessage(error);
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (error === null || typeof error !== "object" || !("code" in error)) {
-    return undefined;
-  }
-  return typeof error.code === "string" ? error.code : undefined;
 }
 
 function normalizeErrorDetail(input: {

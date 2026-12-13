@@ -4,7 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { refreshSerializedEmbeddings } from "../embeddings/serialized.js";
 import type { MaintenancePlan } from "./plan-file.js";
 
-import type { TurnTraceData, TurnTraceEventName, TurnTracer } from "../tracing/tracer.js";
+import { traceModelCallFailures } from "../tracing/provider-call-trace.js";
+import {
+  CallbackTracer,
+  type CallbackTraceEntry,
+  type TurnTraceData,
+  type TurnTraceEventName,
+  type TurnTracer,
+} from "../tracing/tracer.js";
 import { StreamReader, StreamWriter } from "../stream/index.js";
 import { createMaintenanceRunId, DEFAULT_SESSION_ID } from "../util/ids.js";
 
@@ -118,6 +125,55 @@ describe("maintenance orchestrator", () => {
     expect(await second).toBe("done");
     expect(orchestrator.getActivePassStartedAt()).toBeNull();
     expect(orchestrator.getActivePassCadence()).toBeNull();
+  });
+
+  it("records a provider call that fails inside a maintenance run under the run id", async () => {
+    const harness = await createOfflineTestHarness();
+    cleanup.push(harness.cleanup);
+    const entries: CallbackTraceEntry[] = [];
+    const outage = async (): Promise<never> => {
+      throw new Error("made-up provider outage");
+    };
+    const llm = traceModelCallFailures(
+      { complete: outage, converse: outage },
+      new CallbackTracer({ sink: (entry) => entries.push(entry) }),
+    );
+    const callModel = () =>
+      llm
+        .complete({ model: "model-under-test", budget: "made-up-process", messages: [] })
+        .catch(() => undefined);
+    const curator = {
+      ...fakeProcess("curator"),
+      plan: async () => {
+        await callModel();
+        return emptyPlan("curator");
+      },
+      apply: async () => {
+        await callModel();
+        return emptyResult("curator");
+      },
+    } satisfies OfflineProcess;
+    const orchestrator = new MaintenanceOrchestrator({
+      baseContext: baseContextFrom(harness.createContext()),
+      auditLog: harness.auditLog,
+      createStreamWriter: () =>
+        new StreamWriter({
+          dataDir: harness.tempDir,
+          sessionId: DEFAULT_SESSION_ID,
+          clock: harness.clock,
+        }),
+      processRegistry: createProcessRegistry({ curator }),
+    });
+    const runId = createMaintenanceRunId();
+
+    await orchestrator.run({ runId, processes: [curator] });
+    await callModel();
+
+    expect(
+      entries
+        .filter((entry) => entry.event === "provider_call.failed")
+        .map((entry) => entry.turnId),
+    ).toEqual([runId, runId, "no_turn"]);
   });
 
   it("prioritizes process overrides over pass budgets and retains configured heavy params", async () => {

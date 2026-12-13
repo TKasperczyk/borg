@@ -45,7 +45,7 @@ import {
   type MemoryDisclosureLabel,
 } from "../retrieval/index.js";
 import { hydrateStreamEntriesById, StreamReader } from "../stream/index.js";
-import { AttachmentError, CognitionError, StorageError } from "../util/errors.js";
+import { AttachmentError, CognitionError, StorageError, errorCode } from "../util/errors.js";
 import {
   DEFAULT_SESSION_ID,
   createSemanticNodeId,
@@ -87,12 +87,6 @@ import {
   formatResolutionCorrections,
   formatOpenQuestionIdentityEvent,
 } from "../memory/self/resolution-corrections.js";
-
-function errorCode(error: unknown): unknown {
-  return error !== null && typeof error === "object" && "code" in error
-    ? (error as { code?: unknown }).code
-    : undefined;
-}
 
 function isCommittedStreamIndexUpdateFailure(error: unknown): boolean {
   const code = errorCode(error);

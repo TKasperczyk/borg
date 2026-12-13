@@ -334,6 +334,16 @@ export function findInErrorCauseChain<T>(
   return undefined;
 }
 
+/** The error's own string `code`, as BorgError and Node system errors carry; not a cause-chain search. */
+export function errorCode(error: unknown): string | undefined {
+  return error !== null &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof error.code === "string"
+    ? error.code
+    : undefined;
+}
+
 /** The first link in the cause chain that carries a numeric HTTP status, as SDK HTTP errors do. */
 export function findHttpErrorInCauseChain(
   error: unknown,

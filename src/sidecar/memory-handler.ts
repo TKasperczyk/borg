@@ -127,7 +127,7 @@ import {
 } from "../stream/index.js";
 import { sessionIdSchema, streamEntryIdSchema } from "../util/id-schemas.js";
 import { dedupePreservingOrder } from "../util/collections.js";
-import { ConfigError, EmbeddingError } from "../util/errors.js";
+import { ConfigError, EmbeddingError, errorCode } from "../util/errors.js";
 import {
   createStreamEntryId,
   parseAuditId,
@@ -1302,12 +1302,6 @@ function projectApplicableCreatorDirective(applicable: CreatorDirectiveApplicabl
   };
 }
 
-function errorCode(error: unknown): unknown {
-  return error !== null && typeof error === "object" && "code" in error
-    ? (error as { code?: unknown }).code
-    : undefined;
-}
-
 function isInvalidEpisodeCursorError(error: unknown): boolean {
   return errorCode(error) === "EPISODE_CURSOR_INVALID";
 }
@@ -2149,7 +2143,7 @@ export function createMemoryHandler(options: MemoryHandlerOptions): RequestHandl
                     directive_id: creatorDirectiveId,
                     reason: parsedBody.data.reason,
                     provenance_stream_entry_id: provenanceEntry.id,
-                    failure_code: typeof code === "string" ? code : "UNKNOWN",
+                    failure_code: code ?? "UNKNOWN",
                   },
                 });
               } catch (auditError) {
@@ -3667,7 +3661,7 @@ export function createMemoryHandler(options: MemoryHandlerOptions): RequestHandl
                     kind: parsed.data.kind,
                     content_scope: parsed.data.content_scope,
                     provenance_stream_entry_id: sourceEntry.id,
-                    failure_code: typeof code === "string" ? code : "UNKNOWN",
+                    failure_code: code ?? "UNKNOWN",
                   },
                 });
               } catch (auditError) {
@@ -4068,8 +4062,7 @@ export function createMemoryHandler(options: MemoryHandlerOptions): RequestHandl
                 turnId: appendTraceTurnId,
                 session_id: session,
                 reason: "awareness_projection_failed",
-                error_code:
-                  typeof projectionErrorCode === "string" ? projectionErrorCode : undefined,
+                error_code: projectionErrorCode,
                 source_stream_entry_ids: projectionEntries,
               });
             }

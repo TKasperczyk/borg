@@ -215,24 +215,38 @@ describe("provider call failure records", () => {
     });
   });
 
-  it("keeps the message of an error that quotes the response it could not parse out of the record", async () => {
-    const { entries, tracer } = recordingTracer();
-    const error = new LLMStructuredOutputParseError(
-      RESPONSE_TEXT,
-      new SyntaxError(`Unexpected token 'A', "${RESPONSE_TEXT.slice(0, 10)}"... is not valid JSON`),
-    );
-    const client = traceModelCallFailures(modelClient({ complete: rejecting(error) }), tracer);
+  it.each([
+    [
+      "an unparseable structured output",
+      (parseError: SyntaxError) => new LLMStructuredOutputParseError(RESPONSE_TEXT, parseError),
+      "LLMStructuredOutputParseError",
+      "LLM_STRUCTURED_OUTPUT_PARSE_FAILED",
+    ],
+    [
+      "a request failure wrapping a stream parse error",
+      (parseError: SyntaxError) =>
+        new LLMError(`Failed to complete request: ${parseError.message}`, { cause: parseError }),
+      "LLMError",
+      "BORG_LLM_ERROR",
+    ],
+  ] as const)(
+    "leaves out the message of %s, which quotes part of the response",
+    async (_case, build, errorName, errorCode) => {
+      const { entries, tracer } = recordingTracer();
+      const excerpt = RESPONSE_TEXT.slice(0, 10);
+      const error = build(
+        new SyntaxError(`Unexpected token 'A', "${excerpt}"... is not valid JSON`),
+      );
+      const client = traceModelCallFailures(modelClient({ complete: rejecting(error) }), tracer);
 
-    await expect(client.complete(REQUEST)).rejects.toBe(error);
+      await expect(client.complete(REQUEST)).rejects.toBe(error);
 
-    expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({
-      errorName: "LLMStructuredOutputParseError",
-      errorCode: "LLM_STRUCTURED_OUTPUT_PARSE_FAILED",
-    });
-    expect(entries[0]).not.toHaveProperty("errorMessage");
-    expect(JSON.stringify(entries)).not.toContain(RESPONSE_TEXT.slice(0, 10));
-  });
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({ errorName, errorCode });
+      expect(entries[0]).not.toHaveProperty("errorMessage");
+      expect(JSON.stringify(entries)).not.toContain(excerpt);
+    },
+  );
 
   it.each(["embed", "embedBatch"] as const)(
     "records an embedding %s call that throws once and rethrows the same error",

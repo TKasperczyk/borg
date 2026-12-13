@@ -2516,16 +2516,11 @@ rescues with `attempt`, `kind` (`stall` or `connection`), optional `code`, and
 `retry_transport`. A streaming stall retry deliberately switches to
 non-streaming transport.
 
-Those `llm_call.*` events are written by the call sites that pass a tracer.
-`provider_call.failed` is written at the clients themselves: `Borg.open` wraps
-the model client and the embedding client it uses, built or injected, so every
-call that throws after the client's own retries, and every model result whose
-stop reason classifies as a refusal, leaves one event whichever site made it.
-It carries `client`, `method`, the request's `budget`, `model`, `outcome`, the
-error's name, code, bounded message and HTTP status, the stop reason and refusal
-category, the client's attempt count when known, `durationMs` and `aborted`;
-never prompt, response or refusal explanation text. Calls inside a turn or a
-maintenance run carry its id; other calls carry `no_turn`.
+`provider_call.failed` is written at the clients, by the wrappers `Borg.open`
+installs, for every failed call when a tracer is configured: one event per call
+to the wrapped client (callers sharing one in-flight cached embedding request
+each get one), no prompt or response text, carrying the id of the turn or
+maintenance run that started the call.
 
 ### Suppression And Abort Shapes
 
