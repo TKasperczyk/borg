@@ -22,12 +22,10 @@ import {
 } from "../../memory/common/disclosure-serializers.js";
 import { epochMsToIso } from "../../util/iso-instant.js";
 import type { ToolDefinition } from "../dispatcher.js";
-import { GOAL_GET_TOOL_NAME } from "./goals-get.js";
-import { OPEN_QUESTION_GET_TOOL_NAME } from "./open-questions-get.js";
 
 export const ACTION_GET_TOOL_NAME = "tool.actions.get";
 export const ACTION_GET_TOOL_MENU_SUMMARY =
-  "Read one action record by its act_ id, in any state, archived included, with its full description, its state and when it entered each state, actor and audience, goal and open question links, source ids, disclosure label, and the updates my action pass recorded on it, in time order.";
+  "Read one action record by its act_ id, in any state, archived included, with its full description, its state and when it entered each state, actor and audience, goal and open question links, source ids, disclosure label, and the updates recorded on it, in time order.";
 
 // The page shows a record's five newest updates; a read by id shows up to twenty, newest kept.
 export const ACTION_GET_UPDATE_LIMIT = 20;
@@ -121,16 +119,13 @@ export function createActionsGetTool(options: {
     name: ACTION_GET_TOOL_NAME,
     description:
       ACTION_GET_TOOL_MENU_SUMMARY +
-      " Each stored time comes as epoch milliseconds under the store's own name with an ISO sibling ending in _iso. considering_at through unknown_at are the state times: each is the latest time the record was stamped into that state, null if it never was." +
-      " state_disposition says what the state means for the record: open, closed by outcome, closed by choice to decline, or closed without an outcome (expired and archived)." +
-      " actor is borg when the action is mine, a participant's entity id, or user for a participant the record did not identify; actor_display_name and audience_display_name are the entities' names, null when there is no entity to name." +
-      " goal_link_basis is extractor when my action pass chose goal_id for this record, unlinked when my post-turn reflector wrote the record without a goal, and null when goal_id, if any, was taken from the turn's goal the older way." +
-      " session_scope, when set, says the action was meant for the session it was recorded in (current_session) or the one after it (next_session); session_anchor_id is the session it was recorded in." +
-      " canonicalized_by_artifact_entry_id is the shared-state entry whose change last wrote this record. last_referenced_at_ms is the last time a turn referred to it." +
+      " Stored times are epoch milliseconds under the store's own names, each with an ISO sibling ending in _iso. considering_at through unknown_at are the state times: the latest time the record was stamped into that state, null if it never was." +
+      " actor is borg when the action is mine, otherwise a participant's entity id, or user for a participant the record did not identify." +
+      " goal_link_basis is extractor when my action pass chose goal_id for this record, unlinked when my post-turn reflector wrote it without a goal, and null on records written without a basis: older records, whose goal_id if any came from the turn's goal, and the records of my outbound posts." +
+      " session_scope, when set, says the action belongs to the session named by session_anchor_id (current_session) or to the session after it (next_session)." +
+      " canonicalized_by_artifact_entry_id is the shared-state entry whose change last wrote this record." +
       " origin_stream_entry_ids are the stream entries the record was first made from, null where the store did not keep them; provenance_stream_entry_ids also gathers the entries of every later update." +
-      ` updates are the rows the store adds when a later turn's action pass or a shared-state change continues this record, oldest first: the state before and after, the wording that write gave (it does not replace the description), the turn id, the stream entries it came from, and the row's own disclosure label. A state change written any other way, such as a completion through the record's lifecycle, expiry or archiving, adds no row, and a record made in its current state has none, so the state times can name states the updates do not. update_count counts every row; updates holds the newest ${ACTION_GET_UPDATE_LIMIT}, and updates_omitted counts the older rows left out.` +
-      " disclosure labels the record and its description; each update carries its own." +
-      ` Open goal_id with ${GOAL_GET_TOOL_NAME}, open_question_id with ${OPEN_QUESTION_GET_TOOL_NAME}, provenance_episode_ids with tool.episodic.get, and the stream entry ids with tool.stream.get.` +
+      ` updates are the rows added when something continued this record after it was made (a later turn's action pass, a shared-state change or an operator repair), oldest first: the state before and after, the wording that write gave (it does not replace the description), the turn id, the stream entries it came from, and the row's own disclosure label. A state change written any other way, such as a completion through the record's lifecycle, expiry or archiving, adds no row, so the state times can name states the updates do not. update_count counts every row; updates holds the newest ${ACTION_GET_UPDATE_LIMIT}, and updates_omitted counts the older rows left out.` +
       " A null action means no action record has that id.",
     menuSummary: ACTION_GET_TOOL_MENU_SUMMARY,
     allowedOrigins: ["autonomous", "deliberator"],

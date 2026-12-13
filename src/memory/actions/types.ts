@@ -120,8 +120,8 @@ export function isActionTerminalClosureGuardState(state: ActionState): boolean {
   return ACTION_STATE_METADATA[state].terminal_closure_guard;
 }
 
-// The state name alone says little about a record's disposition, and two of the eight names point
-// the wrong way. `not_done` reads as a pending item and is `terminal: true` -- the final outcome
+// The state name alone says little about a record's disposition, and two of the names point the
+// wrong way. `not_done` reads as a pending item and is `terminal: true` -- the final outcome
 // vocabulary, a record the harness will not revisit. `expired` reads as a settled ending and is
 // `terminal: false` -- a lifecycle retirement that recorded no outcome at all. A reader holding one
 // page cannot recover either fact from the name, so a count of `not_done` reads as a to-do list
