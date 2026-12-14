@@ -9436,6 +9436,41 @@ describe("TurnOrchestrator unsent closing-step writings", () => {
     ]);
   });
 
+  it("stores no record when the closing call sends word for word the prose the client discarded", async () => {
+    const prose = "Ta sama odpowiedź: najpierw luzem, potem w narzędziu.";
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce(
+        anthropicMessage([{ type: "text", text: prose, citations: null }], "end_turn"),
+      )
+      .mockResolvedValueOnce(
+        anthropicMessage(
+          [
+            {
+              type: "tool_use",
+              id: "toolu_emit_answer",
+              name: "EmitAnswer",
+              input: { text: prose },
+            },
+          ],
+          "tool_use",
+        ),
+      );
+    const anthropic = new AnthropicLLMClient({ client: { messages: { create } } });
+
+    const { result, entries } = await runOneTurn(
+      turnResponses([
+        createRecallExpansionResponse(),
+        (options: LLMConverseOptions) => anthropic.converse(options),
+      ]),
+      { anthropic: { models: { cognition: "claude-opus-5-5" } } },
+    );
+
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(result.response).toBe(prose);
+    expect(entries.filter(isUnsentWriting)).toEqual([]);
+  });
+
   it.each([
     {
       name: "a retry that writes again the prose the client discarded",
@@ -9472,6 +9507,64 @@ describe("TurnOrchestrator unsent closing-step writings", () => {
         }),
       ),
     );
+  });
+
+  it("keeps prose the client discarded before a reply that a commitment guard then replaced", async () => {
+    const discarded = "Spotkajmy się przy starej fontannie.";
+    const regenerated = "Spotkajmy się tam, gdzie ostatnio.";
+    const llm = new FakeLLMClient();
+    const borg = await openBorg(llm);
+
+    try {
+      const commitment = borg.commitments.add({
+        type: "boundary",
+        kind: "boundary",
+        directiveFamily: "synthetic_place_boundary",
+        directive: "Do not name the meeting place in this thread.",
+        priority: 10,
+        provenance: { kind: "manual" },
+      });
+      for (const response of turnResponses([
+        "",
+        (options: LLMConverseOptions) => {
+          options.onToolReminderDiscardedText?.(discarded);
+          return createEmitAnswerResponse(discarded);
+        },
+        createCommitmentJudgeResponse([
+          {
+            commitment_id: commitment.id,
+            reason: "Names the meeting place despite the boundary.",
+            violating_span_or_topic: "the meeting place",
+          },
+        ]),
+        createEmitAnswerResponse(regenerated),
+        createCommitmentJudgeResponse([]),
+      ])) {
+        llm.pushResponse(response);
+      }
+      const sessionId = createSessionId();
+
+      const result = await borg.turn({ sessionId, userMessage: USER_MESSAGE });
+
+      expect(result.response).toBe(regenerated);
+      expect(
+        borg.stream
+          .tail(100, { session: sessionId })
+          .filter(isUnsentWriting)
+          .map((entry) => entry.content),
+      ).toEqual([
+        unsentWritingContent({
+          turnId: result.turn_id,
+          order: 1,
+          count: 1,
+          followedBy: "tool_reminder",
+          finalDecision: "answer",
+          text: discarded,
+        }),
+      ]);
+    } finally {
+      await borg.close();
+    }
   });
 
   it("keeps an unsent writing's text off every model-facing surface", async () => {

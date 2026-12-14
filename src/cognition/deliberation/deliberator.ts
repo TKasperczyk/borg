@@ -619,22 +619,14 @@ function toolReminderWritings(result: FinalizerResult): UnsentClosingStepWriting
   return result.toolReminderDiscardedTexts.map((text) => ({ text, followedBy: "tool_reminder" }));
 }
 
-// A writing whose text the turn keeps elsewhere -- the text the last closing step emitted, or
-// the draft its suppression carries -- is not stored a second time.
+// Which writing the turn keeps elsewhere is known only once its emission is final (a guard can
+// still replace or rewrite the reply), so the post-generation phase decides that; here every
+// writing that holds text is carried, with the decision of the last closing step.
 function unsentClosingStepWritings(
   candidates: readonly UnsentClosingStepWriting[],
   result: FinalizerResult,
-  emission: PendingTurnEmission,
 ): DeliberationResult["unsentClosingStepWritings"] {
-  const keptTexts = new Set(
-    [
-      "text" in result.decision ? result.decision.text : undefined,
-      emission.kind === "suppressed" ? emission.undelivered_draft?.text : undefined,
-    ].flatMap((text) => (text === undefined ? [] : [text.trim()])),
-  );
-  const writings = candidates.filter(
-    (writing) => writing.text.length > 0 && !keptTexts.has(writing.text.trim()),
-  );
+  const writings = candidates.filter((writing) => writing.text.length > 0);
 
   return writings.length === 0 ? undefined : { finalDecision: result.decision.kind, writings };
 }
@@ -950,7 +942,6 @@ export class Deliberator {
             ]),
       ],
       responseForResult,
-      finalized.emission,
     );
     const result: DeliberationResult = {
       ...input.buildResult({
@@ -994,7 +985,6 @@ export class Deliberator {
             ...toolReminderWritings(regeneratedResponse),
           ],
           regeneratedResponse,
-          regeneratedFinalized.emission,
         ),
       };
     });

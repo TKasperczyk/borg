@@ -374,8 +374,10 @@ export type CognitionThinkingConfig = {
 export type FinalizerTransport = "unary" | "streaming";
 
 /**
- * A closing-step response that held text and no tool call and was never sent: a first attempt
- * the deliberator retried after, or a response the client replaced by asking again with its
+ * Text a closing-step call wrote that was not sent: the text of a first attempt the deliberator
+ * retried because it did not end in exactly one valid emission call (the text its retry
+ * instruction quotes, which can be loose text beside an invalid or duplicate emission call), or
+ * the text of a response with no tool call that the client replaced by asking again with its
  * tool reminder.
  */
 export type UnsentClosingStepWriting = {
@@ -400,9 +402,9 @@ export type DeliberationResult = {
   intents: IntentRecord[];
   thoughtsPersisted: boolean;
   /**
-   * The turn's unsent closing-step writings in the order written, none of them a text the turn
-   * keeps elsewhere (the emitted text or the suppression's draft), with the decision of the
-   * turn's last closing step. Absent when there are none.
+   * The turn's unsent closing-step writings that hold text, in the order written, with the
+   * decision of the turn's last closing step. Absent when there are none. One can equal the text
+   * the turn's final emission stores; the post-generation phase leaves such a writing out.
    */
   unsentClosingStepWritings?: {
     finalDecision: EmissionDecision["kind"];

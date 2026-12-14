@@ -251,21 +251,37 @@ async function persistContinueThoughtEmission(input: {
   };
 }
 
+// The one text the turn's emission stores: the reply, the continue-thought text, or the draft
+// a suppression carries.
+function emissionStoredText(emission: PendingTurnEmission, response: string): string | undefined {
+  return emission.kind === "message"
+    ? response
+    : emission.kind === "continue_thought"
+      ? emission.text
+      : emission.kind === "suppressed"
+        ? emission.undelivered_draft?.text
+        : undefined;
+}
+
 // A closing-step writing that was never sent is still the entity's own words: keep each as an
-// internal record of the turn, readable by turn id. Failing to keep one costs the turn nothing
-// else.
+// internal record of the turn, readable by turn id. A writing whose trimmed text equals the text
+// the emission stores is already kept, and is not stored twice. Failing to keep one costs the
+// turn nothing else.
 async function persistUnsentClosingStepWritings(input: {
   turnId: string;
   turnInput: TurnPhaseInput;
   streamWriter: StreamWriter;
   unsent: DeliberationResult["unsentClosingStepWritings"];
+  storedText: string | undefined;
   appendHookFailureEvent: AppendHookFailureEvent;
 }): Promise<void> {
   if (input.unsent === undefined) {
     return;
   }
 
-  const { finalDecision, writings } = input.unsent;
+  const { finalDecision } = input.unsent;
+  const storedText = input.storedText?.trim();
+  const writings = input.unsent.writings.filter((writing) => writing.text.trim() !== storedText);
 
   try {
     for (const [index, writing] of writings.entries()) {
@@ -692,6 +708,7 @@ export async function runPostGenerationPhase(input: {
     turnInput: input.turnInput,
     streamWriter: input.streamWriter,
     unsent: deliberation.unsentClosingStepWritings,
+    storedText: emissionStoredText(actionEmission, actionResult.response),
     appendHookFailureEvent: input.appendHookFailureEvent,
   });
   advanceChatResponseWatermark({
