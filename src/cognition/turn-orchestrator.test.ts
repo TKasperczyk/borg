@@ -15,7 +15,9 @@ import {
   type LLMCompleteResult,
   type LLMConverseOptions,
 } from "../index.js";
-import { FakeLLMClient } from "../llm/test-support/fake-client.js";
+import type { Message } from "@anthropic-ai/sdk/resources/messages/messages.js";
+import { AnthropicLLMClient } from "../llm/index.js";
+import { FakeLLMClient, type FakeLLMResponse } from "../llm/test-support/fake-client.js";
 import type {
   ImageKind,
   ImagePerceptionRecord,
@@ -50,7 +52,12 @@ import {
   type DeepPartial,
 } from "../offline/test-support.js";
 import type { Config } from "../config/index.js";
-import { StreamReader, StreamWriter, type StreamEntry } from "../stream/index.js";
+import {
+  activeSessionTranscriptEntries,
+  StreamReader,
+  StreamWriter,
+  type StreamEntry,
+} from "../stream/index.js";
 import {
   DEFAULT_SESSION_ID,
   createAttachmentId,
@@ -65,6 +72,7 @@ import {
   type EntityId,
   type EpisodeId,
   type ImagePerceptionId,
+  type SessionId,
 } from "../util/ids.js";
 import { CognitionError, SessionBusyError } from "../util/errors.js";
 import type { SessionLock } from "./session-lock.js";
@@ -9189,6 +9197,389 @@ describe("TurnOrchestrator self snapshot audience visibility", () => {
           .filter((event) => event.event === "turn.terminal")
           .map((event) => event.outcome),
       ).toEqual(["reflected"]);
+    } finally {
+      await borg.close();
+    }
+  });
+});
+
+describe("TurnOrchestrator unsent closing-step writings", () => {
+  const tempDirs: string[] = [];
+  const UNSENT_WRITING_KIND = "unsent_closing_step_writing";
+  const USER_MESSAGE = "Czy pamiętasz, co ustaliliśmy?";
+  const FIRST_DRAFT = "Pierwszy szkic, bez narzędzia.";
+  const REPEATED_DRAFT = "Ten sam szkic, napisany dwa razy.";
+  const CLOCK_START_MS = 1_800_000_400_000;
+  const RECALL_WINDOW = {
+    sinceTs: CLOCK_START_MS - 60_000,
+    untilTs: CLOCK_START_MS + 60_000,
+    label: "unsent writing window",
+  };
+
+  afterEach(async () => {
+    while (tempDirs.length > 0) {
+      await removeTempDir(tempDirs.pop() as string);
+    }
+  });
+
+  function isUnsentWriting(entry: StreamEntry): boolean {
+    return (
+      entry.kind === "internal_event" &&
+      typeof entry.content === "object" &&
+      entry.content !== null &&
+      "kind" in entry.content &&
+      entry.content.kind === UNSENT_WRITING_KIND
+    );
+  }
+
+  function unsentWritingContent(input: {
+    turnId: string;
+    order: number;
+    count: number;
+    followedBy: "retry_instruction" | "tool_reminder";
+    finalDecision: string;
+    text: string;
+  }) {
+    return {
+      kind: UNSENT_WRITING_KIND,
+      sent: false,
+      turn_id: input.turnId,
+      order: input.order,
+      count: input.count,
+      followed_by: input.followedBy,
+      final_decision: input.finalDecision,
+      text_length: input.text.length,
+      text: input.text,
+    };
+  }
+
+  // The calls before the closing step, the scripted closing-step responses, and the calls a
+  // delivered reply is followed by.
+  function turnResponses(closingStep: readonly FakeLLMResponse[], delivered = true) {
+    return [
+      createCorrectivePreferenceResponse({ classification: "none" }),
+      createActionStateResponse([]),
+      createGoalPromotionResponse([]),
+      ...closingStep,
+      ...(delivered ? [createClosureResponseAuditResponse(), createEmptyReflectionResponse()] : []),
+    ];
+  }
+
+  async function openBorg(llm: FakeLLMClient, configOverrides: DeepPartial<Config> = {}) {
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-unsent-writing-"));
+    tempDirs.push(tempDir);
+    return openTestBorg(tempDir, llm, new ManualClock(CLOCK_START_MS), undefined, {
+      configOverrides,
+    });
+  }
+
+  // Cross-session recall scans registered sessions only.
+  function recallSession(borg: Borg, sessionId: SessionId) {
+    borg.sessions.ensure({
+      session_id: sessionId,
+      source_type: "demo",
+      label: "Synthetic room",
+      audience_label: "Synthetic room",
+      conversation_kind: "demo",
+    });
+
+    return borg.self.autobiographical.recall({
+      sessionId,
+      temporalCue: RECALL_WINDOW,
+      isSelfAudience: false,
+      sessionAudienceRole: "operator",
+      perceptionMode: "reflective",
+    });
+  }
+
+  async function runOneTurn(
+    responses: readonly FakeLLMResponse[],
+    configOverrides: DeepPartial<Config> = {},
+  ) {
+    const borg = await openBorg(new FakeLLMClient({ responses: [...responses] }), configOverrides);
+
+    try {
+      const sessionId = createSessionId();
+      const result = await borg.turn({ sessionId, userMessage: USER_MESSAGE });
+
+      return { result, entries: borg.stream.tail(100, { session: sessionId }) };
+    } finally {
+      await borg.close();
+    }
+  }
+
+  function anthropicMessage(content: readonly unknown[], stopReason: "end_turn" | "tool_use") {
+    return {
+      id: "msg_unsent_writing",
+      container: null,
+      content,
+      model: "claude-opus-5-5",
+      role: "assistant",
+      stop_details: null,
+      stop_reason: stopReason,
+      stop_sequence: null,
+      type: "message",
+      usage: {
+        cache_creation: null,
+        cache_creation_input_tokens: null,
+        cache_read_input_tokens: null,
+        input_tokens: 10,
+        output_tokens: 5,
+        server_tool_use: null,
+      },
+    } as unknown as Message;
+  }
+
+  it("keeps a retried first attempt's prose as one record and leaves the turn's other records as they were", async () => {
+    const firstAttempt = "Szkic odpowiedzi napisany poza narzędziem.\nDruga linia szkicu.";
+    const reply = "Recovered answer.";
+    const baseline = await runOneTurn(turnResponses([createEmitAnswerResponse(reply)]));
+    const retried = await runOneTurn(
+      turnResponses([firstAttempt, createEmitAnswerResponse(reply)]),
+    );
+    const unsent = retried.entries.filter(isUnsentWriting);
+
+    expect(unsent).toHaveLength(1);
+    expect(unsent[0]).toMatchObject({ turn_id: retried.result.turn_id, turn_status: "active" });
+    expect(unsent[0]).not.toHaveProperty("response_to");
+    expect(unsent[0]?.content).toEqual(
+      unsentWritingContent({
+        turnId: retried.result.turn_id,
+        order: 1,
+        count: 1,
+        followedBy: "retry_instruction",
+        finalDecision: "answer",
+        text: firstAttempt,
+      }),
+    );
+    expect(Object.keys(unsent[0]?.content as object)[0]).toBe("kind");
+    expect(Object.keys(unsent[0]?.content as object).at(-1)).toBe("text");
+    const recordShape = (entry: StreamEntry) => ({
+      kind: entry.kind,
+      content: entry.content,
+      audience: entry.audience,
+      turn_status: entry.turn_status,
+      has_turn_id: entry.turn_id !== undefined,
+      response_to: entry.response_to,
+      tool_calls: entry.tool_calls,
+    });
+    const withoutTurnIds = (entry: StreamEntry) =>
+      JSON.parse(
+        JSON.stringify(recordShape(entry))
+          .replaceAll(retried.result.turn_id, "<turn>")
+          .replaceAll(baseline.result.turn_id, "<turn>"),
+      ) as unknown;
+    expect(retried.entries.filter((entry) => !isUnsentWriting(entry)).map(withoutTurnIds)).toEqual(
+      baseline.entries.map(withoutTurnIds),
+    );
+  });
+
+  it("keeps the prose the client discarded for its tool reminder after the retried attempt's, in order", async () => {
+    const firstAttempt = "Pierwsza próba, bez wywołania narzędzia.";
+    const discarded = "Druga próba, którą klient zastąpił przypomnieniem.";
+    const reply = "Odpowiedź wysłana narzędziem.";
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce(
+        anthropicMessage([{ type: "text", text: firstAttempt, citations: null }], "end_turn"),
+      )
+      .mockResolvedValueOnce(
+        anthropicMessage([{ type: "text", text: discarded, citations: null }], "end_turn"),
+      )
+      .mockResolvedValueOnce(
+        anthropicMessage(
+          [
+            {
+              type: "tool_use",
+              id: "toolu_emit_answer",
+              name: "EmitAnswer",
+              input: { text: reply },
+            },
+          ],
+          "tool_use",
+        ),
+      );
+    const anthropic = new AnthropicLLMClient({ client: { messages: { create } } });
+    const viaSharedClient = (options: LLMConverseOptions) => anthropic.converse(options);
+
+    const { result, entries } = await runOneTurn(
+      turnResponses([createRecallExpansionResponse(), viaSharedClient, viaSharedClient]),
+      {
+        anthropic: { models: { cognition: "claude-opus-5-5" } },
+        generation: { cognition: { thinking: { enabled: true, mode: "adaptive" } } },
+      },
+    );
+
+    expect(create).toHaveBeenCalledTimes(3);
+    expect(create.mock.calls[2]?.[0].messages.at(-1)).toEqual({
+      role: "user",
+      content: "Answer only by calling one of the provided tools.",
+    });
+    expect(result.response).toBe(reply);
+    expect(entries.filter(isUnsentWriting).map((entry) => entry.content)).toEqual([
+      unsentWritingContent({
+        turnId: result.turn_id,
+        order: 1,
+        count: 2,
+        followedBy: "retry_instruction",
+        finalDecision: "answer",
+        text: firstAttempt,
+      }),
+      unsentWritingContent({
+        turnId: result.turn_id,
+        order: 2,
+        count: 2,
+        followedBy: "tool_reminder",
+        finalDecision: "answer",
+        text: discarded,
+      }),
+    ]);
+  });
+
+  it.each([
+    {
+      name: "a retry that writes again the prose the client discarded",
+      retry: (options: LLMConverseOptions) => {
+        options.onToolReminderDiscardedText?.(REPEATED_DRAFT);
+        return REPEATED_DRAFT;
+      },
+      draft: REPEATED_DRAFT,
+      unsent: [FIRST_DRAFT],
+    },
+    {
+      name: "a retry that writes nothing",
+      retry: "",
+      draft: FIRST_DRAFT,
+      unsent: [],
+    },
+  ])("stores no text twice when both attempts fail: $name", async ({ retry, draft, unsent }) => {
+    const { result, entries } = await runOneTurn(turnResponses([FIRST_DRAFT, retry], false));
+    const suppressed = entries.find((entry) => entry.kind === "agent_suppressed");
+
+    expect(suppressed?.content).toMatchObject({
+      reason: "invalid_tool_after_regenerate",
+      undelivered_draft: { text: draft },
+    });
+    expect(entries.filter(isUnsentWriting).map((entry) => entry.content)).toEqual(
+      unsent.map((text, index) =>
+        unsentWritingContent({
+          turnId: result.turn_id,
+          order: index + 1,
+          count: unsent.length,
+          followedBy: "retry_instruction",
+          finalDecision: "invalid_tool",
+          text,
+        }),
+      ),
+    );
+  });
+
+  it("keeps an unsent writing's text off every model-facing surface", async () => {
+    const unsentText = "Nigdy niewysłane zdanie o zielonym kamieniu pod mostem.";
+    const reply = "Odpowiedź, która wyszła do rozmówcy.";
+    const draft = "Szkic, który został przy wyciszeniu.";
+    const llm = new FakeLLMClient({
+      responses: [
+        ...turnResponses([unsentText, createEmitAnswerResponse(reply)]),
+        ...turnResponses([unsentText, draft], false),
+      ],
+    });
+    const borg = await openBorg(llm);
+
+    try {
+      const sessionId = createSessionId();
+      await borg.turn({ sessionId, userMessage: USER_MESSAGE });
+      await borg.turn({ sessionId, userMessage: "Powiedz to jeszcze raz." });
+      const entries = borg.stream.tail(100, { session: sessionId });
+      expect(entries.filter(isUnsentWriting)).toHaveLength(2);
+
+      // Planning and closing pages: the second turn's first closing-step request carries the
+      // first turn's reply as dialogue.
+      const nextTurnRequest = JSON.stringify(finalizerRequests(llm.requests)[2]);
+      expect(nextTurnRequest).toContain(reply);
+      expect(nextTurnRequest).not.toContain(unsentText);
+
+      // Ledger transcript.
+      const transcript = activeSessionTranscriptEntries(entries);
+      expect(transcript.map((entry) => entry.content)).toContain(reply);
+      expect(JSON.stringify(transcript)).not.toContain(unsentText);
+
+      // Cross-session recall: the silence record and its draft are there, the writings are not.
+      const recall = JSON.stringify(await recallSession(borg, sessionId));
+      expect(recall).toContain(draft);
+      expect(recall).not.toContain(unsentText);
+
+      // Episode writer.
+      llm.pushResponse({
+        text: "",
+        input_tokens: 4,
+        output_tokens: 2,
+        stop_reason: "tool_use" as const,
+        tool_calls: [
+          { id: "toolu_episodes", name: "EmitEpisodeCandidates", input: { episodes: [] } },
+        ],
+      });
+      await borg.episodic.extract({ session: sessionId, bypassSalienceGate: true });
+      const extraction = JSON.stringify(
+        llm.requests.find((request) => request.budget === "episodic-extraction"),
+      );
+      expect(extraction).toContain(reply);
+      expect(extraction).not.toContain(unsentText);
+
+      // Reflector: the first turn's reflection ran with the writing on its deliberation result.
+      const reflection = String(findReflectionRequest(llm)?.messages[0]?.content);
+      expect(reflection).toContain(reply);
+      expect(reflection).not.toContain(unsentText);
+    } finally {
+      await borg.close();
+    }
+  });
+
+  it("keeps an unsent writing the entity read back out of cross-session recall and reflection", async () => {
+    const unsentText = "Zdanie, które nie wyszło, a które potem przeczytałem.";
+    const llm = new FakeLLMClient({
+      responses: turnResponses([unsentText, createEmitAnswerResponse("Pierwsza odpowiedź.")]),
+    });
+    const borg = await openBorg(llm);
+
+    try {
+      const sessionId = createSessionId();
+      await borg.turn({ sessionId, userMessage: USER_MESSAGE });
+      const record = borg.stream.tail(100, { session: sessionId }).find(isUnsentWriting);
+      expect(record).toBeDefined();
+      for (const response of turnResponses([
+        createFinalizerToolResponse({
+          id: "toolu_read_unsent",
+          name: "tool.stream.get",
+          input: { stream_entry_id: record!.id },
+        }),
+        createEmitAnswerResponse("Druga odpowiedź."),
+      ])) {
+        llm.pushResponse(response);
+      }
+
+      const result = await borg.turn({ sessionId, userMessage: "Co wtedy napisałeś?" });
+      const toolResult = borg.stream
+        .tail(100, { session: sessionId })
+        .find(
+          (entry) =>
+            entry.kind === "tool_result" &&
+            (entry.content as { call_id?: unknown }).call_id === "toolu_read_unsent",
+        );
+
+      expect(result.toolCalls).toMatchObject([{ name: "tool.stream.get", ok: true }]);
+      expect(JSON.stringify(toolResult?.content)).toContain(unsentText);
+      const recall = await recallSession(borg, sessionId);
+      expect(JSON.stringify(recall)).not.toContain(unsentText);
+      expect(
+        recall?.evidence.some((item) => item.sourceStreamEntryIds.includes(toolResult!.id)),
+      ).toBe(false);
+      const reflections = llm.requests.filter((request) => request.budget === "reflection");
+      const readingTurnReflection = String(reflections.at(-1)?.messages[0]?.content);
+      expect(parseReflectionPayload(reflections.at(-1)).current_turn_tool_calls).toEqual([
+        { name: "tool.stream.get", input: { stream_entry_id: record!.id }, ok: true },
+      ]);
+      expect(readingTurnReflection).not.toContain(unsentText);
     } finally {
       await borg.close();
     }

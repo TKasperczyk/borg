@@ -45,6 +45,7 @@ import type { TurnPhaseCoordinatorOptions, TurnPhaseInput, TurnPhaseResult } fro
 import type { CurrentTurnUserInputSenderAttribution } from "../../turn-input.js";
 import type { TurnLifecycleTracker } from "../turn-lifecycle-tracker.js";
 import type { TurnDeliberationPhaseResult } from "./deliberation-phase.js";
+import type { DeliberationResult } from "../../deliberation/types.js";
 import {
   buildCompactedEvidenceLedgerWithoutSharedState,
   compileSharedStateArtifactForEvidenceLedgerResult,
@@ -248,6 +249,49 @@ async function persistContinueThoughtEmission(input: {
     entry,
     journalEntryId: stored.id,
   };
+}
+
+// A closing-step writing that was never sent is still the entity's own words: keep each as an
+// internal record of the turn, readable by turn id. Failing to keep one costs the turn nothing
+// else.
+async function persistUnsentClosingStepWritings(input: {
+  turnId: string;
+  turnInput: TurnPhaseInput;
+  streamWriter: StreamWriter;
+  unsent: DeliberationResult["unsentClosingStepWritings"];
+  appendHookFailureEvent: AppendHookFailureEvent;
+}): Promise<void> {
+  if (input.unsent === undefined) {
+    return;
+  }
+
+  const { finalDecision, writings } = input.unsent;
+
+  try {
+    for (const [index, writing] of writings.entries()) {
+      await input.streamWriter.append({
+        kind: "internal_event",
+        turn_id: input.turnId,
+        turn_status: ACTIVE_TURN_STATUS,
+        content: {
+          kind: "unsent_closing_step_writing",
+          sent: false,
+          turn_id: input.turnId,
+          order: index + 1,
+          count: writings.length,
+          followed_by: writing.followedBy,
+          final_decision: finalDecision,
+          text_length: writing.text.length,
+          text: writing.text,
+        },
+        ...(input.turnInput.audience === undefined ? {} : { audience: input.turnInput.audience }),
+      });
+    }
+  } catch (error) {
+    await input.appendHookFailureEvent(input.streamWriter, "unsent_closing_step_writing", error, {
+      turnId: input.turnId,
+    });
+  }
 }
 
 function advanceChatResponseWatermark(input: {
@@ -643,6 +687,13 @@ export async function runPostGenerationPhase(input: {
     completedSub: (result) => `entry=${result.entry.kind}`,
   });
   const persistedAgentEntry = persistedEmission.entry;
+  await persistUnsentClosingStepWritings({
+    turnId: input.turnId,
+    turnInput: input.turnInput,
+    streamWriter: input.streamWriter,
+    unsent: deliberation.unsentClosingStepWritings,
+    appendHookFailureEvent: input.appendHookFailureEvent,
+  });
   advanceChatResponseWatermark({
     options: input.options,
     sessionId: input.sessionId,

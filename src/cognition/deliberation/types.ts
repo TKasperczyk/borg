@@ -52,6 +52,7 @@ import type { TurnMechanismEvidence } from "../mechanism-evidence.js";
 import type { Clock } from "../../util/clock.js";
 import type { EntityId, SessionId, StreamEntryId } from "../../util/ids.js";
 import type { ToolLoopCallRecord } from "../turn-action/index.js";
+import type { EmissionDecision } from "./finalizer.js";
 import type { AutonomyTriggerContext } from "../autonomy-trigger.js";
 import type { ActualFrameAnomalyClassification } from "../frame-anomaly/index.js";
 import type { PendingTurnEmission } from "../generation/types.js";
@@ -372,6 +373,16 @@ export type CognitionThinkingConfig = {
 
 export type FinalizerTransport = "unary" | "streaming";
 
+/**
+ * A closing-step response that held text and no tool call and was never sent: a first attempt
+ * the deliberator retried after, or a response the client replaced by asking again with its
+ * tool reminder.
+ */
+export type UnsentClosingStepWriting = {
+  text: string;
+  followedBy: "retry_instruction" | "tool_reminder";
+};
+
 export type DeliberationResult = {
   path: "system_1" | "system_2";
   response: string;
@@ -388,6 +399,15 @@ export type DeliberationResult = {
   referencedEpisodeIds: readonly string[] | null;
   intents: IntentRecord[];
   thoughtsPersisted: boolean;
+  /**
+   * The turn's unsent closing-step writings in the order written, none of them a text the turn
+   * keeps elsewhere (the emitted text or the suppression's draft), with the decision of the
+   * turn's last closing step. Absent when there are none.
+   */
+  unsentClosingStepWritings?: {
+    finalDecision: EmissionDecision["kind"];
+    writings: readonly UnsentClosingStepWriting[];
+  };
   regenerateFinalResponse?: (input: DeliberationRegenerationInput) => Promise<DeliberationResult>;
 };
 

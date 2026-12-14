@@ -92,6 +92,7 @@ import type {
   DeliberationUsage,
   DeliberatorOptions,
   FinalizerTransport,
+  UnsentClosingStepWriting,
 } from "./types.js";
 import type { SessionParticipationPolicy } from "../../sessions/index.js";
 import { isCreatorInOperatorContext } from "../authority.js";
@@ -614,6 +615,30 @@ function legacyStructuralCategoriesFromFlags(
   return categories;
 }
 
+function toolReminderWritings(result: FinalizerResult): UnsentClosingStepWriting[] {
+  return result.toolReminderDiscardedTexts.map((text) => ({ text, followedBy: "tool_reminder" }));
+}
+
+// A writing whose text the turn keeps elsewhere -- the text the last closing step emitted, or
+// the draft its suppression carries -- is not stored a second time.
+function unsentClosingStepWritings(
+  candidates: readonly UnsentClosingStepWriting[],
+  result: FinalizerResult,
+  emission: PendingTurnEmission,
+): DeliberationResult["unsentClosingStepWritings"] {
+  const keptTexts = new Set(
+    [
+      "text" in result.decision ? result.decision.text : undefined,
+      emission.kind === "suppressed" ? emission.undelivered_draft?.text : undefined,
+    ].flatMap((text) => (text === undefined ? [] : [text.trim()])),
+  );
+  const writings = candidates.filter(
+    (writing) => writing.text.length > 0 && !keptTexts.has(writing.text.trim()),
+  );
+
+  return writings.length === 0 ? undefined : { finalDecision: result.decision.kind, writings };
+}
+
 function buildFinalizerEmission(
   result: FinalizerResult,
   structuralFlags: readonly FinalizerNoOutputStructuralFlag[] = [],
@@ -914,11 +939,27 @@ export class Deliberator {
         initial: response,
         result: responseForResult,
       });
-    const result = input.buildResult({
-      finalized,
-      toolCalls,
-      usage,
-    });
+    const writings = unsentClosingStepWritings(
+      [
+        ...toolReminderWritings(response),
+        ...(responseForResult === response
+          ? []
+          : [
+              { text: response.text, followedBy: "retry_instruction" as const },
+              ...toolReminderWritings(responseForResult),
+            ]),
+      ],
+      responseForResult,
+      finalized.emission,
+    );
+    const result: DeliberationResult = {
+      ...input.buildResult({
+        finalized,
+        toolCalls,
+        usage,
+      }),
+      ...(writings === undefined ? {} : { unsentClosingStepWritings: writings }),
+    };
 
     return attachRegenerator(result, async (regeneration) => {
       const regeneratedResponse = await this.runFinalizerPhase(
@@ -947,6 +988,14 @@ export class Deliberator {
         emission: regeneratedFinalized.emission,
         tool_calls: toolCalls,
         usage: mergeDeliberationUsage(result.usage, regeneratedResponse.usage),
+        unsentClosingStepWritings: unsentClosingStepWritings(
+          [
+            ...(result.unsentClosingStepWritings?.writings ?? []),
+            ...toolReminderWritings(regeneratedResponse),
+          ],
+          regeneratedResponse,
+          regeneratedFinalized.emission,
+        ),
       };
     });
   }
