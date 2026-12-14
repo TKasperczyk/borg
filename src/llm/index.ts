@@ -341,6 +341,10 @@ type LLMCallOptions = {
   // result is unaffected. Callers use this to trace rescued-vs-failed attempts.
   onTransportRetry?: (event: LLMTransportRetryEvent) => void;
   onToolChoiceTranslated?: (event: LLMToolChoiceTranslationEvent) => void;
+  // Receives the text of a response that held text and no tool call, which a model
+  // without forced tool use returned and the client replaced by asking again with a
+  // tool reminder. The caller never receives that response otherwise.
+  onToolReminderDiscardedText?: (text: string) => void;
   budget: string;
 };
 
@@ -2257,10 +2261,7 @@ export class AnthropicLLMClient implements LLMClient {
       hasToolUse: (response: Message) => response.content.some(isToolUseBlock),
       describe: (response) => ({
         stop_reason: response.stop_reason,
-        text_chars: response.content.reduce(
-          (chars, block) => (block.type === "text" ? chars + block.text.length : chars),
-          0,
-        ),
+        text: extractText(response),
       }),
       getUsage: (response) => ({
         input_tokens: response.usage.input_tokens,

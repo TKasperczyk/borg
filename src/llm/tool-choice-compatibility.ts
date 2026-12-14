@@ -38,8 +38,9 @@ export type LLMToolChoiceTranslationEvent = {
   expected_tool: string | null;
   retry_fired: boolean;
   attempt: number;
-  // Present when retry_fired: the first response, which the caller never receives
-  // but the model reads back as its own turn before the reminder.
+  // Present when retry_fired: the first response, which the caller never receives (its
+  // text goes only to onToolReminderDiscardedText) but the model reads back as its own
+  // turn before the reminder.
   first_stop_reason?: string | null;
   first_text_chars?: number;
 };
@@ -89,6 +90,7 @@ export function translateForcedToolUse<Response>(args: {
     | "budget"
     | "signal"
     | "onToolChoiceTranslated"
+    | "onToolReminderDiscardedText"
     | "outputLimitRepairBudget"
     | "singleAttempt"
   >;
@@ -99,7 +101,8 @@ export function translateForcedToolUse<Response>(args: {
     expectedTool: string | null;
   }) => Promise<Response>;
   hasToolUse: (response: Response) => boolean;
-  describe: (response: Response) => { stop_reason: string | null; text_chars: number };
+  // `text` joins the response's visible text blocks; thinking is not text.
+  describe: (response: Response) => { stop_reason: string | null; text: string };
   getUsage: (response: Response) => LLMUsage;
   withUsage: (response: Response, usage: LLMUsage) => Response;
   run?: (operation: (signal?: AbortSignal | null) => Promise<Response>) => Promise<Response>;
@@ -143,7 +146,14 @@ export function translateForcedToolUse<Response>(args: {
       )
         return first;
       retryFired = true;
-      firstShape = args.describe(first);
+      const firstDescription = args.describe(first);
+      firstShape = {
+        stop_reason: firstDescription.stop_reason,
+        text_chars: firstDescription.text.length,
+      };
+      if (firstDescription.text.length > 0) {
+        options.onToolReminderDiscardedText?.(firstDescription.text);
+      }
       const second = await args.send({ previous: first, signal, expectedTool });
       if (options.outputLimitRepairBudget !== undefined) {
         options.outputLimitRepairBudget.remainingCalls -= 1;

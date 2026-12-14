@@ -402,7 +402,7 @@ export class OpenAICompatibleLLMClient implements LLMClient {
         response.choices[0]?.message.tool_calls?.some((call) => call.type === "function") === true,
       describe: (response) => ({
         stop_reason: response.choices[0]?.finish_reason ?? null,
-        text_chars: response.choices[0]?.message.content?.length ?? 0,
+        text: response.choices[0]?.message.content ?? "",
       }),
       getUsage: (response) => ({
         input_tokens: response.usage?.prompt_tokens ?? 0,

@@ -135,6 +135,11 @@ export type ToolLoopResult = {
   terminalToolCalls: LLMToolUseBlock[];
   stopReason: "text" | "max_iterations" | "terminal_tool";
   usage: ToolLoopUsage;
+  /**
+   * Texts of responses the client discarded to ask again with a tool reminder, across all
+   * iterations, in the order written. Only responses that held text are listed.
+   */
+  toolReminderDiscardedTexts: string[];
 };
 
 function sumOptional(current: number | undefined, next: number | undefined): number | undefined {
@@ -339,6 +344,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
   const unavailableToolNames = new Set(options.unavailableToolNames ?? []);
   const terminalToolNames = new Set(options.terminalToolNames ?? []);
   const toolCallsMade: ToolLoopCallRecord[] = [];
+  const toolReminderDiscardedTexts: string[] = [];
   let iterations = 0;
   let toolsEnabled = anthropicTools.length > 0;
   let forcedTextOnly = false;
@@ -362,6 +368,9 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
     sessionId: options.sessionId,
     label: traceLabel,
   });
+  const onToolReminderDiscardedText = (text: string): void => {
+    toolReminderDiscardedTexts.push(text);
+  };
 
   while (true) {
     let autonomousRequestDeadline: number | null = null;
@@ -383,6 +392,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
           terminalToolCalls: [],
           stopReason: "max_iterations",
           usage,
+          toolReminderDiscardedTexts,
         };
       }
 
@@ -432,6 +442,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         : { suppressRawTextStream: options.suppressRawTextStream }),
       ...(onTransportRetry === undefined ? {} : { onTransportRetry }),
       ...(onToolChoiceTranslated === undefined ? {} : { onToolChoiceTranslated }),
+      onToolReminderDiscardedText,
       ...(autonomousRequestDeadline === null
         ? {}
         : {
@@ -489,6 +500,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         terminalToolCalls: [],
         stopReason: "max_iterations",
         usage,
+        toolReminderDiscardedTexts,
       };
     }
     options.onPromptPresented?.();
@@ -538,6 +550,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         terminalToolCalls,
         stopReason: "terminal_tool",
         usage,
+        toolReminderDiscardedTexts,
       };
     }
 
@@ -550,6 +563,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         terminalToolCalls: [],
         stopReason: forcedTextOnly ? "max_iterations" : "text",
         usage,
+        toolReminderDiscardedTexts,
       };
     }
 

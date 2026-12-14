@@ -166,6 +166,7 @@ describe("OpenAICompatibleLLMClient", () => {
           .mockResolvedValueOnce(tool);
         const usageSink = vi.fn();
         const onToolChoiceTranslated = vi.fn();
+        const onToolReminderDiscardedText = vi.fn();
         const client = new OpenAICompatibleLLMClient({
           client: { chat: { completions: { create } } },
           usageSink,
@@ -176,6 +177,7 @@ describe("OpenAICompatibleLLMClient", () => {
           tool_choice: choice,
           timeoutMs: 4321,
           onToolChoiceTranslated,
+          onToolReminderDiscardedText,
         });
         const result =
           method === "complete"
@@ -212,6 +214,7 @@ describe("OpenAICompatibleLLMClient", () => {
         };
         expect(onToolChoiceTranslated).toHaveBeenCalledExactlyOnceWith(event);
         expect(warn).toHaveBeenCalledExactlyOnceWith("llm_call.tool_choice_translated", event);
+        expect(onToolReminderDiscardedText.mock.calls).toEqual(retry ? [["確認します。"]] : []);
       },
     );
   }
