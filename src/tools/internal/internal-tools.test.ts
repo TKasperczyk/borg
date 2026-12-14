@@ -2161,6 +2161,66 @@ describe("internal tools", () => {
     }
   });
 
+  it("reads a record's turn id and lists one turn's records by it", async () => {
+    const harness = await createOfflineTestHarness();
+    const sessionId = createSessionId();
+    const entryIndex = new StreamEntryIndexRepository({
+      db: harness.db,
+      dataDir: harness.tempDir,
+    });
+    const writer = new StreamWriter({
+      dataDir: harness.tempDir,
+      sessionId,
+      entryIndex,
+      clock: harness.clock,
+    });
+
+    try {
+      const turnId = "turn-synthetic-listed";
+      const incoming = await writer.append({ kind: "user_msg", content: "Wiadomość przed turą." });
+      const reply = await writer.append({
+        kind: "agent_msg",
+        content: "Odpowiedź.",
+        turn_id: turnId,
+      });
+      const writing = await writer.append({
+        kind: "internal_event",
+        turn_id: turnId,
+        content: { kind: "unsent_closing_step_writing", sent: false, text: "Niewysłany szkic." },
+      });
+      await writer.append({
+        kind: "agent_msg",
+        content: "Inna tura.",
+        turn_id: "turn-synthetic-other",
+      });
+      const dispatcher = createHarnessToolDispatcher(harness);
+      const dispatch = (toolName: string, input: unknown) =>
+        dispatcher.dispatch({ toolName, input, origin: "deliberator", sessionId });
+
+      expect(await dispatch("tool.stream.get", { stream_entry_id: writing.id })).toMatchObject({
+        ok: true,
+        output: { entry: { id: writing.id, turn_id: turnId } },
+      });
+      expect(await dispatch("tool.stream.get", { stream_entry_id: incoming.id })).toMatchObject({
+        ok: true,
+        output: { entry: { id: incoming.id, turn_id: null } },
+      });
+      const listed = await dispatch(STREAM_LIST_TOOL_NAME, {
+        session_id: sessionId,
+        turn_id: turnId,
+      });
+      expect(listed).toMatchObject({ ok: true, output: { remaining_count: 0 } });
+      expect(
+        (listed as { output: { records: { id: string }[] } }).output.records
+          .map((record) => record.id)
+          .sort(),
+      ).toEqual([reply.id, writing.id].sort());
+    } finally {
+      writer.close();
+      await harness.cleanup();
+    }
+  });
+
   describe("stream search", () => {
     async function openSearchFixture() {
       const clock = new ManualClock(1_000_000);

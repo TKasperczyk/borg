@@ -31,6 +31,7 @@ const outputSchema = z.object({
       timestamp_iso: z.string().nullable(),
       text: z.string(),
       active: z.boolean(),
+      turn_id: z.string().nullable(),
       turn_status: z.string().nullable(),
       audience: z.string().nullable(),
       sender_entity_id: z.string().nullable(),
@@ -70,7 +71,7 @@ export function createStreamGetTool(options: {
   return {
     name: "tool.stream.get",
     description:
-      "Read the full text of one stream record by id; use when an excerpt was cut. Includes origin, lifecycle, and disclosure labels.",
+      "Read the full text of one stream record by id; use when an excerpt was cut. Includes origin, turn id, lifecycle, and disclosure labels.",
     allowedOrigins: ["autonomous", "deliberator"],
     writeScope: "read",
     inputSchema,
@@ -95,6 +96,7 @@ export function createStreamGetTool(options: {
           text: stringifyPromptContent(entry.content),
           ...frameAnomalyAnnotationFields(entry.frame_anomalies),
           active: result.active,
+          turn_id: entry.turn_id ?? null,
           turn_status: entry.turn_status ?? null,
           audience: entry.audience ?? null,
           sender_entity_id: entry.sender_entity_id ?? null,

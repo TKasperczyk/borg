@@ -1075,7 +1075,7 @@ function makeAutonomousRelationalContext(): DeliberationContext {
       {
         name: "tool.stream.get",
         menuSummary:
-          "Read the full text of one stream record by id; use when an excerpt was cut. Includes origin, lifecycle, and disclosure labels.",
+          "Read the full text of one stream record by id; use when an excerpt was cut. Includes origin, turn id, lifecycle, and disclosure labels.",
       },
       { name: STREAM_LIST_TOOL_NAME, menuSummary: STREAM_LIST_TOOL_MENU_SUMMARY },
       { name: STREAM_SEARCH_TOOL_NAME, menuSummary: STREAM_SEARCH_TOOL_MENU_SUMMARY },

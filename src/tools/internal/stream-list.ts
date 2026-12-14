@@ -64,6 +64,7 @@ const inputSchema = z
     since: streamTimeBoundSchema.optional(),
     until: streamTimeBoundSchema.optional(),
     sender_entity_id: streamEntryEntityIdSchema.optional(),
+    turn_id: z.string().min(1).optional(),
     kinds: streamKindsFilterSchema.optional(),
     limit: streamPageLimitSchema.optional(),
     cursor: streamCursorSchema.strict().optional(),
@@ -154,6 +155,7 @@ export function createStreamListTool(
       STREAM_LIST_TOOL_MENU_SUMMARY +
       " Pages are newest first, with optional inclusive since and until bounds, recorded sender ID, and kinds. " +
       `${STREAM_TIME_BOUND_FORMAT} ` +
+      "turn_id lists one turn's own records, such as a closing-step writing that was not sent; a message that arrived before the turn began carries no turn id. " +
       `Each page holds up to ${MAX_STREAM_PAGE_ROWS} records, including inactive records. ` +
       `Each content preview has up to ${MAX_STREAM_ROW_CONTENT_CHARS} characters. content_total_chars gives the full length.` +
       " remaining_count counts matches after this page. Pass next_cursor as cursor with the same filters to continue.",
@@ -173,6 +175,7 @@ export function createStreamListTool(
         sinceTs: input.since === undefined ? undefined : Date.parse(input.since),
         untilTs: input.until === undefined ? undefined : Date.parse(input.until),
         senderEntityId: input.sender_entity_id,
+        turnId: input.turn_id,
         kinds: input.kinds,
         limit: input.limit ?? MAX_STREAM_PAGE_ROWS,
         cursor: input.cursor,

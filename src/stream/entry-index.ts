@@ -582,6 +582,7 @@ type StreamEntryRangeFilters = {
   sinceTs?: number;
   untilTs?: number;
   senderEntityId?: EntityId;
+  turnId?: string;
   kinds?: readonly StreamEntryKind[];
   cursor?: StreamCursor;
 };
@@ -619,6 +620,11 @@ function streamEntryRangeFilters(input: StreamEntryRangeFilters): {
   if (input.senderEntityId !== undefined) {
     filters.push("sender_entity_id = ?");
     values.push(input.senderEntityId);
+  }
+
+  if (input.turnId !== undefined) {
+    filters.push("turn_id = ?");
+    values.push(input.turnId);
   }
 
   if (input.kinds !== undefined) {
