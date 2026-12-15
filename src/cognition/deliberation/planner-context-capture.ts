@@ -11,6 +11,7 @@ import type {
   MemoryDisclosureLabelMetadata,
 } from "../../memory/common/disclosure-label.js";
 import type { EvidenceLedger, EvidenceLedgerEntry } from "../evidence-ledger/index.js";
+import type { CounterpartLastContactRow } from "../../memory/activity/index.js";
 import type { TurnTracer } from "../../tracing/tracer.js";
 import { NOOP_TRACER } from "../../tracing/tracer.js";
 import type { Clock } from "../../util/clock.js";
@@ -1055,6 +1056,22 @@ function restoreEvidenceLedger(
   };
 }
 
+// A capture written before contact marks carried their source records holds marks without
+// sourceStreamEntryIds; such a row re-renders as it rendered then, with no record attribute.
+function restoreCounterpartLastContacts(
+  rows: CompactPlannerContextCapture["counterpartLastContacts"],
+): DeliberationContext["counterpartLastContacts"] {
+  if (rows === null || rows === undefined) return rows;
+  const restoreMark = (mark: CounterpartLastContactRow["theirLastMessage"]) =>
+    mark === null ? null : { ...mark, sourceStreamEntryIds: mark.sourceStreamEntryIds ?? [] };
+  return rows.map((row) => ({
+    ...row,
+    theirLastMessage: restoreMark(row.theirLastMessage),
+    myLastMessage: restoreMark(row.myLastMessage),
+    myLaterTurnWithoutReply: restoreMark(row.myLaterTurnWithoutReply),
+  }));
+}
+
 function restoreCompactPlannerContext(context: CompactPlannerContextCapture): DeliberationContext {
   const working = context.workingMemory;
   const executive = context.executiveFocus;
@@ -1094,6 +1111,7 @@ function restoreCompactPlannerContext(context: CompactPlannerContextCapture): De
     applicableCommitments:
       context.applicableCommitments as DeliberationContext["applicableCommitments"],
     relationalSlots: context.relationalSlots as DeliberationContext["relationalSlots"],
+    counterpartLastContacts: restoreCounterpartLastContacts(context.counterpartLastContacts),
     participantProfiles: context.participantProfiles as DeliberationContext["participantProfiles"],
     turnMechanismEvidence:
       context.turnMechanismEvidence as DeliberationContext["turnMechanismEvidence"],

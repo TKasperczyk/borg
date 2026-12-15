@@ -17,7 +17,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeAutobiographicalPeriod } from "../../test-support/factories/memory.js";
 
 import { operatorAttentionPromptRow } from "../../memory/operator-attention/disclosure.js";
-import { unknownMemoryDisclosureLabel } from "../../memory/common/disclosure-label.js";
+import {
+  selfPrivateMemoryDisclosureLabel,
+  unknownMemoryDisclosureLabel,
+} from "../../memory/common/disclosure-label.js";
 import { memoryDisclosurePayloadFields } from "../../memory/common/disclosure-serializers.js";
 import { pendingActionResolutionId } from "../../memory/working/index.js";
 import type { LLMCompleteResult } from "../../llm/index.js";
@@ -29,6 +32,7 @@ import {
   createEntityId,
   createExecutiveStepId,
   createGoalId,
+  createStreamEntryId,
 } from "../../util/ids.js";
 import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
 import type { DeliberationContext } from "./types.js";
@@ -159,6 +163,25 @@ function record(input = renderInput()): PlannerContextCaptureRecord {
       }),
     ),
   });
+}
+
+// A last-contact row whose three marks each carry a source record, the no-reply turn's included.
+function counterpartContactRow() {
+  const entityId = createEntityId();
+  const mark = (occurredAt: number) => ({
+    occurredAt,
+    sessionId: DEFAULT_SESSION_ID,
+    audienceEntityId: entityId,
+    sourceStreamEntryIds: [createStreamEntryId()],
+  });
+  return {
+    entityId,
+    displayName: "Peer",
+    theirLastMessage: mark(NOW_MS - 3 * 60_000),
+    myLastMessage: mark(NOW_MS - 2 * 60_000),
+    myLaterTurnWithoutReply: mark(NOW_MS - 60_000),
+    disclosureLabel: selfPrivateMemoryDisclosureLabel([entityId]),
+  };
 }
 
 describe("planner context capture", () => {
@@ -719,6 +742,69 @@ describe("planner context capture", () => {
     expect(plannerSurfaceText(pair.compact.rendered.system)).toContain('sps="not_captured"');
     expect(replay.pairing_status).toBe("skipped_fidelity");
     expect(llm.requests).toHaveLength(0);
+  });
+
+  it("re-renders a capture whose contact marks predate their source records, with no record", () => {
+    const row = counterpartContactRow();
+    const raw = JSON.parse(
+      JSON.stringify(record(renderInput(context({ counterpartLastContacts: [row] })))),
+    ) as {
+      render_input: {
+        compactContext: {
+          counterpartLastContacts: Record<
+            "theirLastMessage" | "myLastMessage" | "myLaterTurnWithoutReply",
+            { sourceStreamEntryIds?: unknown }
+          >[];
+        };
+      };
+    };
+    for (const captured of raw.render_input.compactContext.counterpartLastContacts) {
+      delete captured.theirLastMessage.sourceStreamEntryIds;
+      delete captured.myLastMessage.sourceStreamEntryIds;
+      delete captured.myLaterTurnWithoutReply.sourceStreamEntryIds;
+    }
+
+    const replay = plannerSurfaceText(
+      renderCapturedPlannerSurfacePair(parsePlannerContextCaptureRecord(raw).render_input).compact
+        .rendered.system,
+    );
+    // The capture never held the ids, so the page is the one a no-reply turn without ids renders.
+    const withoutRecord = plannerSurfaceText(
+      renderCapturedPlannerSurfacePair(
+        renderInput(
+          context({
+            counterpartLastContacts: [
+              {
+                ...row,
+                myLaterTurnWithoutReply: {
+                  ...row.myLaterTurnWithoutReply,
+                  sourceStreamEntryIds: [],
+                },
+              },
+            ],
+          }),
+        ),
+      ).compact.rendered.system,
+    );
+
+    expect(replay).toContain(`<contact_row entity_id="${row.entityId}" name="Peer"`);
+    expect(replay).toContain(
+      `no_reply_turn_at="${new Date(row.myLaterTurnWithoutReply.occurredAt).toISOString().slice(0, 16)}Z" dc=`,
+    );
+    expect(replay).not.toContain("no_reply_turn_record=");
+    expect(replay).toBe(withoutRecord);
+  });
+
+  it("round-trips a contact row's no-reply turn record through capture and replay", () => {
+    const row = counterpartContactRow();
+    const input = renderInput(context({ counterpartLastContacts: [row] }));
+    const parsed = parsePlannerContextCaptureRecord(JSON.parse(JSON.stringify(record(input))));
+    const replay = renderCapturedPlannerSurfacePair(parsed.render_input).compact;
+
+    expect(replay.fingerprint).toEqual(renderCapturedPlannerSurfacePair(input).compact.fingerprint);
+    expect(plannerSurfaceText(replay.rendered.system)).toContain(
+      `no_reply_turn_record="${row.myLaterTurnWithoutReply.sourceStreamEntryIds[0]}"`,
+    );
   });
 
   it("skips oversized records and counts the skip without creating a capture file", async () => {
