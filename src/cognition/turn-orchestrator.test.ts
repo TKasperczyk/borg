@@ -31,6 +31,7 @@ import { OBSERVED_EVENT_GET_TOOL_NAME } from "../tools/internal/observed-event-g
 import { OPEN_QUESTION_GET_TOOL_NAME } from "../tools/internal/open-questions-get.js";
 import { REFLECTION_INTERVAL_TOOL_NAMES } from "../tools/internal/reflection-interval.js";
 import { SELF_DECISION_GET_TOOL_NAME } from "../tools/internal/self-decision-get.js";
+import { STREAM_LIST_TOOL_NAME } from "../tools/internal/stream-list.js";
 import { Deliberator, type SelfSnapshot } from "./deliberation/deliberator.js";
 import { ActionStateExtractor } from "./actions/action-state-extractor.js";
 import { CREATOR_DIRECTIVE_TOOL_NAME } from "./creator-directives/extractor.js";
@@ -9673,6 +9674,310 @@ describe("TurnOrchestrator unsent closing-step writings", () => {
         { name: "tool.stream.get", input: { stream_entry_id: record!.id }, ok: true },
       ]);
       expect(readingTurnReflection).not.toContain(unsentText);
+    } finally {
+      await borg.close();
+    }
+  });
+});
+
+describe("TurnOrchestrator no-output decision rationale", () => {
+  const tempDirs: string[] = [];
+  const CLOCK_START_MS = 1_800_000_600_000;
+  const USER_MESSAGE = "Dzięki, na dziś wystarczy.";
+  const FOLLOW_UP_MESSAGE = "Jeszcze jedno pytanie o starą mapę.";
+  const REPLY = "Mapa leży w drugiej szufladzie.";
+  const NO_OUTPUT_REASON = "Rozmówca sam domknął wątek; każde moje słowo byłoby tylko ozdobnikiem.";
+  const GATE_REASON = "The newest message is a bare acknowledgement under an active stop.";
+  type ScriptedResponse = string | LLMCompleteResult;
+
+  afterEach(async () => {
+    while (tempDirs.length > 0) {
+      await removeTempDir(tempDirs.pop() as string);
+    }
+  });
+
+  // Answers each call a turn makes outside its closing step and hands the closing step the next
+  // scripted response. A turn that sent nothing leaves a stop state, so the turn after it calls
+  // the generation gate first.
+  function scriptedResponses(
+    closingSteps: ScriptedResponse[],
+    gateDecision: "proceed" | "suppress",
+  ): FakeLLMResponse[] {
+    const respond = (options: LLMCompleteOptions): ScriptedResponse => {
+      switch (options.budget) {
+        case "corrective-preference-extractor":
+          return createCorrectivePreferenceResponse({ classification: "none" });
+        case "action-state-extractor":
+          return createActionStateResponse([]);
+        case "goal-promotion-extractor":
+          return createGoalPromotionResponse([]);
+        case "generation-gate":
+          return createGenerationGateResponse({
+            decision: gateDecision,
+            substantive: gateDecision === "proceed",
+            reason: GATE_REASON,
+          });
+        case "recall-expansion":
+          return createRecallExpansionResponse();
+        case "cognition-plan":
+          return createTurnPlanResponse();
+        case "closure-response-auditor":
+          return createClosureResponseAuditResponse();
+        case "reflection":
+          return createEmptyReflectionResponse();
+        case "episodic-extraction":
+          return {
+            text: "",
+            input_tokens: 4,
+            output_tokens: 2,
+            stop_reason: "tool_use",
+            tool_calls: [
+              { id: "toolu_episodes", name: "EmitEpisodeCandidates", input: { episodes: [] } },
+            ],
+          };
+        case "cognition-system-1":
+        case "cognition-system-2": {
+          const next = closingSteps.shift();
+
+          if (next === undefined) {
+            throw new Error("No closing-step response is scripted.");
+          }
+
+          return next;
+        }
+        default:
+          throw new Error(`Unscripted model call: ${options.budget}`);
+      }
+    };
+
+    return Array.from({ length: 64 }, () => respond);
+  }
+
+  async function openBorg(
+    closingSteps: ScriptedResponse[],
+    options: {
+      gateDecision?: "proceed" | "suppress";
+      configOverrides?: DeepPartial<Config>;
+    } = {},
+  ) {
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-no-output-reason-"));
+    tempDirs.push(tempDir);
+    const llm = new FakeLLMClient({
+      responses: scriptedResponses(closingSteps, options.gateDecision ?? "proceed"),
+    });
+    const borg = await openTestBorg(tempDir, llm, new ManualClock(CLOCK_START_MS), undefined, {
+      configOverrides: options.configOverrides ?? {},
+    });
+
+    return { borg, llm };
+  }
+
+  function suppressionRecords(borg: Borg, sessionId: SessionId): StreamEntry[] {
+    return borg.stream
+      .tail(100, { session: sessionId })
+      .filter((entry) => entry.kind === "agent_suppressed");
+  }
+
+  it.each([
+    {
+      language: "English",
+      reason: "The exchange closed on its own; a reply would only be a sign-off.",
+    },
+    { language: "Polish", reason: NO_OUTPUT_REASON },
+    {
+      language: "Japanese, with edge whitespace and a line break",
+      reason: "  話はもう終わっている。\n付け足すことはない。 ",
+    },
+  ])(
+    "stores the reason a message turn gave for sending nothing, as written: $language",
+    async ({ reason }) => {
+      const { borg } = await openBorg([createEmitNoOutputResponse(reason)]);
+
+      try {
+        const sessionId = createSessionId();
+        const result = await borg.turn({ sessionId, userMessage: USER_MESSAGE });
+        const userEntry = borg.stream
+          .tail(100, { session: sessionId })
+          .find((entry) => entry.kind === "user_msg");
+        const suppressed = suppressionRecords(borg, sessionId);
+
+        expect(suppressed).toHaveLength(1);
+        expect(suppressed[0]?.content).toMatchObject({
+          reason: "finalizer_no_output",
+          turn_id: result.turn_id,
+          user_entry_id: userEntry?.id,
+          decision_rationale: reason,
+        });
+        expect(result.emission).toMatchObject({
+          kind: "suppressed",
+          markerEntryId: suppressed[0]?.id,
+          decision_rationale: reason,
+        });
+      } finally {
+        await borg.close();
+      }
+    },
+  );
+
+  it("stores no reason key on a suppression whose closing step never called EmitNoOutput", async () => {
+    const { borg } = await openBorg(["Odpowiedź napisana bez narzędzia.", ""]);
+
+    try {
+      const sessionId = createSessionId();
+      const result = await borg.turn({ sessionId, userMessage: USER_MESSAGE });
+      const suppressed = suppressionRecords(borg, sessionId);
+
+      expect(suppressed).toHaveLength(1);
+      expect(suppressed[0]?.content).toMatchObject({ reason: "invalid_tool_after_regenerate" });
+      expect(suppressed[0]?.content).not.toHaveProperty("decision_rationale");
+      expect(result.emission).not.toHaveProperty("decision_rationale");
+    } finally {
+      await borg.close();
+    }
+  });
+
+  it("stores no reason key on a generation-gate suppression", async () => {
+    const { borg } = await openBorg([createEmitNoOutputResponse(NO_OUTPUT_REASON)], {
+      gateDecision: "suppress",
+    });
+
+    try {
+      const sessionId = createSessionId();
+      await borg.turn({ sessionId, userMessage: USER_MESSAGE });
+      const result = await borg.turn({ sessionId, userMessage: FOLLOW_UP_MESSAGE });
+      const [silent, gated] = suppressionRecords(borg, sessionId);
+
+      expect(silent?.content).toMatchObject({ decision_rationale: NO_OUTPUT_REASON });
+      expect(result.emission).toMatchObject({ kind: "suppressed", markerEntryId: gated?.id });
+      expect(gated?.content).toMatchObject({ reason: "active_discourse_stop" });
+      expect(gated?.content).not.toHaveProperty("decision_rationale");
+      expect(JSON.stringify(gated?.content)).not.toContain(GATE_REASON);
+      expect(result.emission).not.toHaveProperty("decision_rationale");
+    } finally {
+      await borg.close();
+    }
+  });
+
+  it("keeps the stored reason out of the next turn's model calls, cross-session recall and episode extraction", async () => {
+    const { borg, llm } = await openBorg(
+      [createEmitNoOutputResponse(NO_OUTPUT_REASON), createEmitAnswerResponse(REPLY)],
+      { configOverrides: { generation: { evidenceLedger: { enabled: true } } } },
+    );
+
+    try {
+      const sessionId = createSessionId();
+      await borg.turn({ sessionId, userMessage: USER_MESSAGE });
+      const [record] = suppressionRecords(borg, sessionId);
+      expect(record?.content).toMatchObject({ decision_rationale: NO_OUTPUT_REASON });
+      const callsBeforeNextTurn = llm.requests.length;
+
+      const result = await borg.turn({ sessionId, userMessage: FOLLOW_UP_MESSAGE });
+      expect(result.response).toBe(REPLY);
+
+      // Cross-session recall lists the silence, without its reason.
+      borg.sessions.ensure({
+        session_id: sessionId,
+        source_type: "demo",
+        label: "Synthetic room",
+        audience_label: "Synthetic room",
+        conversation_kind: "demo",
+      });
+      const recall = await borg.self.autobiographical.recall({
+        sessionId,
+        temporalCue: {
+          sinceTs: CLOCK_START_MS - 60_000,
+          untilTs: CLOCK_START_MS + 60_000,
+          label: "no-output reason window",
+        },
+        isSelfAudience: false,
+        sessionAudienceRole: "operator",
+        perceptionMode: "reflective",
+      });
+      expect(
+        recall?.evidence.some(
+          (item) =>
+            item.kind === "silence_decision" && item.sourceStreamEntryIds.includes(record!.id),
+        ),
+      ).toBe(true);
+      expect(JSON.stringify(recall)).not.toContain(NO_OUTPUT_REASON);
+
+      await borg.episodic.extract({ session: sessionId, bypassSalienceGate: true });
+      const nextCalls = llm.requests.slice(callsBeforeNextTurn);
+      const extraction = nextCalls.find((request) => request.budget === "episodic-extraction");
+      expect(JSON.stringify(extraction)).toContain(FOLLOW_UP_MESSAGE);
+
+      // The next turn's closing step sees the earlier silence by its reason code; no call after the
+      // silent turn carries the stored reason, the reflector's and the extractors' included.
+      expect(JSON.stringify(finalizerRequests(nextCalls)[0])).toContain("finalizer_no_output");
+      expect(nextCalls.map((request) => request.budget)).toEqual(
+        expect.arrayContaining(["generation-gate", "reflection", "episodic-extraction"]),
+      );
+      for (const request of nextCalls) {
+        expect(JSON.stringify(request)).not.toContain(NO_OUTPUT_REASON);
+      }
+    } finally {
+      await borg.close();
+    }
+  });
+
+  it("returns the stored reason when the entity reads its suppression record by id", async () => {
+    const closingSteps: ScriptedResponse[] = [createEmitNoOutputResponse(NO_OUTPUT_REASON)];
+    const { borg } = await openBorg(closingSteps);
+
+    try {
+      const sessionId = createSessionId();
+      const silent = await borg.turn({ sessionId, userMessage: USER_MESSAGE });
+      const [record] = suppressionRecords(borg, sessionId);
+      closingSteps.push(
+        createFinalizerToolResponse({
+          id: "toolu_read_silence",
+          name: "tool.stream.get",
+          input: { stream_entry_id: record!.id },
+        }),
+        createFinalizerToolResponse({
+          id: "toolu_list_silent_turn",
+          name: STREAM_LIST_TOOL_NAME,
+          input: { session_id: sessionId, turn_id: silent.turn_id },
+        }),
+        createEmitAnswerResponse(REPLY),
+      );
+
+      const result = await borg.turn({ sessionId, userMessage: FOLLOW_UP_MESSAGE });
+      const toolOutput = (callId: string): unknown => {
+        const entry = borg.stream
+          .tail(100, { session: sessionId })
+          .find(
+            (candidate) =>
+              candidate.kind === "tool_result" &&
+              (candidate.content as { call_id?: unknown }).call_id === callId,
+          );
+
+        return (entry?.content as { output?: unknown } | undefined)?.output;
+      };
+      const read = toolOutput("toolu_read_silence") as {
+        entry: { id: string; kind: string; turn_id: string | null; text: string };
+      };
+      const listed = toolOutput("toolu_list_silent_turn") as {
+        records: { id: string; kind: string; content: string; content_total_chars: number }[];
+      };
+      const row = listed.records.find((candidate) => candidate.id === record!.id);
+
+      expect(result.toolCalls).toMatchObject([
+        { name: "tool.stream.get", ok: true },
+        { name: STREAM_LIST_TOOL_NAME, ok: true },
+      ]);
+      expect(read.entry).toMatchObject({
+        id: record!.id,
+        kind: "agent_suppressed",
+        turn_id: silent.turn_id,
+      });
+      expect(JSON.parse(read.entry.text)).toEqual(record!.content);
+      expect(JSON.parse(read.entry.text)).toMatchObject({ decision_rationale: NO_OUTPUT_REASON });
+      expect(row).toMatchObject({
+        kind: "agent_suppressed",
+        content_total_chars: read.entry.text.length,
+      });
+      expect(read.entry.text.startsWith(row!.content)).toBe(true);
     } finally {
       await borg.close();
     }

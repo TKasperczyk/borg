@@ -4,7 +4,10 @@ import {
 } from "../../stream/frame-anomaly.js";
 import { streamEntryObservedAt, type TranscriptStreamEntry } from "../../stream/index.js";
 import { estimatePromptTokens, stringifyPromptContent } from "../../util/token-estimate.js";
-import { undeliveredDraftFromContent } from "../generation/types.js";
+import {
+  contentWithoutDecisionRationale,
+  undeliveredDraftFromContent,
+} from "../generation/types.js";
 import type { SpeakerEntityRepository } from "../speaker-tags.js";
 import {
   actorForStreamEntry,
@@ -57,7 +60,7 @@ function transcriptPromptText(entry: TranscriptStreamEntry): string {
   const undeliveredDraft =
     entry.kind === "agent_suppressed" ? undeliveredDraftFromContent(entry.content) : undefined;
 
-  return undeliveredDraft?.text ?? stringifyPromptContent(entry.content);
+  return undeliveredDraft?.text ?? stringifyPromptContent(contentWithoutDecisionRationale(entry));
 }
 
 // One session's transcript can span days, so each row carries its own entry's instant.

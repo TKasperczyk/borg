@@ -7,6 +7,7 @@ import {
   observedEventMemoryDisclosureLabel,
 } from "../memory/common/disclosure-serializers.js";
 import type { PerceptionResult, TemporalCue } from "./types.js";
+import { contentWithoutDecisionRationale } from "./generation/types.js";
 import type {
   ActivityAutobiographicalSourceEvent,
   ActivityRepository,
@@ -950,7 +951,7 @@ export class AutobiographicalRecallService {
           `stream_kind=${entry.kind}`,
           `session_source_type=${session.source_type}`,
           `audience_role=${session.audience_role}`,
-          `content=${sanitizePromptText(entry.content)}`,
+          `content=${sanitizePromptText(contentWithoutDecisionRationale(entry))}`,
         ].join(" "),
         disclosureLabel: streamDisclosureLabel(entry),
         sourceStreamEntryIds: toolResult === undefined ? [entry.id] : [entry.id, toolResult.id],

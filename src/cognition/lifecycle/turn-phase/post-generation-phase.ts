@@ -698,6 +698,7 @@ export async function runPostGenerationPhase(input: {
                   structuralNoOutputFlags: actionEmission.structural_no_output_flags,
                   finalizerInvalidTool: actionEmission.finalizer_invalid_tool,
                   undeliveredDraft: actionEmission.undelivered_draft,
+                  decisionRationale: actionEmission.decision_rationale,
                 }),
               },
     completedSub: (result) => `entry=${result.entry.kind}`,

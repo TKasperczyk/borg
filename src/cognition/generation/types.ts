@@ -111,6 +111,22 @@ export function markerReason(entry: StreamEntry): string {
   return "unknown";
 }
 
+// A stream entry's content for a prompt that renders the whole object. A suppression record's
+// decision_rationale is left out and every other entry and key is unchanged: the entity reads
+// that rationale through the stream record tools, not in its standing context.
+export function contentWithoutDecisionRationale(entry: StreamEntry): unknown {
+  if (
+    entry.kind !== "agent_suppressed" ||
+    !isPlainRecord(entry.content) ||
+    !("decision_rationale" in entry.content)
+  ) {
+    return entry.content;
+  }
+
+  const { decision_rationale: _readableById, ...content } = entry.content;
+  return content;
+}
+
 export const NATURAL_SILENCE_SUPPRESSION_REASONS = [
   "generation_gate",
   "active_discourse_stop",
@@ -254,6 +270,9 @@ export type AgentSuppressedStreamContent = {
   structural_no_output_flags?: FinalizerNoOutputStructuralFlag[];
   finalizer_invalid_tool?: FinalizerInvalidToolDiagnostic;
   undelivered_draft?: UndeliveredDraft;
+  // The reason the closing step gave when it chose to send nothing (EmitNoOutput's reason), as
+  // written.
+  decision_rationale?: string;
 };
 
 export type AgentObservedStreamContent = {

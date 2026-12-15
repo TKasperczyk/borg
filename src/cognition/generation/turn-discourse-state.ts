@@ -72,6 +72,7 @@ export type AppendSuppressionMarkerInput = {
   structuralNoOutputFlags?: readonly FinalizerNoOutputStructuralFlag[];
   finalizerInvalidTool?: FinalizerInvalidToolDiagnostic;
   undeliveredDraft?: AgentSuppressedStreamContent["undelivered_draft"];
+  decisionRationale?: AgentSuppressedStreamContent["decision_rationale"];
 };
 
 export type AppendObservationMarkerInput = {
@@ -310,6 +311,11 @@ export class TurnDiscourseStateService {
         ...(input.undeliveredDraft === undefined
           ? {}
           : { undelivered_draft: input.undeliveredDraft }),
+        // Kept verbatim for the entity to read back by record id. Like the draft above, it
+        // enters no delivery or transport path.
+        ...(input.decisionRationale === undefined
+          ? {}
+          : { decision_rationale: input.decisionRationale }),
       } satisfies AgentSuppressedStreamContent,
       ...(input.responseTo === undefined ? {} : { response_to: input.responseTo }),
       ...(input.audience === undefined ? {} : { audience: input.audience }),
