@@ -631,6 +631,63 @@ describe("AutobiographicalRecallService", () => {
     ]);
   });
 
+  it("renders a silence the same with and without its stored decision_rationale", async () => {
+    const rationale = "Rozmowa sama się domknęła, więc nic nie dopisuję.";
+    const sessionId = createSessionId();
+    const suppression = {
+      reason: "finalizer_no_output",
+      turn_id: "turn-synthetic-silent",
+      no_output_categories: ["closure"],
+      primary_no_output_reason: "closure",
+    };
+    const recallWith = async (content: Record<string, unknown>) => {
+      const tempDir = mkdtempSync(join(tmpdir(), "borg-autobiographical-silence-"));
+      tempDirs.push(tempDir);
+      const writer = new StreamWriter({
+        dataDir: tempDir,
+        sessionId,
+        clock: new ManualClock(2_000),
+      });
+      const record = await writer.append({
+        kind: "agent_suppressed",
+        turn_id: "turn-synthetic-silent",
+        content,
+      });
+      writer.close();
+      const service = new AutobiographicalRecallService({
+        clock: new FixedClock(NOW_MS),
+        sessionsRepository: {
+          list: () => [sessionRecord(sessionId, 2_000)],
+        },
+        createStreamReader: (readerSessionId) =>
+          new StreamReader({ dataDir: tempDir, sessionId: readerSessionId }),
+        sourceCap: 10,
+        totalCap: 10,
+      });
+      const result = await service.recall({
+        sessionId,
+        temporalCue: { sinceTs: 1_000, untilTs: 3_000, label: "silence window" },
+        isSelfAudience: false,
+        sessionAudienceRole: "operator",
+        perceptionMode: "reflective",
+      });
+      const withoutRecordId = (value: unknown) =>
+        JSON.stringify(value).replaceAll(record.id, "<record>");
+
+      expect(result?.evidence.map((item) => item.kind)).toEqual(["silence_decision"]);
+      return {
+        recall: withoutRecordId(result),
+        rendered: withoutRecordId(renderSection(autobiographicalSection(result!))),
+      };
+    };
+
+    const withRationale = await recallWith({ ...suppression, decision_rationale: rationale });
+
+    expect(withRationale).toEqual(await recallWith(suppression));
+    expect(withRationale.rendered).toContain("finalizer_no_output");
+    expect(JSON.stringify(withRationale)).not.toContain(rationale);
+  });
+
   it("joins outbound tool results so failed attempts stay distinct from skipped calls", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "borg-autobiographical-outbound-"));
     tempDirs.push(tempDir);

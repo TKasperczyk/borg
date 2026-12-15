@@ -2479,6 +2479,70 @@ describe("EvidenceLedgerBuilder", () => {
     ).toBeDefined();
   });
 
+  it("renders a suppression record's transcript row the same with and without its stored decision_rationale", async () => {
+    const rationale = "Rozmowa sama się domknęła, więc nic nie dopisuję.";
+    const suppression = {
+      reason: "finalizer_no_output",
+      turn_id: "turn-synthetic-silent",
+      no_output_categories: ["closure"],
+      primary_no_output_reason: "closure",
+    };
+    const renderWith = async (content: Record<string, unknown>) => {
+      const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
+      tempDirs.push(tempDir);
+      const writer = new StreamWriter({
+        dataDir: tempDir,
+        sessionId: DEFAULT_SESSION_ID,
+        clock: new FixedClock(NOW_MS),
+      });
+      const userEntry = await writer.append({ kind: "user_msg", content: "Dzięki, to wszystko." });
+      const record = await writer.append({
+        kind: "agent_suppressed",
+        turn_id: "turn-synthetic-silent",
+        content: { ...content, user_entry_id: userEntry.id },
+      });
+      writer.close();
+      const builder = new EvidenceLedgerBuilder({
+        createStreamReader: (sessionId) => new StreamReader({ dataDir: tempDir, sessionId }),
+        relationalSlotRepository: {
+          list: () => [],
+        },
+        actionRepository: {
+          list: () => [],
+        },
+        currentSessionTranscriptTokenBudget: 50_000,
+      });
+      const ledger = await builder.build({
+        sessionId: DEFAULT_SESSION_ID,
+        turnId: "turn-after-silence",
+        audienceEntityId: null,
+        currentUserMessage: "Next message",
+        workingMemory: makeWorkingMemory(),
+        applicableCommitments: [],
+        retrievedEvidence: [],
+        retrievedEpisodes: [],
+        retrievedSemantic: null,
+        openQuestions: [],
+        pendingCorrections: [],
+        frameAnomaly: null,
+      });
+      const row = ledger.sections
+        .find((section) => section.id === "current_session_transcript")
+        ?.entries.find((entry) => entry.id === `current_session_stream:${record.id}`);
+
+      expect(row).toMatchObject({ actor: "assistant", state: "suppressed" });
+      return (renderEvidenceLedger(ledger) ?? "")
+        .replaceAll(record.id, "<record>")
+        .replaceAll(userEntry.id, "<user>");
+    };
+
+    const withRationale = await renderWith({ ...suppression, decision_rationale: rationale });
+
+    expect(withRationale).toEqual(await renderWith(suppression));
+    expect(withRationale).toContain("finalizer_no_output");
+    expect(withRationale).not.toContain(rationale);
+  });
+
   it("renders open cross-scope commitment reviews as labeled contested cognition evidence", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
     tempDirs.push(tempDir);

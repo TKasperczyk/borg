@@ -251,6 +251,45 @@ describe("TurnContextCompiler", () => {
     );
   });
 
+  it("renders a suppression record the same with and without its stored decision_rationale", async () => {
+    const rationale = "Rozmowa sama się domknęła, więc nic nie dopisuję.";
+    const suppression = {
+      reason: "finalizer_no_output",
+      turn_id: "turn-synthetic-silent",
+      no_output_categories: ["closure"],
+      primary_no_output_reason: "closure",
+    };
+    const compileWith = async (content: Record<string, unknown>) => {
+      const dataDir = createTempDir();
+      const clock = new ManualClock(1_000);
+      const writer = makeWriter(dataDir, clock);
+
+      try {
+        await writer.append({ kind: "user_msg", content: "Dzięki, to wszystko." });
+        clock.advance(10);
+        await writer.append({
+          kind: "agent_suppressed",
+          turn_id: "turn-synthetic-silent",
+          content,
+        });
+      } finally {
+        writer.close();
+      }
+
+      const { messages, ...window } = new TurnContextCompiler().compile(makeReader(dataDir));
+      return {
+        ...window,
+        messages: messages.map(({ stream_entry_id: _id, ...message }) => message),
+      };
+    };
+
+    const withRationale = await compileWith({ ...suppression, decision_rationale: rationale });
+
+    expect(withRationale).toEqual(await compileWith(suppression));
+    expect(withRationale.messages[1]?.kind).toBe("agent_suppressed");
+    expect(JSON.stringify(withRationale)).not.toContain(rationale);
+  });
+
   it("renders prior observation markers in the recency window without suppressing discourse", async () => {
     const dataDir = createTempDir();
     const clock = new ManualClock(1_000);
