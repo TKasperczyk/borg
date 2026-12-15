@@ -175,9 +175,10 @@ const PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS = 269;
 // such rows can hold. Re-rendering the captured live pages of 2026-12-05/06 with the backfilled
 // rows, the note and eight marked rows add at most 180 estimated tokens, so both grow by that.
 const PLANNER_LIVED_EXPERIENCE_DERIVED_ACTS_TOKENS = 180;
-// The counterpart last-contact section at its cap, with every name at its excerpt limit, adds
-// 2,151 estimated tokens to that fixture, so the envelope grows by exactly that much.
-const PLANNER_COUNTERPART_LAST_CONTACT_TOKENS = 2_151;
+// The counterpart last-contact section at its cap, with every name at its excerpt limit and a
+// no-reply turn record on every row, adds 2,417 estimated tokens to that fixture, so the envelope
+// grows by exactly that much.
+const PLANNER_COUNTERPART_LAST_CONTACT_TOKENS = 2_417;
 // Replaying the 2026-12-06 16:28 UTC reflection page added 57 estimated tokens
 // at the default cadence and 63 with the operator-bound adjustment shown.
 const PLANNER_REFLECTION_INTERVAL_TOKENS = 63;
@@ -214,7 +215,7 @@ const PLANNER_AUTONOMOUS_OPEN_LOOP_LIMIT = 20;
 const PLANNER_COUNTERPART_CONTACT_LIMIT = 20;
 const PLANNER_COUNTERPART_NAME_CHARS = 96;
 const COUNTERPART_LAST_CONTACT_INTERPRETATION =
-  "  <interpretation>One row per entity I have exchanged messages with, across every session including archived ones, most recent contact first, read from activity records as of this turn; times are to the minute. theirs is the last message that entity sent me. mine is my last posted message credited to it: a message is credited to the sender whose message started the turn and to the reply's recorded target; when neither is on record (a message I started, a one-to-one conversation, or a reply to a batch with no single sender) it is credited to the person or room the session is with. So a reply to someone else in a session that is with this entity does not count as reaching it, and a room's own row shows my messages there that are credited to no particular person, which is not the same as messages I started. In a shared room this crediting can be narrower than whom my text addressed. A post whose transport failed was not posted. no_reply_turn appears only when a later turn credited the same way ended without a message. none means no record. session is given once when every time on the row is from the same session. dc/oa/pt/pub are the disclosure class, origin audience, private-to and public-to.</interpretation>";
+  "  <interpretation>One row per entity I have exchanged messages with, across every session including archived ones, most recent contact first, read from activity records as of this turn; times are to the minute. theirs is the last message that entity sent me. mine is my last posted message credited to it: a message is credited to the sender whose message started the turn and to the reply's recorded target; when neither is on record (a message I started, a one-to-one conversation, or a reply to a batch with no single sender) it is credited to the person or room the session is with. So a reply to someone else in a session that is with this entity does not count as reaching it, and a room's own row shows my messages there that are credited to no particular person, which is not the same as messages I started. In a shared room this crediting can be narrower than whom my text addressed. A post whose transport failed was not posted. no_reply_turn appears only when a later turn credited the same way ended without a message. no_reply_turn_record is the stream record that ended that turn; tool.stream.get on it shows how the turn ended, including the reason I gave when the turn kept one. none means no record. session is given once when every time on the row is from the same session. dc/oa/pt/pub are the disclosure class, origin audience, private-to and public-to.</interpretation>";
 const PLANNER_PROFILE_LIMIT = 8;
 const PLANNER_SOCIAL_MEMORY_LIMIT = 12;
 const PLANNER_RELATIONAL_SLOT_LIMIT = 24;
@@ -1651,14 +1652,22 @@ function renderCounterpartLastContactDigest(context: DeliberationContext): Rende
     );
     const sharedSession = sessions.size === 1 ? [...sessions][0]! : null;
     const shared = sharedSession !== null;
+    const noReplyTurn = contact.myLaterTurnWithoutReply;
     return [
       `<contact_row entity_id="${escapeXmlAttribute(contact.entityId)}" name="${escapeXmlSingleLineAttribute(name.text)}"`,
       ...(sharedSession === null ? [] : [`session="${escapeXmlAttribute(sharedSession)}"`]),
       contactMarkAttributes("theirs", contact.theirLastMessage, shared),
       contactMarkAttributes("mine", contact.myLastMessage, shared),
-      ...(contact.myLaterTurnWithoutReply === null
+      ...(noReplyTurn === null
         ? []
-        : [contactMarkAttributes("no_reply_turn", contact.myLaterTurnWithoutReply, shared)]),
+        : [
+            contactMarkAttributes("no_reply_turn", noReplyTurn, shared),
+            ...(noReplyTurn.sourceStreamEntryIds.length === 0
+              ? []
+              : [
+                  `no_reply_turn_record="${escapeXmlAttribute(noReplyTurn.sourceStreamEntryIds.join(","))}"`,
+                ]),
+          ]),
       `${compactDisclosureAttributes(contact.disclosureLabel)} />`,
     ].join(" ");
   });

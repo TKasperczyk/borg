@@ -13,10 +13,13 @@ import {
   createSessionId,
   createStreamEntryId,
   type ActivityEventId,
+  type SessionId,
+  type StreamEntryId,
 } from "../../util/ids.js";
 import { activityMigrations } from "./migrations.js";
 import { selectCounterpartLastContacts } from "./projection.js";
 import { ActivityRepository } from "./repository.js";
+import type { ActivityEventKind } from "./types.js";
 
 const tempDirs: string[] = [];
 
@@ -342,16 +345,17 @@ describe("ActivityRepository", () => {
     const dmSessionId = createSessionId();
     const ownerSessionId = createSessionId();
     const roomSessionId = createSessionId();
+    const sourceIds = new Map<string, readonly StreamEntryId[]>();
     const record = (
-      kind: "user_contact" | "borg_replied" | "turn_completed",
+      kind: ActivityEventKind,
       occurredAt: number,
       sessionId: typeof dmSessionId,
       audienceEntityId: typeof peer,
       participantEntityIds: readonly (typeof peer)[],
       speakerEntityId: typeof peer | null = null,
       status: "active" | "inactive" = "active",
-    ) =>
-      repository.record({
+    ) => {
+      const event = repository.record({
         kind,
         occurredAt,
         sessionId,
@@ -362,6 +366,8 @@ describe("ActivityRepository", () => {
         sourceStreamEntryIds: [createStreamEntryId()],
         status,
       });
+      sourceIds.set(`${kind}@${occurredAt}`, event.source_stream_entry_ids);
+    };
 
     record("user_contact", 100, dmSessionId, peer, [peer], peer);
     record("borg_replied", 110, dmSessionId, peer, [peer, self]);
@@ -385,11 +391,17 @@ describe("ActivityRepository", () => {
     const contacts = selectCounterpartLastContacts(
       repository.listCounterpartContactMarks({ untilMs: 800 }),
     );
-    const mark = (occurredAt: number, sessionId: typeof dmSessionId, audience: typeof peer) => ({
-      occurredAt,
-      sessionId,
-      audienceEntityId: audience,
-    });
+    const markOf =
+      (kind: ActivityEventKind) =>
+      (occurredAt: number, sessionId: typeof dmSessionId, audience: typeof peer) => ({
+        occurredAt,
+        sessionId,
+        audienceEntityId: audience,
+        sourceStreamEntryIds: sourceIds.get(`${kind}@${occurredAt}`),
+      });
+    const theirs = markOf("user_contact");
+    const mine = markOf("borg_replied");
+    const turn = markOf("turn_completed");
 
     expect(contacts.map((contact) => contact.entityId)).toEqual([
       operator,
@@ -401,19 +413,19 @@ describe("ActivityRepository", () => {
     ]);
     // A reply that answered someone else in the owner's session is credited to that sender only.
     expect(contacts.find((contact) => contact.entityId === owner)).toMatchObject({
-      theirLastMessage: mark(300, ownerSessionId, owner),
-      myLastMessage: mark(310, ownerSessionId, owner),
+      theirLastMessage: theirs(300, ownerSessionId, owner),
+      myLastMessage: mine(310, ownerSessionId, owner),
     });
     expect(contacts.find((contact) => contact.entityId === operator)).toMatchObject({
-      theirLastMessage: mark(320, ownerSessionId, owner),
-      myLastMessage: mark(330, ownerSessionId, owner),
+      theirLastMessage: theirs(320, ownerSessionId, owner),
+      myLastMessage: mine(330, ownerSessionId, owner),
     });
     expect(contacts.find((contact) => contact.entityId === peer)).toEqual({
       entityId: peer,
       displayName: "Peer",
-      theirLastMessage: mark(120, dmSessionId, peer),
-      myLastMessage: mark(110, dmSessionId, peer),
-      myLaterTurnWithoutReply: mark(130, dmSessionId, peer),
+      theirLastMessage: theirs(120, dmSessionId, peer),
+      myLastMessage: mine(110, dmSessionId, peer),
+      myLaterTurnWithoutReply: turn(130, dmSessionId, peer),
       disclosureLabel: {
         disclosureClass: "self_private",
         originAudienceEntityIds: [peer],
@@ -423,26 +435,101 @@ describe("ActivityRepository", () => {
     });
     expect(contacts.find((contact) => contact.entityId === alice)).toMatchObject({
       displayName: "Alice",
-      theirLastMessage: mark(200, roomSessionId, room),
-      myLastMessage: mark(210, roomSessionId, room),
+      theirLastMessage: theirs(200, roomSessionId, room),
+      myLastMessage: mine(210, roomSessionId, room),
       myLaterTurnWithoutReply: null,
     });
     expect(contacts.find((contact) => contact.entityId === bob)).toMatchObject({
-      theirLastMessage: mark(220, roomSessionId, room),
+      theirLastMessage: theirs(220, roomSessionId, room),
       myLastMessage: null,
-      myLaterTurnWithoutReply: mark(230, roomSessionId, room),
+      myLaterTurnWithoutReply: turn(230, roomSessionId, room),
     });
     // The room is credited only with the message I started there, not with replies to its members.
     expect(contacts.find((contact) => contact.entityId === room)).toMatchObject({
       theirLastMessage: null,
-      myLastMessage: mark(240, roomSessionId, room),
+      myLastMessage: mine(240, roomSessionId, room),
       myLaterTurnWithoutReply: null,
     });
     expect(
       selectCounterpartLastContacts(
         repository.listCounterpartContactMarks({ untilMs: 1_000 }),
       ).find((contact) => contact.entityId === peer)?.theirLastMessage,
-    ).toEqual(mark(900, dmSessionId, peer));
+    ).toEqual(theirs(900, dmSessionId, peer));
+
+    db.close();
+  });
+
+  it("takes a contact mark's session and source record from the latest event in its group", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-activity-contact-sources-"));
+    tempDirs.push(tempDir);
+    const db = openDatabase(join(tempDir, "activity.db"), {
+      migrations: composeMigrations(activityMigrations, commitmentMigrations),
+    });
+    const clock = new FixedClock(10_000);
+    const entities = new EntityRepository({ db, clock });
+    const repository = new ActivityRepository({ db, clock, entityRepository: entities });
+    const self = entities.ensureSelf("Borg").id;
+    const silent = entities.resolve("Silent", { kind: "person" });
+    const answered = entities.resolve("Answered", { kind: "person" });
+    const record = (
+      kind: ActivityEventKind,
+      occurredAt: number,
+      audienceEntityId: typeof silent,
+      sessionId: SessionId,
+      sourceStreamEntryId: StreamEntryId,
+    ) =>
+      repository.record({
+        kind,
+        occurredAt,
+        sessionId,
+        turnId: `turn-${occurredAt}`,
+        speakerEntityId: null,
+        audienceEntityId,
+        participantEntityIds: [audienceEntityId, self],
+        sourceStreamEntryIds: [sourceStreamEntryId],
+      });
+    const event = (occurredAt: number) => ({
+      occurredAt,
+      sessionId: createSessionId(),
+      sourceStreamEntryId: createStreamEntryId(),
+    });
+    // Three turns in one group (same kind, participants and audience), each in its own session.
+    // The latest is written between the other two, so neither the first nor the last row written
+    // holds it.
+    const earliest = event(100);
+    const latest = event(300);
+    const middle = event(200);
+    const reply = event(400);
+
+    record("borg_replied", 50, silent, earliest.sessionId, createStreamEntryId());
+    for (const turn of [earliest, latest, middle]) {
+      record("turn_completed", turn.occurredAt, silent, turn.sessionId, turn.sourceStreamEntryId);
+    }
+    record("borg_replied", 400, answered, reply.sessionId, reply.sourceStreamEntryId);
+    record("turn_completed", 400, answered, reply.sessionId, reply.sourceStreamEntryId);
+
+    const marks = repository.listCounterpartContactMarks({ untilMs: 1_000 });
+    const latestTurn = {
+      occurredAt: latest.occurredAt,
+      sessionId: latest.sessionId,
+      audienceEntityId: silent,
+      sourceStreamEntryIds: [latest.sourceStreamEntryId],
+    };
+    const contacts = selectCounterpartLastContacts(marks);
+
+    expect(marks.find((marked) => marked.entityId === silent)?.lastTurn).toEqual(latestTurn);
+    expect(
+      contacts.find((contact) => contact.entityId === silent)?.myLaterTurnWithoutReply,
+    ).toEqual(latestTurn);
+    // A last turn that posted a reply is not a later turn without one, so it carries no record.
+    expect(contacts.find((contact) => contact.entityId === answered)).toMatchObject({
+      myLastMessage: {
+        occurredAt: reply.occurredAt,
+        sessionId: reply.sessionId,
+        sourceStreamEntryIds: [reply.sourceStreamEntryId],
+      },
+      myLaterTurnWithoutReply: null,
+    });
 
     db.close();
   });

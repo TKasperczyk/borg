@@ -201,12 +201,23 @@ function contactRow(
   return {
     entityId,
     displayName,
-    theirLastMessage: { occurredAt, sessionId, audienceEntityId: entityId },
-    myLastMessage: { occurredAt: occurredAt - 1_000, sessionId, audienceEntityId: entityId },
+    theirLastMessage: {
+      occurredAt,
+      sessionId,
+      audienceEntityId: entityId,
+      sourceStreamEntryIds: [createStreamEntryId()],
+    },
+    myLastMessage: {
+      occurredAt: occurredAt - 1_000,
+      sessionId,
+      audienceEntityId: entityId,
+      sourceStreamEntryIds: [createStreamEntryId()],
+    },
     myLaterTurnWithoutReply: {
       occurredAt: occurredAt + 1_000,
       sessionId,
       audienceEntityId: entityId,
+      sourceStreamEntryIds: [createStreamEntryId()],
     },
     disclosureLabel: selfPrivateMemoryDisclosureLabel([entityId]),
     ...overrides,
@@ -885,6 +896,13 @@ describe("compact planner context", () => {
       ...contacts[3]!,
       myLastMessage: { ...contacts[3]!.myLastMessage!, sessionId: otherSession },
     };
+    contacts[4] = {
+      ...contacts[4]!,
+      myLaterTurnWithoutReply: {
+        ...contacts[4]!.myLaterTurnWithoutReply!,
+        sourceStreamEntryIds: [],
+      },
+    };
     const block = taggedBlock(
       allSystemText(build(context({ counterpartLastContacts: contacts }))),
       "borg_planner_counterpart_last_contact",
@@ -894,19 +912,29 @@ describe("compact planner context", () => {
       .map((line) => line.trimStart())
       .filter((line) => line.startsWith("<contact_row "));
     const first = contacts[0]!;
+    const second = contacts[1]!;
     const minute = (occurredAt: number) => `${new Date(occurredAt).toISOString().slice(0, 16)}Z`;
 
     expect(block).toContain('rows_total="22" cap="20" omitted="2"');
     expect(rows.map((row) => / entity_id="([^"]+)"/.exec(row)?.[1])).toEqual(entities.slice(0, 20));
     expect(rows[0]).toBe(
-      `<contact_row entity_id="${first.entityId}" name="name 0" session="${first.theirLastMessage!.sessionId}" theirs_at="${minute(first.theirLastMessage!.occurredAt)}" mine_at="${minute(first.myLastMessage!.occurredAt)}" no_reply_turn_at="${minute(first.myLaterTurnWithoutReply!.occurredAt)}" dc="self_private" oa="${first.entityId}" pt="${first.entityId}" pub="none" />`,
+      `<contact_row entity_id="${first.entityId}" name="name 0" session="${first.theirLastMessage!.sessionId}" theirs_at="${minute(first.theirLastMessage!.occurredAt)}" mine_at="${minute(first.myLastMessage!.occurredAt)}" no_reply_turn_at="${minute(first.myLaterTurnWithoutReply!.occurredAt)}" no_reply_turn_record="${first.myLaterTurnWithoutReply!.sourceStreamEntryIds[0]}" dc="self_private" oa="${first.entityId}" pt="${first.entityId}" pub="none" />`,
     );
-    expect(rows[1]).not.toContain("no_reply_turn");
+    // A row without a no-reply turn renders as it did before records were carried.
+    expect(rows[1]).toBe(
+      `<contact_row entity_id="${second.entityId}" name="name 1" session="${second.theirLastMessage!.sessionId}" theirs_at="${minute(second.theirLastMessage!.occurredAt)}" mine_at="${minute(second.myLastMessage!.occurredAt)}" dc="self_private" oa="${second.entityId}" pt="${second.entityId}" pub="none" />`,
+    );
     expect(rows[2]).toContain('theirs_at="none" mine_at=');
     expect(rows[3]).not.toContain(" session=");
     expect(rows[3]).toContain(`mine_session="${otherSession}"`);
     expect(rows[3]).toContain(`theirs_session="${contacts[3]!.theirLastMessage!.sessionId}"`);
-    expect(block).toContain("<interpretation>");
+    expect(rows[4]).toContain(
+      `no_reply_turn_at="${minute(contacts[4]!.myLaterTurnWithoutReply!.occurredAt)}" dc=`,
+    );
+    expect(rows[4]).not.toContain("no_reply_turn_record");
+    expect(block).toContain(
+      "no_reply_turn_record is the stream record that ended that turn; tool.stream.get on it shows how the turn ended",
+    );
 
     const empty = taggedBlock(
       allSystemText(build(context())),

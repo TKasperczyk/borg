@@ -78,6 +78,7 @@ export type ActivityContactMark = {
   occurredAt: number;
   sessionId: SessionId;
   audienceEntityId: EntityId | null;
+  sourceStreamEntryIds: readonly StreamEntryId[];
 };
 
 export type ActivityCounterpartContactMarks = {
@@ -623,7 +624,9 @@ export class ActivityRepository {
    * one else (a message I started, or a one-to-one session whose audience is the sender), it is
    * credited to the session's audience. Rows are grouped by the stored participant array and
    * audience before the ids are split, so the scan returns one row per distinct pair rather than
-   * one per event. Ids resolve through entity merges; the self entity is never credited.
+   * one per event. Ids resolve through entity merges; the self entity is never credited. The
+   * session and source ids are bare columns: with MAX as the only min/max aggregate in the select,
+   * SQLite takes them from a row that holds the group's latest time.
    */
   listCounterpartContactMarks(input: { untilMs: number }): ActivityCounterpartContactMarks[] {
     const rows = this.db
@@ -635,7 +638,8 @@ export class ActivityRepository {
               ELSE e.participant_entity_ids END AS entity_ids,
             MAX(e.occurred_at) AS occurred_at,
             e.session_id,
-            e.audience_entity_id
+            e.audience_entity_id,
+            e.source_stream_entry_ids
           FROM activity_events e
           WHERE
             e.status = 'active'
@@ -657,6 +661,7 @@ export class ActivityRepository {
       occurred_at: number;
       session_id: string;
       audience_entity_id: string | null;
+      source_stream_entry_ids: string;
     }>;
     const markKey = {
       user_contact: "lastInbound",
@@ -676,6 +681,10 @@ export class ActivityRepository {
         occurredAt: Number(row.occurred_at),
         sessionId: row.session_id as SessionId,
         audienceEntityId: row.audience_entity_id as EntityId | null,
+        sourceStreamEntryIds: parseStreamEntryIds(
+          row.source_stream_entry_ids,
+          "source_stream_entry_ids",
+        ),
       });
 
       const named = uniqueEntityIds(
