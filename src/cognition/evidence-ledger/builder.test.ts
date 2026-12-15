@@ -2479,15 +2479,10 @@ describe("EvidenceLedgerBuilder", () => {
     ).toBeDefined();
   });
 
-  it("renders a suppression record's transcript row the same with and without its stored decision_rationale", async () => {
+  it("shows only the length of a suppression record's stored decision_rationale on its transcript row", async () => {
     const rationale = "Rozmowa sama się domknęła, więc nic nie dopisuję.";
-    const suppression = {
-      reason: "finalizer_no_output",
-      turn_id: "turn-synthetic-silent",
-      no_output_categories: ["closure"],
-      primary_no_output_reason: "closure",
-    };
-    const renderWith = async (content: Record<string, unknown>) => {
+    const lengthMarker = `,"decision_rationale_chars":${rationale.length}`;
+    const renderWith = async (rationaleField: { decision_rationale?: string }) => {
       const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
       tempDirs.push(tempDir);
       const writer = new StreamWriter({
@@ -2499,7 +2494,14 @@ describe("EvidenceLedgerBuilder", () => {
       const record = await writer.append({
         kind: "agent_suppressed",
         turn_id: "turn-synthetic-silent",
-        content: { ...content, user_entry_id: userEntry.id },
+        content: {
+          reason: "finalizer_no_output",
+          turn_id: "turn-synthetic-silent",
+          user_entry_id: userEntry.id,
+          no_output_categories: ["closure"],
+          primary_no_output_reason: "closure",
+          ...rationaleField,
+        },
       });
       writer.close();
       const builder = new EvidenceLedgerBuilder({
@@ -2529,18 +2531,32 @@ describe("EvidenceLedgerBuilder", () => {
       const row = ledger.sections
         .find((section) => section.id === "current_session_transcript")
         ?.entries.find((entry) => entry.id === `current_session_stream:${record.id}`);
+      const withoutIds = (text: string) =>
+        text.replaceAll(record.id, "<record>").replaceAll(userEntry.id, "<user>");
 
       expect(row).toMatchObject({ actor: "assistant", state: "suppressed" });
-      return (renderEvidenceLedger(ledger) ?? "")
-        .replaceAll(record.id, "<record>")
-        .replaceAll(userEntry.id, "<user>");
+      return {
+        stored: withoutIds(JSON.stringify(record.content)),
+        row: withoutIds(row?.text ?? ""),
+        rendered: withoutIds(renderEvidenceLedger(ledger) ?? ""),
+      };
     };
 
-    const withRationale = await renderWith({ ...suppression, decision_rationale: rationale });
+    const withRationale = await renderWith({ decision_rationale: rationale });
+    const withoutRationale = await renderWith({});
 
-    expect(withRationale).toEqual(await renderWith(suppression));
-    expect(withRationale).toContain("finalizer_no_output");
-    expect(withRationale).not.toContain(rationale);
+    expect(withoutRationale.row).toBe(withoutRationale.stored);
+    expect(withRationale.row).toBe(withoutRationale.row.replace(/\}$/, `${lengthMarker}}`));
+    // The section's token estimate counts the marker; nothing else on the page moves.
+    const withoutTokenEstimates = (text: string) =>
+      text.replaceAll(/estimated_tokens=\d+/g, "estimated_tokens=<n>");
+    expect(withoutTokenEstimates(withRationale.rendered)).toBe(
+      withoutTokenEstimates(
+        withoutRationale.rendered.replace(withoutRationale.row, withRationale.row),
+      ),
+    );
+    expect(withRationale.rendered).toContain(lengthMarker.slice(1));
+    expect(withRationale.rendered).not.toContain(rationale);
   });
 
   it("renders open cross-scope commitment reviews as labeled contested cognition evidence", async () => {

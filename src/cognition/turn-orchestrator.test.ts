@@ -9906,9 +9906,20 @@ describe("TurnOrchestrator no-output decision rationale", () => {
       const extraction = nextCalls.find((request) => request.budget === "episodic-extraction");
       expect(JSON.stringify(extraction)).toContain(FOLLOW_UP_MESSAGE);
 
-      // The next turn's closing step sees the earlier silence by its reason code; no call after the
-      // silent turn carries the stored reason, the reflector's and the extractors' included.
-      expect(JSON.stringify(finalizerRequests(nextCalls)[0])).toContain("finalizer_no_output");
+      // The next turn's closing page shows the silent turn's row with its reason code and the length
+      // of its stored reason; no call after the silent turn carries the reason itself, the
+      // reflector's and the extractors' included.
+      const closingStep = finalizerRequests(nextCalls)[0];
+      const closingPage = [systemText(closingStep), ...requestTextMessages(closingStep)].join("\n");
+      const silentRowStart = closingPage.indexOf(`id=current_session_stream:${record!.id}`);
+      const silentRowEnd = closingPage.indexOf("\n- id=", silentRowStart);
+      const silentRow = closingPage.slice(
+        silentRowStart,
+        silentRowEnd === -1 ? undefined : silentRowEnd,
+      );
+      expect(silentRowStart).toBeGreaterThan(-1);
+      expect(silentRow).toContain('"reason":"finalizer_no_output"');
+      expect(silentRow).toContain(`"decision_rationale_chars":${NO_OUTPUT_REASON.length}`);
       expect(nextCalls.map((request) => request.budget)).toEqual(
         expect.arrayContaining(["generation-gate", "reflection", "episodic-extraction"]),
       );

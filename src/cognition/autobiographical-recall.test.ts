@@ -631,8 +631,9 @@ describe("AutobiographicalRecallService", () => {
     ]);
   });
 
-  it("renders a silence the same with and without its stored decision_rationale", async () => {
+  it("shows only the length of a silence's stored decision_rationale in recall", async () => {
     const rationale = "Rozmowa sama się domknęła, więc nic nie dopisuję.";
+    const lengthMarker = `,"decision_rationale_chars":${rationale.length}`;
     const sessionId = createSessionId();
     const suppression = {
       reason: "finalizer_no_output",
@@ -671,20 +672,39 @@ describe("AutobiographicalRecallService", () => {
         sessionAudienceRole: "operator",
         perceptionMode: "reflective",
       });
-      const withoutRecordId = (value: unknown) =>
-        JSON.stringify(value).replaceAll(record.id, "<record>");
+      const withoutRecordId = (text: string) => text.replaceAll(record.id, "<record>");
 
       expect(result?.evidence.map((item) => item.kind)).toEqual(["silence_decision"]);
       return {
-        recall: withoutRecordId(result),
+        recall: JSON.parse(withoutRecordId(JSON.stringify(result))) as AutobiographicalRecallResult,
         rendered: withoutRecordId(renderSection(autobiographicalSection(result!))),
       };
     };
+    const silenceText = (recall: AutobiographicalRecallResult) => recall.evidence[0]?.text ?? "";
 
     const withRationale = await recallWith({ ...suppression, decision_rationale: rationale });
+    const withoutRationale = await recallWith(suppression);
 
-    expect(withRationale).toEqual(await recallWith(suppression));
-    expect(withRationale.rendered).toContain("finalizer_no_output");
+    expect(
+      silenceText(withoutRationale.recall).endsWith(`content=${JSON.stringify(suppression)}`),
+    ).toBe(true);
+    expect(silenceText(withRationale.recall)).toBe(
+      silenceText(withoutRationale.recall).replace(/\}$/, `${lengthMarker}}`),
+    );
+    expect({
+      ...withRationale.recall,
+      evidence: withRationale.recall.evidence.map((item) => ({
+        ...item,
+        text: item.text.replace(lengthMarker, ""),
+      })),
+    }).toEqual(withoutRationale.recall);
+    expect(withRationale.rendered).toBe(
+      withoutRationale.rendered.replace(
+        silenceText(withoutRationale.recall),
+        silenceText(withRationale.recall),
+      ),
+    );
+    expect(withRationale.rendered).toContain(lengthMarker.slice(1));
     expect(JSON.stringify(withRationale)).not.toContain(rationale);
   });
 

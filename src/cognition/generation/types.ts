@@ -111,20 +111,26 @@ export function markerReason(entry: StreamEntry): string {
   return "unknown";
 }
 
-// A stream entry's content for a prompt that renders the whole object. A suppression record's
-// decision_rationale is left out and every other entry and key is unchanged: the entity reads
-// that rationale through the stream record tools, not in its standing context.
-export function contentWithoutDecisionRationale(entry: StreamEntry): unknown {
+// A stream entry's content for a prompt that renders the whole object. On a suppression record
+// that carries a decision_rationale, that key becomes decision_rationale_chars (the text's length)
+// in the same position; every other entry and key is unchanged. The text stays on the record and
+// is read with the stream record tools; rows show only that it exists and how long it is.
+export function contentWithDecisionRationaleChars(entry: StreamEntry): unknown {
   if (
     entry.kind !== "agent_suppressed" ||
     !isPlainRecord(entry.content) ||
-    !("decision_rationale" in entry.content)
+    typeof entry.content.decision_rationale !== "string"
   ) {
     return entry.content;
   }
 
-  const { decision_rationale: _readableById, ...content } = entry.content;
-  return content;
+  return Object.fromEntries(
+    Object.entries(entry.content).map(([key, value]) =>
+      key === "decision_rationale" && typeof value === "string"
+        ? ["decision_rationale_chars", value.length]
+        : [key, value],
+    ),
+  );
 }
 
 export const NATURAL_SILENCE_SUPPRESSION_REASONS = [
