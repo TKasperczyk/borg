@@ -10,8 +10,8 @@ exports[`stage-one prompt equivalence to dev b480dee9 > belief review: ordinary 
 
 exports[`stage-one prompt equivalence to dev b480dee9 > extractor: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
-  "after": 6884,
-  "before": 6630,
+  "after": 7142,
+  "before": 6888,
   "delta": 254,
 }
 `;

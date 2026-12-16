@@ -9858,7 +9858,7 @@ describe("TurnOrchestrator no-output decision rationale", () => {
     }
   });
 
-  it("keeps the stored reason out of the next turn's model calls, cross-session recall and episode extraction", async () => {
+  it("keeps the stored reason out of the next turn's model calls and cross-session recall, and gives it to episode extraction only as private reasoning", async () => {
     const { borg, llm } = await openBorg(
       [createEmitNoOutputResponse(NO_OUTPUT_REASON), createEmitAnswerResponse(REPLY)],
       { configOverrides: { generation: { evidenceLedger: { enabled: true } } } },
@@ -9903,12 +9903,30 @@ describe("TurnOrchestrator no-output decision rationale", () => {
 
       await borg.episodic.extract({ session: sessionId, bypassSalienceGate: true });
       const nextCalls = llm.requests.slice(callsBeforeNextTurn);
-      const extraction = nextCalls.find((request) => request.budget === "episodic-extraction");
-      expect(JSON.stringify(extraction)).toContain(FOLLOW_UP_MESSAGE);
+      const isExtraction = (request: LLMCompleteOptions) =>
+        request.budget === "episodic-extraction";
+      const extractionPrompt = requestTextMessages(nextCalls.find(isExtraction)).join("\n");
+      expect(extractionPrompt).toContain(FOLLOW_UP_MESSAGE);
+
+      // Episode extraction gets the silent turn's message with the stored reason on that message's
+      // own line, under a key that marks it as private reasoning that was never sent.
+      const silentMessageId = (record!.content as { user_entry_id: string }).user_entry_id;
+      const silentMessageLine = extractionPrompt
+        .split("\n")
+        .find((line) => line.startsWith(`{"id":"${silentMessageId}"`));
+      expect(JSON.parse(silentMessageLine!)).toMatchObject({
+        kind: "user_msg",
+        content: USER_MESSAGE,
+        your_chosen_silence: {
+          message_ids: [silentMessageId],
+          your_private_reasoning_never_sent: NO_OUTPUT_REASON,
+        },
+      });
+      const privateReasoningField = `"your_private_reasoning_never_sent":${JSON.stringify(NO_OUTPUT_REASON)}`;
 
       // The next turn's closing page shows the silent turn's row with its reason code and the length
       // of its stored reason; no call after the silent turn carries the reason itself, the
-      // reflector's and the extractors' included.
+      // reflector's included, except episode extraction under the private-reasoning key.
       const closingStep = finalizerRequests(nextCalls)[0];
       const closingPage = [systemText(closingStep), ...requestTextMessages(closingStep)].join("\n");
       const silentRowStart = closingPage.indexOf(`id=current_session_stream:${record!.id}`);
@@ -9924,7 +9942,10 @@ describe("TurnOrchestrator no-output decision rationale", () => {
         expect.arrayContaining(["generation-gate", "reflection", "episodic-extraction"]),
       );
       for (const request of nextCalls) {
-        expect(JSON.stringify(request)).not.toContain(NO_OUTPUT_REASON);
+        const text = isExtraction(request)
+          ? requestTextMessages(request).join("\n").replaceAll(privateReasoningField, "")
+          : JSON.stringify(request);
+        expect(text).not.toContain(NO_OUTPUT_REASON);
       }
     } finally {
       await borg.close();

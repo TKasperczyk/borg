@@ -2953,6 +2953,171 @@ describe("episodic extractor", () => {
     expect(llm.requests).toHaveLength(0);
   });
 
+  describe("a turn that ended in a silence the entity chose", () => {
+    const rationale = "Nie ma w tym nic nowego, więc nie odpowiadam.";
+    const guidance = [
+      "Credit each such incoming message to its sender. An episode that covers it says you read it and the turn ended without a reply because you chose that. It must not read as a reply, an acknowledgment, or anything you said.",
+      "your_private_reasoning_never_sent is your own private reasoning for that choice and was never sent to anyone. Do not quote it, and do not turn it into a claim that you said something to the sender.",
+      "Keep that reasoning out of the sender's facts: it is your judgment about whether to reply, not something the sender said, did, or is.",
+    ];
+
+    function extractorFor(
+      harness: Awaited<ReturnType<typeof createRelationalExtractorHarness>>,
+      llm: FakeLLMClient,
+    ) {
+      return new EpisodicExtractor({
+        dataDir: harness.tempDir,
+        episodicRepository: harness.repo,
+        embeddingClient: new TitleEmbeddingClient(),
+        llmClient: llm,
+        model: "claude-haiku",
+        entityRepository: harness.entityRepository,
+        relationalSlotRepository: harness.relationalSlotRepository,
+        clock: harness.clock,
+      });
+    }
+
+    function promptOf(llm: FakeLLMClient): string {
+      return String(llm.requests[0]?.messages[0]?.content ?? "");
+    }
+
+    function chunkLineFor(prompt: string, entryId: string): Record<string, unknown> {
+      const line = prompt
+        .split("\n")
+        .find((candidate) => candidate.startsWith(`{"id":"${entryId}"`));
+
+      expect(line).toBeDefined();
+      return JSON.parse(line!) as Record<string, unknown>;
+    }
+
+    it("extracts the message and gives the model the stored reason as private reasoning", async () => {
+      const harness = await createRelationalExtractorHarness();
+      const sender = harness.entityRepository.resolve("Ola Wiśniewska", {
+        kind: "person",
+        provenance: "transport_sender",
+      });
+      const user = await harness.writer.append({
+        kind: "user_msg",
+        content: "Wysyłam ci jeszcze raz ten sam link.",
+        sender_entity_id: sender,
+      });
+      harness.clock.advance(1);
+      const silence = await harness.writer.append({
+        kind: "agent_suppressed",
+        content: {
+          reason: "finalizer_no_output",
+          user_entry_id: user.id,
+          decision_rationale: rationale,
+        },
+      });
+      const llm = new FakeLLMClient({
+        responses: [
+          createEpisodeToolResponse([
+            {
+              title: "Ponownie wysłany link",
+              narrative:
+                "Ola Wiśniewska wysłała mi ponownie ten sam link. Przeczytałem to i postanowiłem nie odpowiadać.",
+              source_stream_ids: [user.id],
+              participants: ["Ola Wiśniewska"],
+              tags: ["silence"],
+              confidence: 0.8,
+              significance: 0.3,
+            },
+          ]),
+        ],
+      });
+
+      await expect(extractorFor(harness, llm).extractFromStream()).resolves.toEqual({
+        inserted: 1,
+        updated: 0,
+        skipped: 0,
+      });
+
+      const prompt = promptOf(llm);
+      expect(chunkLineFor(prompt, user.id)).toMatchObject({
+        kind: "user_msg",
+        sender_display_name: "Ola Wiśniewska",
+        content: "Wysyłam ci jeszcze raz ten sam link.",
+        your_chosen_silence: {
+          timestamp: silence.timestamp,
+          message_ids: [user.id],
+          your_private_reasoning_never_sent: rationale,
+        },
+      });
+      expect(prompt).not.toContain(silence.id);
+      for (const line of guidance) {
+        expect(prompt).toContain(line);
+      }
+      expect((await harness.repo.listAll()).map((episode) => episode.source_stream_ids)).toEqual([
+        [user.id],
+      ]);
+    });
+
+    it("keeps out a message named only by a silence without a stored reason in the same pass", async () => {
+      const harness = await createRelationalExtractorHarness();
+      const gated = await harness.writer.append({ kind: "user_msg", content: "No." });
+      harness.clock.advance(1);
+      await harness.writer.append({
+        kind: "agent_suppressed",
+        content: { reason: "generation_gate", user_entry_id: gated.id },
+      });
+      harness.clock.advance(1);
+      const chosen = await harness.writer.append({
+        kind: "user_msg",
+        content: "Wysyłam ci jeszcze raz ten sam link.",
+      });
+      harness.clock.advance(1);
+      await harness.writer.append({
+        kind: "agent_suppressed",
+        content: {
+          reason: "finalizer_no_output",
+          user_entry_id: chosen.id,
+          decision_rationale: rationale,
+        },
+      });
+      const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+
+      await extractorFor(harness, llm).extractFromStream();
+
+      const prompt = promptOf(llm);
+      expect(llm.requests).toHaveLength(1);
+      expect(prompt).not.toContain(gated.id);
+      expect(prompt).not.toContain('"content":"No."');
+      expect(chunkLineFor(prompt, chosen.id)).toMatchObject({
+        your_chosen_silence: {
+          message_ids: [chosen.id],
+          your_private_reasoning_never_sent: rationale,
+        },
+      });
+    });
+
+    it("shows a silence over several messages once, on the last message it names", async () => {
+      const harness = await createRelationalExtractorHarness();
+      const first = await harness.writer.append({ kind: "user_msg", content: "Pierwsza." });
+      harness.clock.advance(1);
+      const second = await harness.writer.append({ kind: "user_msg", content: "Druga." });
+      harness.clock.advance(1);
+      await harness.writer.append({
+        kind: "agent_suppressed",
+        content: {
+          reason: "finalizer_no_output",
+          user_entry_ids: [first.id, second.id],
+          decision_rationale: rationale,
+        },
+      });
+      const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+
+      await extractorFor(harness, llm).extractFromStream();
+
+      const prompt = promptOf(llm);
+      expect(chunkLineFor(prompt, first.id)).not.toHaveProperty("your_chosen_silence");
+      expect(chunkLineFor(prompt, second.id)).toMatchObject({
+        your_chosen_silence: { message_ids: [first.id, second.id] },
+      });
+      expect(prompt.split(rationale)).toHaveLength(2);
+    });
+  });
+
   it("skips an interior-only turn but extracts an agent-only turn", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
     const clock = new ManualClock(1_000);
