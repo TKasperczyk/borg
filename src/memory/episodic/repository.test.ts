@@ -1605,7 +1605,7 @@ describe("episodic repository", () => {
     expect(cognition.map((candidate) => candidate.episode.id)).toEqual([singleVenue.id]);
   });
 
-  it("orders time candidates by interval IoU, then update time and descending id", async () => {
+  it("orders time candidates by interval IoU, then event end and descending id", async () => {
     const harness = await createHarness();
     closers.push(harness.close);
     const now = harness.clock.now();
@@ -1783,17 +1783,17 @@ describe("episodic repository", () => {
     { start: Number.NEGATIVE_INFINITY, end: 1_000 },
     { start: 0, end: Number.POSITIVE_INFINITY },
     { start: Number.NEGATIVE_INFINITY, end: Number.POSITIVE_INFINITY },
-  ])("retains update ordering for unbounded time windows: %j", async (range) => {
+  ])("orders unbounded time windows by event end, not by write time: %j", async (range) => {
     const harness = await createHarness();
     closers.push(harness.close);
     const now = harness.clock.now();
     const exact = createEpisode(createEpisodeId(), now, {
       end_time: now + 1_000,
+      updated_at: now + 1,
       source_stream_ids: [createStreamEntryId()],
     });
     const newer = createEpisode(createEpisodeId(), now, {
       end_time: now + 2_000,
-      updated_at: now + 1,
       source_stream_ids: [createStreamEntryId()],
     });
     await harness.repo.createEpisode(exact);

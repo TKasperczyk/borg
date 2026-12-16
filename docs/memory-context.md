@@ -987,7 +987,7 @@ retrieval pass); the sidecar uses it in two ways:
   limit can still be promoted by the planner cue. Non-recall sections do not run that search.
 
 Measured limit worth knowing (2026-09-05, production bank): the pipeline's `time` lane lists in-window
-episodes by `updated_at` descending with a budget of `max(2 × limit, 8)`, so on a day with 98 episodes
+episodes by event end descending (by `updated_at` when this was measured) with a budget of `max(2 × limit, 8)`, so on a day with 98 episodes
 a topical "wczoraj" episode outside the newest twenty is never fetched by any lane, under an explicit
 `time_range` and under a planner cue alike. Making that lane topical (window filter plus similarity to
 the resolved query) is the next retrieval change; the ordering parity above cannot surface an episode

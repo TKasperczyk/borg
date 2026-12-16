@@ -184,9 +184,10 @@ export const episodicMigrations = [
   {
     id: 5,
     name: "episode_recent_by_event_end",
+    // idx_episode_index_recent stays: the build before this one forces it by name, so that build
+    // still runs against a migrated bank.
     up: (db) => {
       db.exec(`
-        DROP INDEX IF EXISTS idx_episode_index_recent;
         DROP INDEX IF EXISTS idx_episode_index_time_end;
         CREATE INDEX idx_episode_index_time_end
           ON episode_index (end_time DESC, episode_id DESC)
