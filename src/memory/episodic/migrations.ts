@@ -181,4 +181,17 @@ export const episodicMigrations = [
       db.exec("DELETE FROM episode_index_metadata WHERE key = 'lance_backfilled_at'");
     },
   },
+  {
+    id: 5,
+    name: "episode_recent_by_event_end",
+    up: (db) => {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_episode_index_recent;
+        DROP INDEX IF EXISTS idx_episode_index_time_end;
+        CREATE INDEX idx_episode_index_time_end
+          ON episode_index (end_time DESC, episode_id DESC)
+          WHERE archived = 0;
+      `);
+    },
+  },
 ] as const satisfies readonly Migration[];

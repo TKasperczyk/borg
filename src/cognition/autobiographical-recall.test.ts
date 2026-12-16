@@ -14,7 +14,7 @@ import type {
   SelfDecisionRepository,
 } from "../memory/self-decisions/index.js";
 import { createWorkingMemory } from "../memory/working/index.js";
-import { createEpisodeFixture } from "../offline/test-support.js";
+import { createEpisodeFixture, createOfflineTestHarness } from "../offline/test-support.js";
 import { selfPrivateMemoryDisclosureLabel } from "../retrieval/index.js";
 import type { SessionRecord } from "../sessions/index.js";
 import { StreamReader, StreamWriter } from "../stream/index.js";
@@ -35,6 +35,7 @@ import {
 import {
   AutobiographicalRecallService,
   type AutobiographicalRecallEvidenceItem,
+  type AutobiographicalRecallInput,
   type AutobiographicalRecallResult,
 } from "./autobiographical-recall.js";
 import { EvidenceLedgerBuilder } from "./evidence-ledger/builder.js";
@@ -297,6 +298,53 @@ describe("AutobiographicalRecallService", () => {
       expect(renderSection(autobiographicalSection(result!))).toContain(expected);
     },
   );
+  it("keeps recent autobiographical episodes when late writes fill the fetch budget", async () => {
+    const clock = new FixedClock(NOW_MS);
+    const { episodicRepository, cleanup } = await createOfflineTestHarness({ clock });
+    const sourceCap = 2;
+    const secondMs = 1_000;
+    const service = new AutobiographicalRecallService({ clock, episodicRepository, sourceCap });
+    const input: AutobiographicalRecallInput = {
+      sessionId: createSessionId(),
+      temporalCue: null,
+      isSelfAudience: true,
+      sessionAudienceRole: "operator",
+      perceptionMode: "reflective",
+    };
+
+    try {
+      const recent = Array.from({ length: sourceCap }, (_, index) =>
+        createEpisodeFixture({ created_at: NOW_MS - (index + 1) * secondMs }),
+      );
+      for (const episode of recent) {
+        await episodicRepository.createEpisode(episode);
+      }
+      const before = await service.recall(input);
+
+      for (let index = 0; index < sourceCap * 3; index += 1) {
+        const endTime = (index + 1) * secondMs;
+        await episodicRepository.createEpisode(
+          createEpisodeFixture({
+            start_time: endTime - secondMs,
+            end_time: endTime,
+            created_at: NOW_MS,
+          }),
+        );
+      }
+      const after = await service.recall(input);
+
+      const expectedIds = recent.map(({ id }) => id);
+      expect(before?.evidence.flatMap(({ sourceEpisodeIds }) => sourceEpisodeIds)).toEqual(
+        expectedIds,
+      );
+      expect(after?.evidence.flatMap(({ sourceEpisodeIds }) => sourceEpisodeIds)).toEqual(
+        expectedIds,
+      );
+    } finally {
+      await cleanup();
+    }
+  });
+
   // DELIBERATE: autobiographical recall is a second, independent path that puts an episode into the
   // turn prompt. It reads through listRecentForCognition and records nothing, while the retrieval
   // pipeline's projection loop is the only caller of recordRetrieval. So retrieval_count/last_retrieved

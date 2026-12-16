@@ -952,9 +952,9 @@ describe("episodic repository", () => {
       harness,
       `
         SELECT episode_id
-        FROM episode_index INDEXED BY idx_episode_index_recent
+        FROM episode_index INDEXED BY idx_episode_index_time_end
         WHERE archived = 0
-        ORDER BY updated_at DESC, episode_id DESC
+        ORDER BY end_time DESC, episode_id DESC
         LIMIT 5
       `,
     );
@@ -1000,7 +1000,8 @@ describe("episodic repository", () => {
       "atlas",
     );
 
-    expect(recentPlan).toContain("idx_episode_index_recent");
+    expect(recentPlan).toContain("idx_episode_index_time_end");
+    expect(recentPlan).not.toContain("TEMP B-TREE");
     expect(audiencePlan).toContain("idx_episode_index_audience_recent");
     expect(heatPlan).toContain("idx_episode_index_heat");
     expect(participantPlan).toContain("idx_episode_participants_term");
@@ -1066,6 +1067,63 @@ describe("episodic repository", () => {
     expect(participantOrTag[0]?.episode.id).toBe(entity.id);
     expect(hottest[0]?.episode.id).toBe(hot.id);
     expect(visibleSpy).not.toHaveBeenCalled();
+  });
+
+  it("caps episodic reads by event end and breaks equal event times by ID", async () => {
+    const { repo, clock, close } = await createHarness();
+    closers.push(close);
+    const audienceEntityId = createEntityId();
+    const term = "Atlas";
+    const now = clock.now();
+    const recentEnd = now - 5_000;
+    const lateEnd = now - 60_000;
+    const durationMs = 1_000;
+    const newest = "ep_bbbbbbbbbbbbbbbb";
+    const tied = "ep_aaaaaaaaaaaaaaaa";
+    const late = "ep_cccccccccccccccc";
+
+    for (const [id, writtenAt, eventEnd] of [
+      [newest, recentEnd, recentEnd],
+      [tied, recentEnd + durationMs, recentEnd],
+      [late, now, lateEnd],
+    ] as const) {
+      await repo.createEpisode(
+        createEpisode(id, writtenAt, {
+          start_time: eventEnd - durationMs,
+          end_time: eventEnd,
+          title: term,
+          tags: [term],
+          audience_entity_id: audienceEntityId,
+          shared: false,
+          source_stream_ids: [createStreamEntryId()],
+        }),
+      );
+    }
+
+    const cognition = { limit: 2 };
+    const disclosure = { ...cognition, audienceEntityId };
+    const terms = [term];
+    const reads = {
+      cognitionRecent: await repo.listRecentForCognition(cognition),
+      disclosureRecent: await repo.listRecentForDisclosure(disclosure),
+      audienceRecent: await repo.listByAudience(audienceEntityId, {
+        ...cognition,
+        orderBy: "recent",
+      }),
+      participantOrTag: await repo.recallByParticipantsOrTagsForCognition(terms, cognition),
+      lexical: await repo.searchByLexicalTermsForDisclosure(terms, disclosure),
+      // These equal-duration episodes all fit inside the window and tie on interval overlap.
+      timeRange: await repo.recallByTimeRangeForCognition(
+        { start: lateEnd - durationMs, end: now },
+        cognition,
+      ),
+    };
+    for (const [lane, results] of Object.entries(reads)) {
+      expect(
+        results.map(({ episode }) => episode.id),
+        lane,
+      ).toEqual([newest, tied]);
+    }
   });
 
   it("tokenizes lexical terms without LIKE wildcards and requires both short-token boundaries", async () => {

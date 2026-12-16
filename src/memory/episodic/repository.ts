@@ -95,13 +95,12 @@ type CursorPayload = {
   id: string;
 };
 
-type IndexedEpisodeOrder = "recent" | "heat";
+type IndexedEpisodeOrder = keyof typeof INDEXED_EPISODE_ORDER;
 type EpisodeSearchVisibilityMode = "cognition" | "disclosure";
 
-type IndexedVisibilityBranch = {
-  where: string;
+type IndexedEpisodeFilter = {
+  sql: string;
   params: unknown[];
-  indexName: string;
 };
 
 type IndexedEpisodeIdRow = {
@@ -169,6 +168,14 @@ export const HOT_LANE_RETRIEVAL_CANDIDATE_MULTIPLIER = 5;
 
 const DEFAULT_LIST_LIMIT = 20;
 const DEFAULT_SEARCH_LIMIT = 10;
+const RECENT_EPISODE_ORDER_SQL = "end_time DESC, episode_id DESC";
+const INDEXED_EPISODE_ORDER = {
+  recent: { indexName: "idx_episode_index_time_end", orderBy: RECENT_EPISODE_ORDER_SQL },
+  heat: {
+    indexName: "idx_episode_index_heat",
+    orderBy: "heat_score DESC, updated_at DESC, episode_id DESC",
+  },
+};
 const EPISODE_INDEX_BACKFILLED_KEY = "lance_backfilled_at";
 const EPISODE_STATS_PATCH_COLUMNS = {
   retrieval_count: "retrieval_count",
@@ -835,10 +842,7 @@ export class EpisodicRepository {
   private buildIndexedVisibilityWhereClause(
     capability: ViewerCapability,
     alias: string,
-  ): {
-    sql: string;
-    params: unknown[];
-  } {
+  ): IndexedEpisodeFilter {
     capability = this.project(capability);
     switch (capability.kind) {
       case "unrestricted":
@@ -934,24 +938,6 @@ export class EpisodicRepository {
 
   isEpisodeEffectivelyVisible(episodeId: EpisodeId): boolean {
     return this.queryEffectivelyVisibleEpisodeIdSet([episodeId]).has(episodeId);
-  }
-
-  private buildIndexedVisibilityBranches(
-    capability: ViewerCapability,
-    order: IndexedEpisodeOrder,
-  ): IndexedVisibilityBranch[] {
-    const globalIndexName =
-      order === "heat" ? "idx_episode_index_heat" : "idx_episode_index_recent";
-    const visibility = this.buildIndexedVisibilityWhereClause(capability, "episode_index");
-    const effectiveVisibility = this.buildEffectiveVisibilityWhereClause("episode_index");
-
-    return [
-      {
-        where: `${effectiveVisibility} AND ${visibility.sql}`,
-        params: visibility.params,
-        indexName: globalIndexName,
-      },
-    ];
   }
 
   private async listEpisodesWhere(where: string | undefined): Promise<Episode[]> {
@@ -1150,60 +1136,34 @@ export class EpisodicRepository {
     order: IndexedEpisodeOrder,
     limit: number,
   ): EpisodeId[] {
-    const branches = this.buildIndexedVisibilityBranches(
+    const visibility = this.buildIndexedVisibilityWhereClause(
       resolveViewerCapability(this.project(options)),
-      order,
+      "ei",
     );
-    const orderBy =
-      order === "heat"
-        ? "heat_score DESC, updated_at DESC, episode_id DESC"
-        : "updated_at DESC, episode_id DESC";
-    const branchSql = branches.map(
-      (branch) => `
-        SELECT episode_id, updated_at, heat_score
-        FROM (
-          SELECT episode_id, updated_at, heat_score
-          FROM episode_index INDEXED BY ${branch.indexName}
-          WHERE ${branch.where}
-          ORDER BY ${orderBy}
-          LIMIT ?
-        )
-      `,
-    );
-    const params = branches.flatMap((branch) => [...branch.params, limit]);
-    const rows = this.db
-      .prepare(
-        `
-          SELECT episode_id
-          FROM (
-            ${branchSql.join("\nUNION\n")}
-          )
-          ORDER BY ${orderBy}
-          LIMIT ?
-        `,
-      )
-      .all(...params, limit) as IndexedEpisodeIdRow[];
-
-    return rows.map((row) => parseEpisodeId(row.episode_id));
+    return this.queryIndexedEpisodeIds(order, limit, visibility);
   }
 
-  private queryAllIndexedEpisodeIds(order: IndexedEpisodeOrder, limit: number): EpisodeId[] {
-    const orderBy =
-      order === "heat"
-        ? "heat_score DESC, updated_at DESC, episode_id DESC"
-        : "updated_at DESC, episode_id DESC";
-    const indexName = order === "heat" ? "idx_episode_index_heat" : "idx_episode_index_recent";
+  private queryIndexedEpisodeIds(
+    order: IndexedEpisodeOrder,
+    limit: number,
+    filter?: IndexedEpisodeFilter,
+  ): EpisodeId[] {
+    const { indexName, orderBy } = INDEXED_EPISODE_ORDER[order];
+    const clauses = [this.buildEffectiveVisibilityWhereClause("ei")];
+    if (filter !== undefined) {
+      clauses.push(filter.sql);
+    }
     const rows = this.db
       .prepare(
         `
           SELECT episode_id
-          FROM episode_index INDEXED BY ${indexName}
-          WHERE ${this.buildEffectiveVisibilityWhereClause("episode_index")}
+          FROM episode_index AS ei INDEXED BY ${indexName}
+          WHERE ${clauses.join(" AND ")}
           ORDER BY ${orderBy}
           LIMIT ?
         `,
       )
-      .all(limit) as IndexedEpisodeIdRow[];
+      .all(...(filter?.params ?? []), limit) as IndexedEpisodeIdRow[];
 
     return rows.map((row) => parseEpisodeId(row.episode_id));
   }
@@ -2216,7 +2176,7 @@ export class EpisodicRepository {
           SELECT ei.episode_id
           FROM episode_index AS ei INDEXED BY idx_episode_index_time_start
           WHERE ${clauses.join(" AND ")}
-          ORDER BY ${timeOrder} ei.updated_at DESC, ei.episode_id DESC
+          ORDER BY ${timeOrder} ${RECENT_EPISODE_ORDER_SQL}
           LIMIT ?
         `,
       )
@@ -2229,32 +2189,18 @@ export class EpisodicRepository {
     audienceEntityId: EntityId,
     options: {
       limit?: number;
-      orderBy: "recent" | "heat";
+      orderBy: IndexedEpisodeOrder;
     },
   ): Promise<EpisodeSearchCandidate[]> {
     const limit = assertPositiveLimit(options.limit ?? DEFAULT_SEARCH_LIMIT, "List limit");
     await this.ensureEpisodeIndexBackfilled();
 
-    const orderBy =
-      options.orderBy === "heat"
-        ? "heat_score DESC, updated_at DESC, episode_id DESC"
-        : "updated_at DESC, episode_id DESC";
-    const indexName =
-      options.orderBy === "heat" ? "idx_episode_index_heat" : "idx_episode_index_recent";
-    const rows = this.db
-      .prepare(
-        `
-          SELECT episode_id
-          FROM episode_index INDEXED BY ${indexName}
-          WHERE ${this.buildEffectiveVisibilityWhereClause("episode_index")}
-            AND ${indexedOriginContainsSql("episode_index")}
-          ORDER BY ${orderBy}
-          LIMIT ?
-        `,
-      )
-      .all(audienceEntityId, audienceEntityId, limit) as IndexedEpisodeIdRow[];
-
-    return this.hydrateCandidatesByIds(rows.map((row) => parseEpisodeId(row.episode_id)));
+    return this.hydrateCandidatesByIds(
+      this.queryIndexedEpisodeIds(options.orderBy, limit, {
+        sql: indexedOriginContainsSql("ei"),
+        params: [audienceEntityId, audienceEntityId],
+      }),
+    );
   }
 
   async recallByParticipantsOrTagsForCognition(
@@ -2317,21 +2263,21 @@ export class EpisodicRepository {
         `
           SELECT episode_id
           FROM (
-            SELECT ei.episode_id, ei.updated_at
+            SELECT ei.episode_id, ei.end_time
             FROM episode_participants AS ep INDEXED BY idx_episode_participants_term
             JOIN episode_index AS ei ON ei.episode_id = ep.episode_id
             WHERE ep.term IN (${termPlaceholders})
               AND ${this.buildEffectiveVisibilityWhereClause("ei")}
               AND ${visibility.sql}
             UNION
-            SELECT ei.episode_id, ei.updated_at
+            SELECT ei.episode_id, ei.end_time
             FROM episode_tags AS et INDEXED BY idx_episode_tags_term
             JOIN episode_index AS ei ON ei.episode_id = et.episode_id
             WHERE et.term IN (${termPlaceholders})
               AND ${this.buildEffectiveVisibilityWhereClause("ei")}
               AND ${visibility.sql}
           )
-          ORDER BY updated_at DESC, episode_id DESC
+          ORDER BY ${RECENT_EPISODE_ORDER_SQL}
           LIMIT ?
         `,
       )
@@ -2414,7 +2360,7 @@ export class EpisodicRepository {
             FROM episode_index AS ei
             WHERE ${this.buildEffectiveVisibilityWhereClause("ei")}
               AND ${visibility.sql}
-            ORDER BY ei.updated_at DESC, ei.episode_id DESC
+            ORDER BY ${RECENT_EPISODE_ORDER_SQL}
             LIMIT ? OFFSET ?
           `,
         )
@@ -2463,7 +2409,7 @@ export class EpisodicRepository {
   ): Promise<EpisodeSearchCandidate[]> {
     const limit = assertPositiveLimit(options.limit ?? DEFAULT_SEARCH_LIMIT, "List limit");
     await this.ensureEpisodeIndexBackfilled();
-    return this.hydrateCandidatesByIds(this.queryAllIndexedEpisodeIds("recent", limit));
+    return this.hydrateCandidatesByIds(this.queryIndexedEpisodeIds("recent", limit));
   }
 
   async listRecentForDisclosure(
@@ -2565,7 +2511,7 @@ export class EpisodicRepository {
     const limit = assertPositiveLimit(options.limit ?? DEFAULT_SEARCH_LIMIT, "List limit");
     await this.ensureEpisodeIndexBackfilled();
     const candidates = await this.hydrateCandidatesByIds(
-      this.queryAllIndexedEpisodeIds("heat", hotLaneCandidateLimit(limit)),
+      this.queryIndexedEpisodeIds("heat", hotLaneCandidateLimit(limit)),
     );
 
     return applyHotLaneCooldownPenalty(candidates, this.clock.now(), limit);
