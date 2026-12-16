@@ -55,11 +55,15 @@ import type { ReverserRegistry } from "../audit-log.js";
 import { getBudgetErrorTokens, withBudget } from "../budget.js";
 import {
   episodeEvidencePromptRow,
-  withEpisodeEvidenceContext,
+  evidencePromptFields,
   EVIDENCE_GUIDANCE,
   renderEvidencePromptLines,
 } from "../evidence-labels.js";
 import type { EpisodeWithEvidenceContext } from "../../memory/common/episode-evidence.js";
+import { unknownMemoryDisclosureLabel } from "../../memory/common/disclosure-label.js";
+import { memoryDisclosurePayloadFields } from "../../memory/common/disclosure-serializers.js";
+import { readRecordEvidenceContexts } from "../../memory/common/record-evidence.js";
+import { annotationTargetKey, type AnnotationTarget } from "../../memory/identity/annotations.js";
 import { offlineProcessError } from "../process-errors.js";
 import type {
   OfflineChange,
@@ -344,6 +348,7 @@ function parseMergeResponse(input: unknown) {
 function buildMergePrompt(
   candidate: Pick<ConsolidationCandidate, "previousCurrentVersion" | "rawEpisodes">,
   selfEntity: MergeSelfEntity | null,
+  familyCorrections: readonly Record<string, unknown>[] = [],
 ): string {
   const selfEntityGuidance =
     selfEntity === null
@@ -381,6 +386,13 @@ function buildMergePrompt(
     MEMORY_SOURCE_LANGUAGE_GUIDANCE,
     EVIDENCE_GUIDANCE,
     ...previousContext,
+    ...(familyCorrections.length === 0
+      ? []
+      : [
+          "Family corrections:",
+          "I apply these corrections to the whole family, including the raw evidence. Where raw evidence repeats a claim that a correction says is wrong, I state what the correction says stands and do not repeat the corrected wording as fact.",
+          ...familyCorrections,
+        ]),
     isRemerge ? "Raw family evidence:" : "New raw evidence:",
     ...candidate.rawEpisodes.map(evidenceRow),
   ]);
@@ -764,17 +776,54 @@ async function buildMergedEpisode(
   candidate: ConsolidationCandidate,
 ): Promise<{ episode: Episode; inheritedTier: EpisodeTier }> {
   const selfEntity = ctx.entityRepository.getSelf();
-  const promptEpisodes = await withEpisodeEvidenceContext(ctx, [
-    ...candidate.rawEpisodes,
-    ...(candidate.previousCurrentVersion === null ? [] : [candidate.previousCurrentVersion]),
-  ]);
+  const previous = candidate.previousCurrentVersion;
+  const promptEpisodes = [...candidate.rawEpisodes, ...(previous === null ? [] : [previous])];
   const promptEpisodesById = new Map(promptEpisodes.map((episode) => [episode.id, episode]));
+  const relatedIds =
+    previous === null
+      ? []
+      : (ctx.episodicRepository.getConsolidationFamilySourceIds([previous.id]).get(previous.id) ??
+        []);
+  const targets = uniqueEpisodeIds([...promptEpisodesById.keys(), ...relatedIds]).map(
+    (record_id) => ({ record_type: "episode" as const, record_id }),
+  );
+  const contexts = await readRecordEvidenceContexts(ctx, targets, {
+    includeFamilyCorrections: false,
+    readLoadedText: (target) => promptEpisodesById.get(target.record_id as EpisodeId)?.narrative,
+  });
+  const evidenceContext = (target: AnnotationTarget) => contexts.get(annotationTargetKey(target));
+  const familyCorrections =
+    previous === null
+      ? []
+      : targets.flatMap((target) => {
+          const { lifecycle: _lifecycle, ...corrections } = evidenceContext(target) ?? {};
+          if (Object.keys(corrections).length === 0) return [];
+          const origin = promptEpisodesById.get(target.record_id);
+          return [
+            {
+              original_record: target,
+              ...evidencePromptFields(corrections),
+              ...memoryDisclosurePayloadFields(
+                origin === undefined
+                  ? unknownMemoryDisclosureLabel()
+                  : memoryDisclosureLabelFromEpisodeAccess(origin),
+              ),
+            },
+          ];
+        });
+  const withEvidence = (episode: Episode): EpisodeWithEvidenceContext => {
+    const context = evidenceContext({ record_type: "episode", record_id: episode.id });
+    const evidence_context =
+      previous === null
+        ? context
+        : context?.lifecycle === undefined
+          ? undefined
+          : { lifecycle: context.lifecycle };
+    return { ...episode, evidence_context };
+  };
   const promptCandidate = {
-    rawEpisodes: candidate.rawEpisodes.map((episode) => promptEpisodesById.get(episode.id)!),
-    previousCurrentVersion:
-      candidate.previousCurrentVersion === null
-        ? null
-        : promptEpisodesById.get(candidate.previousCurrentVersion.id)!,
+    rawEpisodes: candidate.rawEpisodes.map(withEvidence),
+    previousCurrentVersion: previous === null ? null : withEvidence(previous),
   };
   let merged: z.infer<typeof mergeResponseSchema>;
 
@@ -784,12 +833,15 @@ async function buildMergedEpisode(
         llmClient,
         request: {
           model: ctx.config.anthropic.models.background,
-          system:
-            "I merge overlapping autobiographical episodes in my own memory. I keep only grounded facts from the raw inputs.",
+          system: `I merge overlapping autobiographical episodes in my own memory. ${
+            familyCorrections.length === 0
+              ? "I keep only grounded facts from the raw inputs."
+              : "I ground the merge in the raw inputs and apply the family corrections to them."
+          }`,
           messages: [
             {
               role: "user",
-              content: buildMergePrompt(promptCandidate, selfEntity),
+              content: buildMergePrompt(promptCandidate, selfEntity, familyCorrections),
             },
           ],
           tools: [MERGE_TOOL],

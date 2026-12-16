@@ -11,7 +11,7 @@ import {
 import { memoryDisclosurePayloadFields } from "../../memory/common/disclosure-serializers.js";
 import type { ToolDefinition } from "../dispatcher.js";
 import {
-  readRecordEvidenceContexts,
+  readRecordAnnotationContexts,
   recordEvidenceContext,
   recordEvidenceShape,
   renderRecordEvidenceObject,
@@ -73,13 +73,10 @@ export function createEpisodicGetTool(options: {
         record_type: "episode" as const,
         record_id: episode.id,
       };
-      const contexts = await readRecordEvidenceContexts(
-        options.recordEvidenceReader === undefined
-          ? undefined
-          : { identityEventRepository: options.recordEvidenceReader.identityEventRepository },
-        [target],
-        { readLoadedText: () => episode.narrative },
-      );
+      const contexts = await readRecordAnnotationContexts(options.recordEvidenceReader, [target], {
+        readLoadedText: (source) =>
+          source.record_id === episode.id ? episode.narrative : undefined,
+      });
       return renderRecordEvidenceObject({
         evidence_guidance: EVIDENCE_GUIDANCE,
         episode: {

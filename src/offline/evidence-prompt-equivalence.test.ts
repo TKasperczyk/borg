@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +15,7 @@ import {
   evidencePromptFields,
 } from "../memory/common/episode-evidence.js";
 import { evidencePromptSizes } from "./evidence-test-support.js";
+import { parseEpisodeId, parseStreamEntryId } from "../util/ids.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 type Renderer = (...args: unknown[]) => string;
@@ -318,6 +320,36 @@ function cases(
 }
 
 const baselineCases = cases([first, second], previous, nodes);
+it("preserves the 42bdcacd bytes for merges without corrections", async () => {
+  const [rawOne, rawTwo, version] = [first, second, previous].map((episode, index) => {
+    const suffix = String(index + 1).repeat(16);
+    return {
+      ...episode,
+      id: parseEpisodeId(`ep_${suffix}`),
+      source_stream_ids: [parseStreamEntryId(`strm_${suffix}`)],
+    };
+  });
+  const { buildMergePrompt } = await loadRenderers("src/offline/consolidator/index.ts", false);
+  const initial = {
+    previousCurrentVersion: null,
+    rawEpisodes: [rawOne, rawTwo],
+  };
+  const remerge = {
+    previousCurrentVersion: version,
+    rawEpisodes: initial.rawEpisodes.map((episode) => ({
+      ...episode,
+      evidence_context: { lifecycle: "inactive" },
+    })),
+  };
+  const hashes = [initial, remerge].map((candidate) =>
+    createHash("sha256").update(buildMergePrompt!(candidate, null)).digest("hex"),
+  );
+  expect(hashes).toEqual([
+    "fac785825faa82b9575bf85d989e111c7d3ed0b1407eb09cc1ded3a1decc88fd",
+    "6deb399d7ec547234545f7041ff755de2598c0191c7f8d0db22c86117d2e5624",
+  ]);
+});
+
 describe("stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line", () => {
   for (const [index, fixture] of baselineCases.entries()) {
     const comparison =

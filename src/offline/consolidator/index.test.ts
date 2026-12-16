@@ -1,10 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
+import {
+  buildRecordEvidenceLedger,
+  createRecordEvidenceFixture,
+} from "../../cognition/record-evidence-test-support.js";
+import { withRetrievedRecordEvidence } from "../../cognition/record-evidence.js";
+import { withEpisodeEvidenceContext } from "../../memory/common/episode-evidence.js";
 import { buildConsolidationCoverageHash } from "../../memory/episodic/index.js";
 import { RecordCorrectionService } from "../../memory/lifecycle-ops/correct-record.js";
 import { memoryDisclosureLabelFromEpisodeAccess } from "../../retrieval/index.js";
-import { createConsolidationFamilyId, parseEntityId, parseEpisodeId } from "../../util/ids.js";
+import { createEpisodicGetTool } from "../../tools/internal/episodic-get.js";
+import {
+  createConsolidationFamilyId,
+  DEFAULT_SESSION_ID,
+  parseEntityId,
+  parseEpisodeId,
+} from "../../util/ids.js";
 import {
   MEMORY_SOURCE_LANGUAGE_GUIDANCE,
   SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE,
@@ -21,6 +33,15 @@ import { ConsolidatorProcess } from "./index.js";
 import { migrationRowText } from "../../../scripts/embedding-migration/inventory.js";
 
 const CONSOLIDATION_TOOL_NAME = "EmitConsolidation";
+const FAMILY_CORRECTIONS_HEADING = "Family corrections:";
+const RAW_FAMILY_HEADING = "Raw family evidence:";
+
+function promptRows(prompt: string) {
+  return prompt
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line));
+}
 
 function createConsolidationResponse(title: string, narrative: string) {
   return {
@@ -103,6 +124,7 @@ describe("consolidator process", () => {
       expect(result.errors).toEqual([]);
       const family = harness.episodicRepository.listConsolidationFamilies()[0]!;
       const stored = await harness.episodicRepository.get(family.current_version_episode_id);
+      expect(await withEpisodeEvidenceContext(harness, [stored!])).toEqual([stored]);
       expect(spy).toHaveBeenCalledTimes(1);
       expect(stored?.consolidation_embedding_input?.synthesized_narrative).toBe(synthesized);
       expect(migrationRowText("episodes", stored!)).toBe(spy.mock.calls[0]![0]);
@@ -512,7 +534,7 @@ describe("consolidator process", () => {
     expect(plan.items.some((item) => item.source_episode_ids.length === 4)).toBe(false);
   });
 
-  it("shows a self correction and an operator annotation on their original in consolidation", async () => {
+  it("carries family corrections through re-merge prompts and current-version reads", async () => {
     const operatorAnnotation = "Synthetic operator annotation";
     const correctionNote = "仮の観察だった。";
     const versionAnnotation = "An audited correction targeting the previous version.";
@@ -520,6 +542,7 @@ describe("consolidator process", () => {
       responses: [
         createConsolidationResponse("Merged fixture", "Synthetic summary."),
         createConsolidationResponse("Re-merged fixture", "A revised synthetic summary."),
+        createConsolidationResponse("Third version", "A further synthetic summary."),
       ],
     });
     const h = await createOfflineTestHarness({ llmClient: llm });
@@ -551,11 +574,7 @@ describe("consolidator process", () => {
     expect(result.errors).toEqual([]);
     expect(result.changes).toHaveLength(1);
     const prompt = String(llm.requests[0]?.messages[0]?.content);
-    const row = prompt
-      .split("\n")
-      .filter((line) => line.startsWith("{"))
-      .map((line) => JSON.parse(line))
-      .find((row) => row.id === original.id);
+    const row = promptRows(prompt).find((row) => row.id === original.id);
     expect(row).toMatchObject({
       narrative: original.narrative,
       annotations: [
@@ -574,10 +593,12 @@ describe("consolidator process", () => {
       h.identityEventRepository.listAnnotationsForTargets([target])[0]?.annotations,
     ).toHaveLength(2);
 
-    recordTestAnnotation(h.identityEventRepository, currentId, versionAnnotation);
-    const plan = await process.plan(h.createContext(), {
+    const versionTarget = { ...target, record_id: currentId };
+    recordTestAnnotation(h.identityEventRepository, currentId, versionAnnotation, { ts: 2_000 });
+    const remergeOptions = {
       params: { remergeFamilyIds: [family.family_id] },
-    });
+    };
+    const plan = await process.plan(h.createContext(), remergeOptions);
     expect(plan.errors).toEqual([]);
     expect(plan.items).toMatchObject([
       {
@@ -589,20 +610,89 @@ describe("consolidator process", () => {
       },
     ]);
     const remergePrompt = String(llm.requests[1]?.messages[0]?.content);
-    const [previous, ...members] = remergePrompt
-      .split("\n")
-      .filter((line) => line.startsWith("{"))
-      .map((line) => JSON.parse(line));
-    expect(previous).toMatchObject({ id: currentId, annotations: [{ text: versionAnnotation }] });
+    const [context, evidence] = remergePrompt.split(RAW_FAMILY_HEADING);
+    const [previous] = promptRows(context!);
+    const members = promptRows(evidence!);
+    const familyCorrections = [
+      { original_record: target, annotations: row.annotations },
+      { original_record: versionTarget, annotations: [{ text: versionAnnotation }] },
+    ];
+    expect(promptRows(context!.split(FAMILY_CORRECTIONS_HEADING)[1]!)).toMatchObject(
+      familyCorrections,
+    );
+    expect(context).toContain(
+      "I apply these corrections to the whole family, including the raw evidence.",
+    );
+    expect(context).toContain("do not repeat the corrected wording as fact.");
+    expect(llm.requests[1]?.system).toContain("apply the family corrections");
+    expect(previous).toMatchObject({ id: currentId });
+    expect(previous).not.toHaveProperty("annotations");
     expect(members).toHaveLength(2);
     expect(members).toEqual(
       expect.arrayContaining([
-        expect.objectContaining(row),
+        expect.objectContaining({ id: original.id, narrative: original.narrative }),
         expect.objectContaining({ id: peer.id }),
       ]),
     );
+    expect(members.every((member) => member.annotations === undefined)).toBe(true);
     expect(h.episodicRepository.getConsolidationFamily(family.family_id)).toEqual(family);
     expect(h.auditLog.list({ process: "consolidator" })).toHaveLength(1);
+
+    expect((await process.apply(h.createContext(), plan)).changes).toHaveLength(1);
+    const next = await process.run(h.createContext(), remergeOptions);
+    expect(next.changes).toHaveLength(1);
+    const nextPrompt = String(llm.requests[2]?.messages[0]?.content);
+    expect(promptRows(nextPrompt).filter((row) => row.original_record !== undefined)).toMatchObject(
+      familyCorrections,
+    );
+
+    const latestId = h.episodicRepository.getConsolidationFamily(
+      family.family_id,
+    )!.current_version_episode_id;
+    const latest = (await h.episodicRepository.get(latestId))!;
+    const expectedCorrections = expect.arrayContaining([
+      expect.objectContaining({ original_record: target, text: operatorAnnotation }),
+      expect.objectContaining({
+        original_record: target,
+        text: correctionNote,
+        target_changed: false,
+      }),
+      expect.objectContaining({ original_record: versionTarget, text: versionAnnotation }),
+    ]);
+    const [decorated] = await withEpisodeEvidenceContext(h, [latest]);
+    expect(decorated?.evidence_context?.annotations).toEqual(expectedCorrections);
+    const get = createEpisodicGetTool({
+      episodicRepository: h.episodicRepository,
+      recordEvidenceReader: h,
+    });
+    const read = get.outputSchema.parse(
+      await get.invoke(
+        { episode_id: latest.id },
+        { sessionId: DEFAULT_SESSION_ID, origin: "autonomous" },
+      ),
+    );
+    expect(read.episode?.annotations).toEqual(expectedCorrections);
+    const fixture = createRecordEvidenceFixture();
+    const retrievedEpisodes = [{ ...fixture.episodes[0]!, episode: latest }];
+    const recalled = await withRetrievedRecordEvidence(h, { episodes: retrievedEpisodes });
+    expect(recalled.episodes[0]?.episode).toMatchObject({
+      evidence_context: { annotations: expectedCorrections },
+    });
+    const ledger = await buildRecordEvidenceLedger({ ...fixture.input, retrievedEpisodes }, h);
+    const entry = ledger.sections
+      .flatMap((section) => section.entries)
+      .find((entry) => entry.id === `episode:${latest.id}`);
+    expect(entry?.evidence_context).toMatchObject({
+      annotations: [
+        { original_record: target, text: correctionNote, target_changed: false },
+        { original_record: versionTarget, text: versionAnnotation },
+      ],
+      annotations_omitted: 1,
+    });
+    expect(
+      h.identityEventRepository.listAnnotationsForTargets([{ ...target, record_id: latest.id }])[0]
+        ?.annotations,
+    ).toEqual([]);
   });
 
   it("creates a new current version with all raw family members as evidence", async () => {
@@ -702,30 +792,39 @@ describe("consolidator process", () => {
     );
     expect(extensionPlan.items[0]?.source_episode_ids).not.toContain(firstVersionId);
     expect(prompt).toContain("Previous current consolidation context");
-    const [previous, ...rawRows] = prompt
-      .split("\n")
-      .filter((line) => line.startsWith("{"))
-      .map((line) => JSON.parse(line));
+    const [context, evidence] = prompt.split(RAW_FAMILY_HEADING);
+    const [previous, ...corrections] = promptRows(context!);
+    const rawRows = promptRows(evidence!);
     expect(rawRows).toMatchObject([
       {
         id: first.id,
         narrative: first.narrative,
         lifecycle: "inactive",
-        annotations: [{ text: "更正：这是暂定观察。 Korekta audytowana." }],
       },
       { id: second.id, narrative: second.narrative, lifecycle: "inactive" },
       {
         id: third.id,
         narrative: third.narrative,
-        annotations: [{ text: "A correction targeting the new raw." }],
       },
     ]);
-    expect(prompt).toContain("Raw family evidence:");
     expect(previous).toMatchObject({
       id: firstVersionId,
       narrative: firstNarrative,
-      annotations: [{ text: "A correction targeting only this version." }],
     });
+    expect(corrections).toMatchObject([
+      {
+        original_record: { record_id: first.id },
+        annotations: [{ text: "更正：这是暂定观察。 Korekta audytowana." }],
+      },
+      {
+        original_record: { record_id: third.id },
+        annotations: [{ text: "A correction targeting the new raw." }],
+      },
+      {
+        original_record: { record_id: firstVersionId },
+        annotations: [{ text: "A correction targeting only this version." }],
+      },
+    ]);
     const initialPrompt = String(llm.requests[0]?.messages[0]?.content ?? "");
     const initialRows = initialPrompt
       .split("\n")

@@ -2674,6 +2674,51 @@ export class EpisodicRepository {
     return row === undefined ? null : fromConsolidationFamilyRow(row);
   }
 
+  /** Structural sources of a current version: membership and the applied predecessor chain. */
+  getConsolidationFamilySourceIds(ids: readonly EpisodeId[]): Map<EpisodeId, EpisodeId[]> {
+    if (ids.length === 0) return new Map();
+    const rows = this.db
+      .prepare(
+        `
+          WITH RECURSIVE
+          families(family_id, current_id) AS (
+            SELECT family_id, current_version_episode_id
+            FROM json_each(?) JOIN consolidation_families
+              ON current_version_episode_id = value
+          ),
+          links AS MATERIALIZED (
+            SELECT json_extract(reversal, '$.familyId') AS family_id,
+              json_extract(reversal, '$.versionEpisodeId') AS version_id,
+              json_extract(reversal, '$.previousCurrentVersionEpisodeId') AS predecessor_id
+            FROM maintenance_audit
+            WHERE process = 'consolidator' AND action = 'consolidate'
+              AND reverted_at IS NULL AND json_valid(reversal)
+              AND EXISTS (SELECT 1 FROM families)
+          ),
+          chain(family_id, current_id, version_id) AS (
+            SELECT family_id, current_id, current_id FROM families
+            UNION
+            SELECT chain.family_id, chain.current_id, links.predecessor_id
+            FROM chain JOIN links USING (family_id, version_id)
+            JOIN episode_index AS predecessor ON predecessor.episode_id = links.predecessor_id
+              AND predecessor.consolidation_family_id = chain.family_id
+              AND predecessor.episode_kind = 'consolidation_version'
+          )
+          SELECT current_id, version_id AS source_id FROM chain WHERE version_id != current_id
+          UNION
+          SELECT current_id, raw_episode_id FROM families JOIN consolidation_members USING (family_id)
+        `,
+      )
+      .all(JSON.stringify([...new Set(ids)])) as { current_id: EpisodeId; source_id: EpisodeId }[];
+    const sources = new Map<EpisodeId, EpisodeId[]>();
+    for (const { current_id, source_id } of rows) {
+      const familySources = sources.get(current_id) ?? [];
+      familySources.push(source_id);
+      sources.set(current_id, familySources);
+    }
+    return sources;
+  }
+
   listConsolidationMembers(familyId?: ConsolidationFamilyId): ConsolidationMemberRecord[] {
     const rows =
       familyId === undefined

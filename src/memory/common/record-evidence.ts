@@ -6,20 +6,32 @@ import {
   recordCorrectionTargetSchema,
   type AnnotationTarget,
 } from "../identity/annotations.js";
-import { memoryDisclosureLabelMetadataSchema } from "./disclosure-label.js";
+import {
+  memoryDisclosureLabelFromEpisodeAccess,
+  memoryDisclosureLabelMetadataSchema,
+  type MemoryDisclosureLabel,
+} from "./disclosure-label.js";
 import {
   renderSelectedAnnotations,
   selectAnnotationPromptRows,
   type AnnotationPromptOptions,
-  type EpisodeEvidenceReader,
-  type EpisodeEvidenceContext,
-} from "./episode-evidence.js";
+} from "./annotation-projection.js";
+import type { EpisodeEvidenceReader } from "./episode-evidence.js";
 import type { SemanticNodeRepository } from "../semantic/repository.js";
-import { renderEvidencePromptJson } from "./evidence-prompt.js";
+import {
+  renderEvidencePromptJson,
+  type AnnotationPromptFields,
+  type EpisodeEvidenceContext,
+} from "./evidence-prompt.js";
 
 export type RecordEvidenceReader = Pick<EpisodeEvidenceReader, "identityEventRepository"> & {
   episodicRepository?: Pick<EpisodeEvidenceReader["episodicRepository"], "getLifecycleMany"> &
-    Partial<Pick<EpisodeEvidenceReader["episodicRepository"], "getMany">>;
+    Partial<
+      Pick<
+        EpisodeEvidenceReader["episodicRepository"],
+        "getMany" | "getConsolidationFamilySourceIds"
+      >
+    >;
   semanticNodeRepository?: Pick<SemanticNodeRepository, "getMany">;
   tracer?: TurnTracer;
 };
@@ -58,50 +70,92 @@ export function renderRecordEvidenceObject<T extends Record<string, unknown>>(
   );
 }
 
-/** Exact typed bindings only: source/provenance ids never confer an annotation on a derived record. */
-export async function readRecordEvidenceContexts(
+type RecordEvidenceOptions = AnnotationPromptOptions & {
+  readLoadedText?: (target: AnnotationTarget) => string | undefined;
+  includeFamilyCorrections?: boolean;
+};
+
+/** Source events retain their exact targets. Family links only extend the current version's read. */
+export async function readRecordAnnotationContexts(
   reader: RecordEvidenceReader | undefined,
   targets: readonly AnnotationTarget[],
-  options: AnnotationPromptOptions & {
-    readLoadedText?: (target: AnnotationTarget) => string | undefined;
-  } = {},
-): Promise<Map<string, EpisodeEvidenceContext>> {
+  options: RecordEvidenceOptions = {},
+): Promise<Map<string, AnnotationPromptFields>> {
   if (reader === undefined || targets.length === 0) return new Map();
-  const selections = reader.identityEventRepository
-    .listAnnotationsForTargets(targets)
-    .map(({ annotations, ...target }) => ({
-      target,
-      selection: selectAnnotationPromptRows(annotations, options),
-    }));
-  const episodes = targets.filter((target) => target.record_type === "episode");
-  const lifecycle = reader.episodicRepository?.getLifecycleMany(
-    episodes.map((target) => target.record_id as EpisodeId),
+  const familySources =
+    options.includeFamilyCorrections === false
+      ? undefined
+      : reader.episodicRepository?.getConsolidationFamilySourceIds?.(
+          targets
+            .filter((target) => target.record_type === "episode")
+            .map((target) => target.record_id as EpisodeId),
+        );
+  const episodeTarget = (record_id: EpisodeId): AnnotationTarget => ({
+    record_type: "episode",
+    record_id,
+  });
+  const sources = [...(familySources?.values() ?? [])].flat().map(episodeTarget);
+  const byTarget = new Map(
+    reader.identityEventRepository
+      .listAnnotationsForTargets([...targets, ...sources])
+      .map((target) => [annotationTargetKey(target), target.annotations]),
   );
+  const requested = new Map(targets.map((target) => [annotationTargetKey(target), target]));
+  const selections = [...requested].map(([key, target]) => {
+    const exact = byTarget.get(key) ?? [];
+    const inherited = (
+      target.record_type === "episode"
+        ? (familySources?.get(target.record_id as EpisodeId) ?? [])
+        : []
+    )
+      .map(episodeTarget)
+      .flatMap((origin) =>
+        (byTarget.get(annotationTargetKey(origin)) ?? []).map((annotation) => ({
+          ...annotation,
+          original_record: origin,
+        })),
+      );
+    const annotations =
+      inherited.length === 0
+        ? exact
+        : [...exact, ...inherited].sort((a, b) => (b.written_at ?? 0) - (a.written_at ?? 0));
+    return { target, selection: selectAnnotationPromptRows(annotations, options) };
+  });
   const texts = new Map<string, string>();
-  const episodeIds: EpisodeId[] = [];
-  const nodeIds: SemanticNodeId[] = [];
-  for (const { target, selection } of selections) {
-    if (!selection.selected.some((row) => row.self_correction !== undefined)) continue;
-    const loaded = options.readLoadedText?.(target);
-    if (loaded !== undefined) texts.set(annotationTargetKey(target), loaded);
-    else if (target.record_type === "episode") episodeIds.push(target.record_id as EpisodeId);
-    else if (target.record_type === "semantic_node")
-      nodeIds.push(target.record_id as SemanticNodeId);
+  const episodeLabels = new Map<string, MemoryDisclosureLabel>();
+  const episodeIds = new Set<EpisodeId>();
+  const nodeIds = new Set<SemanticNodeId>();
+  for (const { selection } of selections) {
+    for (const row of selection.selected) {
+      if (row.self_correction === undefined) {
+        if (row.original_record !== undefined)
+          episodeIds.add(row.original_record.record_id as EpisodeId);
+        continue;
+      }
+      const source = row.self_correction.original_record;
+      const loaded = options.readLoadedText?.(source);
+      if (loaded !== undefined) texts.set(annotationTargetKey(source), loaded);
+      else if (source.record_type === "episode") episodeIds.add(source.record_id as EpisodeId);
+      else if (source.record_type === "semantic_node")
+        nodeIds.add(source.record_id as SemanticNodeId);
+    }
   }
-  if (episodeIds.length > 0 || nodeIds.length > 0) {
+  if (episodeIds.size > 0 || nodeIds.size > 0) {
     const [episodeRows, nodeRows] = await Promise.allSettled([
       (async () =>
-        episodeIds.length === 0 ? [] : (reader.episodicRepository?.getMany?.(episodeIds) ?? []))(),
-      (async () =>
-        nodeIds.length === 0
+        episodeIds.size === 0
           ? []
-          : (reader.semanticNodeRepository?.getMany(nodeIds, { includeArchived: true }) ?? []))(),
+          : (reader.episodicRepository?.getMany?.([...episodeIds]) ?? []))(),
+      (async () =>
+        nodeIds.size === 0
+          ? []
+          : (reader.semanticNodeRepository?.getMany([...nodeIds], { includeArchived: true }) ??
+            []))(),
     ]);
     for (const episode of episodeRows.status === "fulfilled" ? episodeRows.value : []) {
-      texts.set(
-        annotationTargetKey({ record_type: "episode", record_id: episode.id }),
-        episode.narrative,
-      );
+      const key = annotationTargetKey(episodeTarget(episode.id));
+      if (!texts.has(key)) texts.set(key, episode.narrative);
+      episodeLabels.set(episode.id, memoryDisclosureLabelFromEpisodeAccess(episode));
     }
     for (const node of nodeRows.status === "fulfilled" ? nodeRows.value : []) {
       if (node !== null)
@@ -117,8 +171,8 @@ export async function readRecordEvidenceContexts(
       reader.tracer.emit("memory.annotations.body_lookup_failed", {
         turnId: "memory-annotation-read",
         counts_by_reason: {
-          ...(episodeRows.status === "rejected" ? { episode: episodeIds.length } : {}),
-          ...(nodeRows.status === "rejected" ? { semantic_node: nodeIds.length } : {}),
+          ...(episodeRows.status === "rejected" ? { episode: episodeIds.size } : {}),
+          ...(nodeRows.status === "rejected" ? { semantic_node: nodeIds.size } : {}),
         },
       });
     }
@@ -126,13 +180,38 @@ export async function readRecordEvidenceContexts(
   return new Map(
     selections.flatMap(({ target, selection }) => {
       const key = annotationTargetKey(target);
+      const annotations = renderSelectedAnnotations(
+        selection,
+        (row) => texts.get(annotationTargetKey(row.self_correction?.original_record ?? target)),
+        (source) => episodeLabels.get(source.record_id),
+      );
+      return Object.keys(annotations).length === 0 ? [] : [[key, annotations]];
+    }),
+  );
+}
+
+export async function readRecordEvidenceContexts(
+  reader: RecordEvidenceReader | undefined,
+  targets: readonly AnnotationTarget[],
+  options: RecordEvidenceOptions = {},
+): Promise<Map<string, EpisodeEvidenceContext>> {
+  if (reader === undefined || targets.length === 0) return new Map();
+  const lifecycle = reader.episodicRepository?.getLifecycleMany(
+    targets
+      .filter((target) => target.record_type === "episode")
+      .map((target) => target.record_id as EpisodeId),
+  );
+  const annotations = await readRecordAnnotationContexts(reader, targets, options);
+  return new Map(
+    targets.flatMap((target) => {
+      const key = annotationTargetKey(target);
       const status =
         target.record_type === "episode"
           ? lifecycle?.get(target.record_id as EpisodeId)
           : undefined;
       const context: EpisodeEvidenceContext = {
         ...(status === undefined || status === "active" ? {} : { lifecycle: status }),
-        ...renderSelectedAnnotations(selection, texts.get(key)),
+        ...annotations.get(key),
       };
       return Object.keys(context).length === 0 ? [] : [[key, context]];
     }),
