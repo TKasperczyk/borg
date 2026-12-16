@@ -101,6 +101,7 @@ export function recordCorrectionTextHash(text: string): string {
 export type AnnotationTarget = { record_type: IdentityRecordType; record_id: string };
 export type AuditedAnnotation = {
   stream_entry_id: string;
+  target_ids?: string[];
   text: string;
   written_at?: number;
   authority: string | null;

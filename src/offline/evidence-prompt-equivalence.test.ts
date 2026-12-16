@@ -9,6 +9,7 @@ import type { AnnotationPromptFields } from "../memory/common/evidence-prompt.js
 import fixtures from "./__fixtures__/stage-one-dev-renderers.json";
 import { createEpisodeFixture, createSemanticNodeFixture } from "./test-support.js";
 import { memoryDisclosureLabelFromEpisodeAccess } from "../memory/common/disclosure-label.js";
+import { memoryDisclosurePayloadFields } from "../memory/common/disclosure-serializers.js";
 import {
   withEpisodeEvidenceContext,
   withSemanticNodeEvidenceContext,
@@ -394,7 +395,16 @@ describe("stage-one prompt equivalence to dev b480dee9 plus one mirrored semanti
           nodes[1]!,
         ],
       )[index]!;
-      const after = current(...annotated.args);
+      const after =
+        fixture.name === "incremental merge"
+          ? current(...currentCase.args, [
+              {
+                original_record: { record_type: "episode", record_id: first.id },
+                ...evidencePromptFields({ annotations: [annotation] }),
+                ...memoryDisclosurePayloadFields(memoryDisclosureLabelFromEpisodeAccess(first)),
+              },
+            ])
+          : current(...annotated.args);
       expect(evidencePromptSizes(before, after)).toMatchSnapshot();
     });
   }

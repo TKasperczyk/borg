@@ -29,6 +29,7 @@ import {
   type ConsolidationMemberRecord,
   type Episode,
   type EpisodeStats,
+  type EpisodeStatsPatch,
   type EpisodeTier,
 } from "../../memory/episodic/index.js";
 import type { EntityRecord } from "../../memory/commitments/index.js";
@@ -60,7 +61,10 @@ import {
   renderEvidencePromptLines,
 } from "../evidence-labels.js";
 import type { EpisodeWithEvidenceContext } from "../../memory/common/episode-evidence.js";
-import { unknownMemoryDisclosureLabel } from "../../memory/common/disclosure-label.js";
+import {
+  memoryDisclosureLabelFromMetadata,
+  unknownMemoryDisclosureLabel,
+} from "../../memory/common/disclosure-label.js";
 import { memoryDisclosurePayloadFields } from "../../memory/common/disclosure-serializers.js";
 import { readRecordEvidenceContexts } from "../../memory/common/record-evidence.js";
 import { annotationTargetKey, type AnnotationTarget } from "../../memory/identity/annotations.js";
@@ -76,6 +80,7 @@ import type {
 
 // Thinking shares the output allowance with the structured result.
 const CONSOLIDATOR_MAX_OUTPUT_TOKENS = 8_000;
+const PLAN_INVALID = "CONSOLIDATOR_PLAN_INVALID";
 
 const mergeResponseSchema = z.object({
   title: z.string().min(1),
@@ -182,9 +187,7 @@ type RawEpisodeWithStats = {
 type ActiveFamilyAnchor = {
   family: ConsolidationFamilyRecord;
   currentVersion: Episode;
-  members: ConsolidationMemberRecord[];
   rawEpisodes: Episode[];
-  rawEpisodeIds: EpisodeId[];
   rawEpisodeIdSet: ReadonlySet<EpisodeId>;
 };
 
@@ -324,6 +327,21 @@ function episodeAccessFromCombinedDisclosureLabel(
   });
 }
 
+function remergeStats(previous: EpisodeStats): EpisodeStatsPatch {
+  return {
+    retrieval_count: previous.retrieval_count,
+    use_count: previous.use_count,
+    last_retrieved: previous.last_retrieved,
+    win_rate: previous.win_rate,
+    tier: previous.tier,
+    promoted_at: previous.promoted_at,
+    promoted_from: previous.promoted_from,
+    last_decayed_at: previous.last_decayed_at,
+    heat_multiplier: previous.heat_multiplier,
+    valence_mean: previous.valence_mean,
+  };
+}
+
 function invalidMergeResponse(error: unknown): unknown {
   if (isStructuredToolCallError(error, "missing_tool_call")) {
     return new StorageError(`Consolidator did not emit tool ${MERGE_TOOL_NAME}`, {
@@ -373,29 +391,33 @@ function buildMergePrompt(
       ]
     : [];
 
-  return renderEvidencePromptLines([
-    "I merge the redundant raw episodes into one grounded consolidation version for my autobiographical memory.",
-    `I emit my result by calling the ${MERGE_TOOL_NAME} tool exactly once.`,
-    isRemerge
-      ? "I preserve the distinct facts and events from every raw episode in this family, including earlier members marked lifecycle=inactive. I combine repeated accounts of the same event and use as much space as needed for coverage."
-      : "I preserve facts from all raw inputs. I keep the narrative to 2-5 sentences.",
-    "Any complete raw narrative line containing an OUTCOME fp= or decision= token, or beginning with ticket=<X> action=<Y> or action=teams_card, is an opaque dedup record. I copy that complete line verbatim; I never paraphrase, extend, normalize, or omit it.",
-    selfEntityGuidance,
-    "I treat first-person references inside another participant's message as referring to that participant. When I retell what they said about themselves, I name that participant and preserve who did or experienced what. I preserve the subject of every source statement when merging episodes.",
-    `${SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE} I apply this to the merged narrative. I keep the title topic-neutral and scannable rather than first-person narration.`,
-    MEMORY_SOURCE_LANGUAGE_GUIDANCE,
-    EVIDENCE_GUIDANCE,
-    ...previousContext,
-    ...(familyCorrections.length === 0
-      ? []
-      : [
-          "Family corrections:",
-          "I apply these corrections to the whole family, including the raw evidence. Where raw evidence repeats a claim that a correction says is wrong, I state what the correction says stands and do not repeat the corrected wording as fact.",
-          ...familyCorrections,
-        ]),
-    isRemerge ? "Raw family evidence:" : "New raw evidence:",
-    ...candidate.rawEpisodes.map(evidenceRow),
-  ]);
+  return renderEvidencePromptLines(
+    [
+      "I merge the redundant raw episodes into one grounded consolidation version for my autobiographical memory.",
+      `I emit my result by calling the ${MERGE_TOOL_NAME} tool exactly once.`,
+      isRemerge
+        ? "I preserve the distinct facts and events from every raw episode in this family, including earlier members marked lifecycle=inactive. I combine repeated accounts of the same event and use as much space as needed for coverage."
+        : "I preserve facts from all raw inputs. I keep the narrative to 2-5 sentences.",
+      "Any complete raw narrative line containing an OUTCOME fp= or decision= token, or beginning with ticket=<X> action=<Y> or action=teams_card, is an opaque dedup record. I copy that complete line verbatim; I never paraphrase, extend, normalize, or omit it.",
+      selfEntityGuidance,
+      "I treat first-person references inside another participant's message as referring to that participant. When I retell what they said about themselves, I name that participant and preserve who did or experienced what. I preserve the subject of every source statement when merging episodes.",
+      `${SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE} I apply this to the merged narrative. I keep the title topic-neutral and scannable rather than first-person narration.`,
+      MEMORY_SOURCE_LANGUAGE_GUIDANCE,
+      EVIDENCE_GUIDANCE,
+      ...previousContext,
+      ...(familyCorrections.length === 0
+        ? []
+        : [
+            "Family corrections:",
+            "I apply these corrections to the whole family, including the raw evidence. Where raw evidence repeats a claim that a correction says is wrong, I state what the correction says stands and do not repeat the corrected wording as fact.",
+            ...familyCorrections,
+          ]),
+      isRemerge ? "Raw family evidence:" : "New raw evidence:",
+      ...candidate.rawEpisodes.map(evidenceRow),
+    ],
+    undefined,
+    { requireCompleteAnnotations: familyCorrections.length > 0 },
+  );
 }
 
 function buildCompleteLinkClusters(
@@ -613,9 +635,7 @@ async function loadActiveFamilyAnchors(
     anchors.push({
       family,
       currentVersion,
-      members: familyMembers,
       rawEpisodes: familyRawEpisodes,
-      rawEpisodeIds: familyRawEpisodeIds,
       rawEpisodeIdSet: new Set(familyRawEpisodeIds),
     });
   }
@@ -668,7 +688,7 @@ async function collectRemergeCandidates(
       throw new StorageError(
         `Consolidation family ${id} has no active version or complete raw membership`,
         {
-          code: "CONSOLIDATOR_PLAN_INVALID",
+          code: PLAN_INVALID,
         },
       );
     }
@@ -789,28 +809,43 @@ async function buildMergedEpisode(
   );
   const contexts = await readRecordEvidenceContexts(ctx, targets, {
     includeFamilyCorrections: false,
+    wholeTextOnly: previous !== null,
     readLoadedText: (target) => promptEpisodesById.get(target.record_id as EpisodeId)?.narrative,
   });
   const evidenceContext = (target: AnnotationTarget) => contexts.get(annotationTargetKey(target));
-  const familyCorrections =
-    previous === null
-      ? []
-      : targets.flatMap((target) => {
-          const { lifecycle: _lifecycle, ...corrections } = evidenceContext(target) ?? {};
-          if (Object.keys(corrections).length === 0) return [];
-          const origin = promptEpisodesById.get(target.record_id);
-          return [
-            {
-              original_record: target,
-              ...evidencePromptFields(corrections),
-              ...memoryDisclosurePayloadFields(
-                origin === undefined
-                  ? unknownMemoryDisclosureLabel()
-                  : memoryDisclosureLabelFromEpisodeAccess(origin),
-              ),
-            },
-          ];
-        });
+  const correctionLabels: ReturnType<typeof memoryDisclosureLabelFromEpisodeAccess>[] = [];
+  if (previous !== null) {
+    const annotatedPredecessors = targets
+      .filter(
+        (target) =>
+          !promptEpisodesById.has(target.record_id) && evidenceContext(target)?.annotations?.length,
+      )
+      .map((target) => target.record_id);
+    for (const origin of await ctx.episodicRepository.getMany(annotatedPredecessors)) {
+      promptEpisodesById.set(origin.id, origin);
+    }
+  }
+  const familyCorrections = targets.flatMap((target) => {
+    const { lifecycle: _lifecycle, ...corrections } = evidenceContext(target) ?? {};
+    for (const annotation of corrections.annotations ?? []) {
+      const label = memoryDisclosureLabelFromMetadata(annotation.disclosure_label);
+      if (label !== null) correctionLabels.push(label);
+    }
+    if (previous === null || Object.keys(corrections).length === 0) return [];
+    const origin = promptEpisodesById.get(target.record_id);
+    const originLabel =
+      origin === undefined
+        ? unknownMemoryDisclosureLabel()
+        : memoryDisclosureLabelFromEpisodeAccess(origin);
+    correctionLabels.push(originLabel);
+    return [
+      {
+        original_record: target,
+        ...evidencePromptFields(corrections),
+        ...memoryDisclosurePayloadFields(originLabel),
+      },
+    ];
+  });
   const withEvidence = (episode: Episode): EpisodeWithEvidenceContext => {
     const context = evidenceContext({ record_type: "episode", record_id: episode.id });
     const evidence_context =
@@ -883,7 +918,10 @@ async function buildMergedEpisode(
     }),
   );
   const access = episodeAccessFromCombinedDisclosureLabel(
-    combineMemoryDisclosureLabels(rawEpisodes.map(memoryDisclosureLabelFromEpisodeAccess)),
+    combineMemoryDisclosureLabels([
+      ...rawEpisodes.map(memoryDisclosureLabelFromEpisodeAccess),
+      ...correctionLabels,
+    ]),
   );
   const rawEpisodeIds = rawEpisodes.map((episode) => episode.id);
 
@@ -963,12 +1001,15 @@ function buildChange(item: ConsolidatorPlan["items"][number]): OfflineChange {
   };
 }
 
-function staleRemergeError(familyId: ConsolidationFamilyId): OfflineProcessError {
+function staleRemergeError(
+  familyId: ConsolidationFamilyId,
+  detail = "current version changed since planning",
+): OfflineProcessError {
   return {
     process: "consolidator",
     code: "CONSOLIDATION_FAMILY_STALE",
     target_id: familyId,
-    message: `Current version of consolidation family ${familyId} changed since planning`,
+    message: `Consolidation family ${familyId}: ${detail}`,
   };
 }
 
@@ -979,20 +1020,26 @@ function assertPlanItemMatchesSources(
   const rawEpisodeIds = rawEpisodes.map((episode) => episode.id);
 
   if (!sameEpisodeIdSet(item.source_episode_ids, rawEpisodeIds)) {
-    throw new StorageError("Consolidator plan source ids no longer match raw episode rows", {
-      code: "CONSOLIDATOR_PLAN_INVALID",
+    throw new StorageError("Consolidator plan references missing raw episodes", {
+      code: PLAN_INVALID,
+    });
+  }
+
+  if (rawEpisodes.some((episode) => (episode.episode_kind ?? "raw") !== "raw")) {
+    throw new StorageError("Consolidator plan source ids must be raw episodes", {
+      code: PLAN_INVALID,
     });
   }
 
   if (item.coverage_hash !== coverageHashForEpisodes(rawEpisodes)) {
     throw new StorageError("Consolidator plan coverage hash is stale", {
-      code: "CONSOLIDATOR_PLAN_INVALID",
+      code: PLAN_INVALID,
     });
   }
 
   if (!sameEpisodeIdSet(item.source_episode_ids, item.merged_episode.lineage.derived_from)) {
     throw new StorageError("Consolidator version lineage must reference raw leaf episodes", {
-      code: "CONSOLIDATOR_PLAN_INVALID",
+      code: PLAN_INVALID,
     });
   }
 
@@ -1002,7 +1049,7 @@ function assertPlanItemMatchesSources(
     item.merged_episode.consolidation_coverage_hash !== item.coverage_hash
   ) {
     throw new StorageError("Consolidator plan version metadata is invalid", {
-      code: "CONSOLIDATOR_PLAN_INVALID",
+      code: PLAN_INVALID,
     });
   }
 }
@@ -1065,6 +1112,11 @@ export class ConsolidatorProcess implements OfflineProcess {
           const tokensBefore = tracker.getTokensUsed(this.name);
           try {
             const merged = await buildMergedEpisode(ctx, llmClient, candidate);
+            const previous = candidate.previousCurrentVersionEpisodeId;
+            const previousStats =
+              previous !== null && candidate.newRawEpisodes.length === 0
+                ? statsById.get(previous)
+                : undefined;
             items.push({
               family_id: candidate.familyId,
               previous_current_version_episode_id: candidate.previousCurrentVersionEpisodeId,
@@ -1072,7 +1124,7 @@ export class ConsolidatorProcess implements OfflineProcess {
               new_raw_episode_ids: candidate.newRawEpisodes.map((episode) => episode.id),
               coverage_hash: candidate.coverageHash,
               merged_episode: serializeEpisode(merged.episode),
-              inherited_tier: merged.inheritedTier,
+              inherited_tier: previousStats?.tier ?? merged.inheritedTier,
               tokens_used: tracker.getTokensUsed(this.name) - tokensBefore,
             });
           } catch (error) {
@@ -1134,37 +1186,36 @@ export class ConsolidatorProcess implements OfflineProcess {
         continue;
       }
 
-      const rawEpisodes = await ctx.episodicRepository.getMany(item.source_episode_ids);
-
-      if (rawEpisodes.length !== uniqueEpisodeIds(item.source_episode_ids).length) {
-        throw new StorageError("Consolidator plan references missing raw episodes", {
-          code: "CONSOLIDATOR_PLAN_INVALID",
-        });
-      }
-
-      if (rawEpisodes.some((episode) => (episode.episode_kind ?? "raw") !== "raw")) {
-        throw new StorageError("Consolidator plan source ids must be raw episodes", {
-          code: "CONSOLIDATOR_PLAN_INVALID",
-        });
-      }
-
-      assertPlanItemMatchesSources(item, rawEpisodes);
-
-      const newRawEpisodeIds = uniqueEpisodeIds(item.new_raw_episode_ids);
-      const newRawEpisodes = rawEpisodes.filter((episode) => newRawEpisodeIds.includes(episode.id));
-
-      if (newRawEpisodes.length !== newRawEpisodeIds.length) {
-        throw new StorageError("Consolidator plan references missing new raw episodes", {
-          code: "CONSOLIDATOR_PLAN_INVALID",
-        });
-      }
-
       const existingMemberRawIds =
         previousVersionId === null
           ? []
           : ctx.episodicRepository
               .listConsolidationMembers(familyId)
               .map((member) => member.raw_episode_id);
+      if (isRemerge && !sameEpisodeIdSet(item.source_episode_ids, existingMemberRawIds)) {
+        errors.push(staleRemergeError(familyId, "membership changed since planning"));
+        continue;
+      }
+
+      const rawEpisodes = await ctx.episodicRepository.getMany(
+        uniqueEpisodeIds(item.source_episode_ids),
+      );
+      try {
+        assertPlanItemMatchesSources(item, rawEpisodes);
+      } catch (error) {
+        if (!isRemerge || !(error instanceof StorageError) || error.code !== PLAN_INVALID)
+          throw error;
+        errors.push(offlineProcessError(this.name, error, { target_id: familyId }));
+        continue;
+      }
+
+      const newRawEpisodeIds = uniqueEpisodeIds(item.new_raw_episode_ids);
+      const newRawEpisodes = rawEpisodes.filter((episode) => newRawEpisodeIds.includes(episode.id));
+      if (newRawEpisodes.length !== newRawEpisodeIds.length) {
+        throw new StorageError("Consolidator plan references missing new raw episodes", {
+          code: PLAN_INVALID,
+        });
+      }
       const expectedNewRawEpisodeIds = uniqueEpisodeIds(item.source_episode_ids).filter(
         (episodeId) => !existingMemberRawIds.includes(episodeId),
       );
@@ -1173,7 +1224,7 @@ export class ConsolidatorProcess implements OfflineProcess {
         throw new StorageError(
           "Consolidator plan new raw episode ids must equal source ids minus existing family members",
           {
-            code: "CONSOLIDATOR_PLAN_INVALID",
+            code: PLAN_INVALID,
           },
         );
       }
@@ -1186,22 +1237,23 @@ export class ConsolidatorProcess implements OfflineProcess {
         continue;
       }
 
-      if (isRemerge) {
-        if (
-          !sameEpisodeIdSet(item.source_episode_ids, existingMemberRawIds) ||
-          !ctx.episodicRepository.isEpisodeEffectivelyVisible(previousVersionId)
-        ) {
-          errors.push({
-            process: this.name,
-            code: "CONSOLIDATOR_PLAN_INVALID",
-            target_id: familyId,
-            message: `Consolidation family ${familyId} lost its active version or its membership changed since planning`,
-          });
-          continue;
-        }
-      } else if (
+      const previousVersion = isRemerge
+        ? await ctx.episodicRepository.get(previousVersionId)
+        : null;
+      const previousStats = isRemerge ? ctx.episodicRepository.getStats(previousVersionId) : null;
+      if (
+        isRemerge &&
+        (previousVersion === null || previousStats === null || previousStats.archived)
+      ) {
+        errors.push(
+          staleRemergeError(familyId, "its active version or statistics are no longer available"),
+        );
+        continue;
+      }
+      if (
+        !isRemerge &&
         findCoveringFamily(await loadActiveFamilyAnchors(ctx), item.source_episode_ids) !==
-        undefined
+          undefined
       ) {
         continue;
       }
@@ -1218,13 +1270,23 @@ export class ConsolidatorProcess implements OfflineProcess {
       let createdVersion = false;
 
       try {
+        if (isRemerge) {
+          const writtenAt = ctx.clock.now();
+          mergedEpisode.created_at = writtenAt;
+          mergedEpisode.updated_at = writtenAt;
+        }
         await ctx.episodicRepository.createEpisode(mergedEpisode);
         createdVersion = true;
-        ctx.episodicRepository.updateStats(mergedEpisode.id, {
-          tier: item.inherited_tier,
-          promoted_at: ctx.clock.now(),
-          promoted_from: "consolidator",
-        });
+        ctx.episodicRepository.updateStats(
+          mergedEpisode.id,
+          previousStats === null
+            ? {
+                tier: item.inherited_tier,
+                promoted_at: ctx.clock.now(),
+                promoted_from: "consolidator",
+              }
+            : remergeStats(previousStats),
+        );
 
         if (previousVersionId === null) {
           ctx.episodicRepository.createConsolidationFamily({

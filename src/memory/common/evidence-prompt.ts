@@ -1,4 +1,4 @@
-import { BudgetExceededError } from "../../util/errors.js";
+import { BudgetExceededError, StorageError } from "../../util/errors.js";
 import type { AnnotationTarget } from "../identity/annotations.js";
 import type { MemoryDisclosureLabelMetadata } from "./disclosure-label.js";
 
@@ -13,6 +13,8 @@ export const MEMORY_EVIDENCE_GUIDANCE =
   "Annotations are audited corrections attached after a record was written; lifecycle=archived marks a record retired from recall.";
 export const SELF_CORRECTION_GUIDANCE =
   "Annotations are corrections attached to a record after it was written. Those with author=borg are my own and unaudited; the others are audited.";
+export const INHERITED_CORRECTION_GUIDANCE =
+  "An inherited correction is shown on attached_to and was written against original_record. Its seq, target_changed, and quoted_span_present refer to original_record.";
 // A structural slot, not text matching: ordinary prompts omit it altogether.
 export const EVIDENCE_GUIDANCE = Symbol("evidence guidance");
 const CONTEXT_FIELD = "__borg_evidence_context";
@@ -26,6 +28,8 @@ type AnnotationPromptRow = {
   seq?: number;
   targets_correction_seq?: number;
   original_record?: AnnotationTarget;
+  attached_to?: AnnotationTarget;
+  target_ids?: string[];
   target_changed?: boolean | null;
   quoted_span_present?: boolean | null;
   disclosure?: string;
@@ -36,6 +40,7 @@ export type AnnotationPromptFields = {
   annotations?: AnnotationPromptRow[];
   annotations_omitted?: number;
   self_correction_count?: number;
+  inherited_correction_guidance?: typeof INHERITED_CORRECTION_GUIDANCE;
 };
 export type EpisodeEvidenceContext = AnnotationPromptFields & {
   lifecycle?: "archived" | "inactive" | "unknown";
@@ -93,6 +98,7 @@ const ENVELOPE_FIELDS = [
   "annotations",
   "annotations_omitted",
   "self_correction_count",
+  "inherited_correction_guidance",
   "visible_lineage",
   "lineage_omitted",
 ] as const;
@@ -102,6 +108,7 @@ function renderEvidencePrompt(
   payload: unknown,
   format: "json" | "compact_json" | "lines",
   guidanceText = MEMORY_EVIDENCE_GUIDANCE,
+  requireCompleteAnnotations = false,
 ): string {
   const slots: Slot[] = [];
   const clone = (value: unknown, depth = 0): unknown => {
@@ -157,6 +164,8 @@ function renderEvidencePrompt(
   // Reserve labels and omission counts for every target before spending on text.
   for (const { row, context } of slots) {
     if (context.lifecycle !== undefined) row.lifecycle = context.lifecycle;
+    if (context.inherited_correction_guidance !== undefined)
+      row.inherited_correction_guidance = context.inherited_correction_guidance;
     setCount(
       row,
       "annotations_omitted",
@@ -185,6 +194,7 @@ function renderEvidencePrompt(
     serialize(retainedGuidance()).length - ordinary.length <= MAX_EVIDENCE_PROMPT_CONTEXT_CHARS;
   if (!slots.every(fitsRecord) || !fitsPrompt()) {
     // Even the mandatory per-target labels/counts exceed the budget. Do not send an oversized call.
+    if (requireCompleteAnnotations) throw incompleteAnnotationsError();
     throw new BudgetExceededError("Evidence labels exceed the prompt context budget", {
       code: "OFFLINE_BUDGET_EXCEEDED",
     });
@@ -241,7 +251,19 @@ function renderEvidencePrompt(
       admitAnnotations(slot, row, source);
     }
   }
+  if (
+    requireCompleteAnnotations &&
+    slots.some(({ row }) => row.annotations_omitted !== undefined)
+  ) {
+    throw incompleteAnnotationsError();
+  }
   return serialize(retainedGuidance());
+}
+
+function incompleteAnnotationsError(): StorageError {
+  return new StorageError("Family corrections do not fit in full within the annotation limits", {
+    code: "EVIDENCE_ANNOTATIONS_INCOMPLETE",
+  });
 }
 
 export function renderEvidencePromptJson(
@@ -250,6 +272,10 @@ export function renderEvidencePromptJson(
 ): string {
   return renderEvidencePrompt(payload, options.compact ? "compact_json" : "json", options.guidance);
 }
-export function renderEvidencePromptLines(parts: readonly unknown[], guidance?: string): string {
-  return renderEvidencePrompt(parts, "lines", guidance);
+export function renderEvidencePromptLines(
+  parts: readonly unknown[],
+  guidance?: string,
+  options: { requireCompleteAnnotations?: boolean } = {},
+): string {
+  return renderEvidencePrompt(parts, "lines", guidance, options.requireCompleteAnnotations);
 }

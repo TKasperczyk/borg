@@ -19,6 +19,8 @@ import {
 import type { EpisodeEvidenceReader } from "./episode-evidence.js";
 import type { SemanticNodeRepository } from "../semantic/repository.js";
 import {
+  INHERITED_CORRECTION_GUIDANCE,
+  MAX_EVIDENCE_ANNOTATIONS_PER_RECORD,
   renderEvidencePromptJson,
   type AnnotationPromptFields,
   type EpisodeEvidenceContext,
@@ -50,6 +52,8 @@ export const recordEvidenceShape = {
         seq: z.number().int().positive().optional(),
         targets_correction_seq: z.number().int().positive().optional(),
         original_record: recordCorrectionTargetSchema.optional(),
+        attached_to: recordCorrectionTargetSchema.optional(),
+        target_ids: z.array(z.string()).optional(),
         target_changed: z.boolean().nullable().optional(),
         quoted_span_present: z.boolean().nullable().optional(),
         disclosure: z.string().optional(),
@@ -59,6 +63,7 @@ export const recordEvidenceShape = {
     .optional(),
   annotations_omitted: z.number().int().nonnegative().optional(),
   self_correction_count: z.number().int().positive().optional(),
+  inherited_correction_guidance: z.literal(INHERITED_CORRECTION_GUIDANCE).optional(),
 };
 
 /** Tool schemas validate the fully bounded model-facing object, never the internal marker. */
@@ -103,6 +108,8 @@ export async function readRecordAnnotationContexts(
   const requested = new Map(targets.map((target) => [annotationTargetKey(target), target]));
   const selections = [...requested].map(([key, target]) => {
     const exact = byTarget.get(key) ?? [];
+    const own = selectAnnotationPromptRows(exact, options);
+    const seen = new Set(exact.map((annotation) => annotation.stream_entry_id));
     const inherited = (
       target.record_type === "episode"
         ? (familySources?.get(target.record_id as EpisodeId) ?? [])
@@ -110,16 +117,28 @@ export async function readRecordAnnotationContexts(
     )
       .map(episodeTarget)
       .flatMap((origin) =>
-        (byTarget.get(annotationTargetKey(origin)) ?? []).map((annotation) => ({
-          ...annotation,
-          original_record: origin,
-        })),
+        (byTarget.get(annotationTargetKey(origin)) ?? []).flatMap((annotation) => {
+          if (seen.has(annotation.stream_entry_id)) return [];
+          seen.add(annotation.stream_entry_id);
+          return [{ ...annotation, original_record: origin }];
+        }),
       );
-    const annotations =
-      inherited.length === 0
-        ? exact
-        : [...exact, ...inherited].sort((a, b) => (b.written_at ?? 0) - (a.written_at ?? 0));
-    return { target, selection: selectAnnotationPromptRows(annotations, options) };
+    if (inherited.length === 0) return { target, selection: own };
+    inherited.sort((a, b) => (b.written_at ?? 0) - (a.written_at ?? 0));
+    const inheritedSelection = selectAnnotationPromptRows(inherited, {
+      ...options,
+      maxAnnotations:
+        (options.maxAnnotations ?? MAX_EVIDENCE_ANNOTATIONS_PER_RECORD) - own.selected.length,
+    });
+    return {
+      target,
+      selection: {
+        ...own,
+        selected: [...own.selected, ...inheritedSelection.selected],
+        totalCount: own.totalCount + inheritedSelection.totalCount,
+        selfCorrectionCount: own.selfCorrectionCount + inheritedSelection.selfCorrectionCount,
+      },
+    };
   });
   const texts = new Map<string, string>();
   const episodeLabels = new Map<string, MemoryDisclosureLabel>();
@@ -184,6 +203,9 @@ export async function readRecordAnnotationContexts(
         selection,
         (row) => texts.get(annotationTargetKey(row.self_correction?.original_record ?? target)),
         (source) => episodeLabels.get(source.record_id),
+        target.record_type === "episode" && familySources?.has(target.record_id as EpisodeId)
+          ? target
+          : undefined,
       );
       return Object.keys(annotations).length === 0 ? [] : [[key, annotations]];
     }),

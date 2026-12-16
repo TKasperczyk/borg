@@ -6,17 +6,29 @@ import {
   createRecordEvidenceFixture,
 } from "../../cognition/record-evidence-test-support.js";
 import { withRetrievedRecordEvidence } from "../../cognition/record-evidence.js";
-import { withEpisodeEvidenceContext } from "../../memory/common/episode-evidence.js";
-import { buildConsolidationCoverageHash } from "../../memory/episodic/index.js";
+import { summarizeRetrievedEpisodes } from "../../cognition/deliberation/prompt/retrieval.js";
+import {
+  INHERITED_CORRECTION_GUIDANCE,
+  MAX_EVIDENCE_ANNOTATION_CHARS,
+  MAX_EVIDENCE_ANNOTATIONS_PER_RECORD,
+  withEpisodeEvidenceContext,
+} from "../../memory/common/episode-evidence.js";
+import {
+  buildConsolidationCoverageHash,
+  type EpisodeStatsPatch,
+} from "../../memory/episodic/index.js";
 import { RecordCorrectionService } from "../../memory/lifecycle-ops/correct-record.js";
 import { memoryDisclosureLabelFromEpisodeAccess } from "../../retrieval/index.js";
 import { createEpisodicGetTool } from "../../tools/internal/episodic-get.js";
 import {
   createConsolidationFamilyId,
+  createStreamEntryId,
   DEFAULT_SESSION_ID,
   parseEntityId,
   parseEpisodeId,
+  type EpisodeId,
 } from "../../util/ids.js";
+import { ManualClock } from "../../util/clock.js";
 import {
   MEMORY_SOURCE_LANGUAGE_GUIDANCE,
   SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE,
@@ -66,6 +78,29 @@ function createProcess(harness: OfflineTestHarness) {
   });
 }
 
+async function recordSelfCorrection(
+  h: OfflineTestHarness,
+  targetId: EpisodeId,
+  evidenceId: EpisodeId,
+  note: string,
+  span?: string,
+) {
+  await new RecordCorrectionService({ ...h, entryIndex: h.createContext().entryIndex! }).correct(
+    {
+      target_id: targetId,
+      correction_note: note,
+      corrects_span: span,
+      evidence: [{ id: evidenceId, basis: "own_read" }],
+    },
+    {
+      path: "tool",
+      turnOrigin: "autonomous",
+      turnId: "synthetic-wake",
+      streamWriter: h.streamWriter,
+    },
+  );
+}
+
 function consolidationEmbeddingText(
   title: string,
   narrative: string,
@@ -86,11 +121,354 @@ function unitVector(degrees: number): number[] {
 
 describe("consolidator process", () => {
   const cleanup: Array<() => Promise<void>> = [];
+  const [firstVector, secondVector, thirdVector] = [
+    [1, 0, 0, 0],
+    [0, 1, 0, 0],
+    [0, 0, 1, 0],
+  ];
+
+  async function seedFamilies(
+    vectors = [firstVector!],
+    membersPerFamily = 2,
+    extraMerges = vectors.length,
+  ) {
+    const clock = new ManualClock(1_000_000);
+    const llm = new FakeLLMClient({
+      responses: Array.from({ length: vectors.length + extraMerges }, (_, index) =>
+        createConsolidationResponse(`Version ${index}`, `Synthetic narrative ${index}.`),
+      ),
+    });
+    const h = await createOfflineTestHarness({
+      clock,
+      llmClient: llm,
+      configOverrides: { offline: { consolidator: { maxClustersPerRun: vectors.length } } },
+    });
+    cleanup.push(h.cleanup);
+    for (const vector of vectors) {
+      for (let index = 0; index < membersPerFamily; index += 1) {
+        await h.episodicRepository.createEpisode(createEpisodeFixture({ shared: true }, vector));
+      }
+    }
+    const process = createProcess(h);
+    const initial = await process.run(h.createContext(), { dryRun: false });
+    expect(initial.errors).toEqual([]);
+    expect(initial.changes).toHaveLength(vectors.length);
+    const families = h.episodicRepository.listConsolidationFamilies();
+    return {
+      h,
+      process,
+      clock,
+      llm,
+      families,
+      remergeOptions: { params: { remergeFamilyIds: families.map((family) => family.family_id) } },
+    };
+  }
 
   afterEach(async () => {
     while (cleanup.length > 0) {
       await cleanup.pop()?.();
     }
+  });
+
+  it("rebuilds a named replacement from its members and keeps the previous version's latest stats", async () => {
+    const {
+      h,
+      process,
+      clock,
+      families: [family],
+      remergeOptions,
+    } = await seedFamilies();
+    const repo = h.episodicRepository;
+    const priorId = family!.current_version_episode_id;
+    const [earlyMember, lateMember] = repo.listConsolidationMembers(family!.family_id);
+    const earlySpan = { start_time: 950_000, end_time: 951_000 };
+    const lateSpan = { start_time: 997_000, end_time: 999_000 };
+    const confidence = 0.6;
+    const significance = 0.83;
+    const emotionalArc = {
+      start: { valence: -0.5, arousal: 0.3 },
+      peak: { valence: -0.7, arousal: 0.6 },
+      end: { valence: -0.2, arousal: 0.25 },
+      dominant_emotion: null,
+    };
+    await repo.update(earlyMember!.raw_episode_id, {
+      ...earlySpan,
+      confidence,
+      emotional_arc: emotionalArc,
+    });
+    await repo.update(lateMember!.raw_episode_id, { ...lateSpan, significance });
+    const step = 10_000;
+    clock.advance(step);
+    await repo.update(priorId, { ...lateSpan, significance: 0.35, confidence: 0.75 });
+    const memberFields = {
+      start_time: earlySpan.start_time,
+      end_time: lateSpan.end_time,
+      significance,
+      confidence,
+      emotional_arc: emotionalArc,
+    };
+    const metrics = {
+      retrieval_count: 21,
+      use_count: 7,
+      last_retrieved: clock.now(),
+      win_rate: 0.52,
+      tier: "T4",
+      promoted_at: 970_000,
+      promoted_from: "reflector",
+      last_decayed_at: 996_000,
+      heat_multiplier: 0.61,
+      valence_mean: -0.5,
+    } satisfies EpisodeStatsPatch;
+    repo.updateStats(priorId, {
+      ...metrics,
+      gist: "Old text gist",
+      gist_generated_at: clock.now(),
+    });
+    const plannedAt = clock.advance(step);
+    const plan = await process.plan(h.createContext(), remergeOptions);
+    expect(plan.items[0]?.inherited_tier).toBe(metrics.tier);
+    expect(plan.items[0]?.merged_episode).toMatchObject({
+      ...memberFields,
+      created_at: plannedAt,
+      updated_at: plannedAt,
+    });
+    const writtenAt = clock.advance(step);
+    repo.updateStats(priorId, {
+      retrieval_count: metrics.retrieval_count + 1,
+      last_retrieved: clock.now(),
+    });
+    const result = await process.apply(h.createContext(), plan);
+    expect(result.errors).toEqual([]);
+    expect(result.changes).toHaveLength(1);
+    const nextId = repo.getConsolidationFamily(family!.family_id)!.current_version_episode_id;
+    expect(nextId).not.toBe(priorId);
+    expect(await repo.get(nextId)).toMatchObject({
+      ...memberFields,
+      created_at: writtenAt,
+      updated_at: writtenAt,
+    });
+    const previousStats = repo.getStats(priorId)!;
+    expect(repo.getStats(nextId)).toEqual({
+      ...previousStats,
+      episode_id: nextId,
+      gist: null,
+      gist_generated_at: null,
+    });
+  });
+
+  it.each(["audited note", "self-correction"] as const)(
+    "keeps public members from making the text public when an older version's %s is private",
+    async (kind) => {
+      const {
+        h,
+        process,
+        llm,
+        families: [family],
+        remergeOptions,
+      } = await seedFamilies(undefined, 2, 2);
+      const repo = h.episodicRepository;
+      const olderId = family!.current_version_episode_id;
+      expect((await process.run(h.createContext(), remergeOptions)).changes).toHaveLength(1);
+      const audience = h.entityRepository.add({
+        id: parseEntityId("ent_bbbbbbbbbbbbbbbb"),
+        canonicalName: "Confirmed participant",
+      }).id;
+      const note = "An audited detail from a private record.";
+      if (kind === "audited note") {
+        await repo.update(olderId, { audience_entity_id: audience, shared: false });
+        recordTestAnnotation(h.identityEventRepository, olderId, note);
+      } else {
+        const evidence = await repo.createEpisode(
+          createEpisodeFixture(
+            {
+              audience_entity_id: audience,
+              shared: false,
+            },
+            secondVector,
+          ),
+        );
+        await recordSelfCorrection(h, olderId, evidence.id, note);
+        expect((await repo.get(olderId, { includeArchived: true }))?.shared).toBe(true);
+      }
+      const plan = await process.plan(h.createContext(), remergeOptions);
+      expect(plan.errors).toEqual([]);
+      expect(String(llm.requests[2]?.messages[0]?.content)).toContain(note);
+      expect(plan.items[0]?.merged_episode).toMatchObject({
+        shared: false,
+        origin_audience_entity_ids: [audience],
+      });
+      expect((await process.apply(h.createContext(), plan)).changes).toHaveLength(1);
+      const replacement = await repo.get(
+        repo.getConsolidationFamily(family!.family_id)!.current_version_episode_id,
+      );
+      expect(replacement?.shared).toBe(false);
+    },
+  );
+
+  it("uses the disclosure of a self-correction in the first merge's raw evidence", async () => {
+    const llm = new FakeLLMClient({
+      responses: [createConsolidationResponse("Initial version", "A synthetic consolidation.")],
+    });
+    const h = await createOfflineTestHarness({ llmClient: llm });
+    cleanup.push(h.cleanup);
+    const repo = h.episodicRepository;
+    const audience = h.entityRepository.add({ canonicalName: "Private witness" }).id;
+    const target = await repo.createEpisode(createEpisodeFixture({ shared: true }, firstVector));
+    await repo.createEpisode(createEpisodeFixture({ shared: true }, firstVector));
+    const evidence = await repo.createEpisode(
+      createEpisodeFixture({ audience_entity_id: audience, shared: false }, secondVector),
+    );
+    const note = "A correction supported by a private witness.";
+    await recordSelfCorrection(h, target.id, evidence.id, note);
+    const plan = await createProcess(h).plan(h.createContext());
+    expect(plan.errors).toEqual([]);
+    expect(plan.items[0]?.merged_episode).toMatchObject({
+      shared: false,
+      origin_audience_entity_ids: [audience],
+    });
+    const prompt = String(llm.requests[0]?.messages[0]?.content);
+    expect(prompt).not.toContain(FAMILY_CORRECTIONS_HEADING);
+    expect(promptRows(prompt).find((row) => row.id === target.id)).toMatchObject({
+      annotations: [{ text: note }],
+    });
+  });
+
+  it.each(["membership", "raw body"] as const)(
+    "reports a named plan with changed %s and applies the families before and after it",
+    async (drift) => {
+      const { h, process, families, remergeOptions } = await seedFamilies([
+        firstVector!,
+        secondVector!,
+        thirdVector!,
+      ]);
+      const repo = h.episodicRepository;
+      const plan = await process.plan(h.createContext(), remergeOptions);
+      const [first, stale, last] = plan.items;
+      const staleRawId = stale!.source_episode_ids[0]!;
+      if (drift === "membership") {
+        h.db
+          .prepare("DELETE FROM consolidation_members WHERE family_id = ? AND raw_episode_id = ?")
+          .run(stale!.family_id, staleRawId);
+      } else {
+        const getMany = repo.getMany.bind(repo);
+        vi.spyOn(repo, "getMany").mockImplementation(async (ids) =>
+          (await getMany(ids)).filter((episode) => episode.id !== staleRawId),
+        );
+      }
+
+      const context = h.createContext();
+      const result = await process.apply(context, plan);
+      expect(result.errors).toMatchObject([{ target_id: stale!.family_id }]);
+      expect(result.changes.map((change) => change.targets.family_id)).toEqual([
+        first!.family_id,
+        last!.family_id,
+      ]);
+      expect(h.auditLog.list({ run_id: context.runId }).map((row) => row.targets.familyId)).toEqual(
+        [last!.family_id, first!.family_id],
+      );
+      expect(repo.getConsolidationFamily(stale!.family_id)?.current_version_episode_id).toBe(
+        families[1]!.current_version_episode_id,
+      );
+    },
+  );
+
+  it.each([
+    {
+      limit: "count",
+      members: 2,
+      notes: MAX_EVIDENCE_ANNOTATIONS_PER_RECORD + 1,
+      text: "Short correction.",
+    },
+    { limit: "text", members: 2, notes: 1, text: "字".repeat(MAX_EVIDENCE_ANNOTATION_CHARS + 1) },
+    { limit: "record", members: 2, notes: 2, text: "\u0000".repeat(MAX_EVIDENCE_ANNOTATION_CHARS) },
+    {
+      limit: "prompt",
+      members: 8,
+      notes: MAX_EVIDENCE_ANNOTATIONS_PER_RECORD,
+      text: "字".repeat(MAX_EVIDENCE_ANNOTATION_CHARS),
+    },
+  ])(
+    "refuses a family before calling the model when a correction exceeds the $limit limit",
+    async ({ members, notes, text }) => {
+      const {
+        h,
+        process,
+        families: [family],
+        remergeOptions,
+        llm,
+      } = await seedFamilies(undefined, members);
+      for (const member of h.episodicRepository.listConsolidationMembers(family!.family_id)) {
+        for (let index = 0; index < notes; index += 1) {
+          recordTestAnnotation(h.identityEventRepository, member.raw_episode_id, text);
+        }
+      }
+      const plan = await process.plan(h.createContext(), remergeOptions);
+      expect(plan.items).toEqual([]);
+      expect(plan.errors).toMatchObject([
+        {
+          code: "EVIDENCE_ANNOTATIONS_INCOMPLETE",
+          target_id: family!.family_id,
+        },
+      ]);
+      expect(plan.budget_exhausted).toBe(false);
+      expect(llm.requests).toHaveLength(1);
+    },
+  );
+
+  it("keeps the current version's own slots and renders a multi-target event once", async () => {
+    const {
+      h,
+      families: [family],
+    } = await seedFamilies();
+    const currentId = family!.current_version_episode_id;
+    const [member] = h.episodicRepository.listConsolidationMembers(family!.family_id);
+    const memberId = member!.raw_episode_id;
+    const targetIds = [currentId, memberId];
+    const both = "A correction recorded against both versions of the evidence.";
+    const own = "A correction recorded against the current version.";
+    const inherited = "A correction recorded against the member.";
+    const eventId = createStreamEntryId();
+    for (const id of targetIds) {
+      h.identityEventRepository.record({
+        record_type: "episode",
+        record_id: id,
+        action: "synthetic_operator_audit",
+        provenance: { kind: "manual" },
+        ts: 1_000,
+        new_value: {
+          stream_entry_id: eventId,
+          annotation: { event: "episode_annotation", target_ids: targetIds, correction: both },
+        },
+      });
+    }
+    recordTestAnnotation(h.identityEventRepository, currentId, own, { ts: 2_000 });
+    recordTestAnnotation(h.identityEventRepository, memberId, "Older inherited correction.", {
+      ts: 3_000,
+    });
+    recordTestAnnotation(h.identityEventRepository, memberId, inherited, { ts: 4_000 });
+
+    const episode = (await h.episodicRepository.get(currentId))!;
+    const fixture = createRecordEvidenceFixture();
+    const recalled = await withRetrievedRecordEvidence(h, {
+      episodes: [{ ...fixture.episodes[0]!, episode }],
+    });
+    const source = { record_type: "episode", record_id: memberId };
+    const attachedTo = { record_type: "episode", record_id: currentId };
+    expect(recalled.episodes[0]?.episode).toMatchObject({
+      evidence_context: {
+        inherited_correction_guidance: INHERITED_CORRECTION_GUIDANCE,
+        annotations: [
+          { text: own },
+          { text: both, target_ids: targetIds },
+          { text: inherited, original_record: source, attached_to: attachedTo },
+        ],
+        annotations_omitted: 1,
+      },
+    });
+    const rendered = summarizeRetrievedEpisodes("Recall", recalled.episodes);
+    expect(rendered).toContain(INHERITED_CORRECTION_GUIDANCE);
+    expect(rendered).toContain(`"attached_to":${JSON.stringify(attachedTo)}`);
+    expect(rendered).toContain(`"original_record":${JSON.stringify(source)}`);
   });
 
   it.each([false, true])(
@@ -547,28 +925,16 @@ describe("consolidator process", () => {
     });
     const h = await createOfflineTestHarness({ llmClient: llm });
     cleanup.push(h.cleanup);
+    const originalText = "観察は確定。";
     const original = await h.episodicRepository.createEpisode(
-      createEpisodeFixture({ narrative: "観察は確定。", tags: ["fixture"] }, [1, 0, 0, 0]),
+      createEpisodeFixture({ narrative: originalText, tags: ["fixture"] }, [1, 0, 0, 0]),
     );
     const peer = await h.episodicRepository.createEpisode(
       createEpisodeFixture({ tags: ["fixture"] }, [1, 0, 0, 0]),
     );
     const target = { record_type: "episode", record_id: original.id } as const;
     recordTestAnnotation(h.identityEventRepository, original.id, operatorAnnotation);
-    await new RecordCorrectionService({ ...h, entryIndex: h.createContext().entryIndex! }).correct(
-      {
-        target_id: original.id,
-        correction_note: correctionNote,
-        corrects_span: "観察は確定。",
-        evidence: [{ id: peer.id, basis: "own_read" }],
-      },
-      {
-        path: "tool",
-        turnOrigin: "autonomous",
-        turnId: "synthetic-wake",
-        streamWriter: h.streamWriter,
-      },
-    );
+    await recordSelfCorrection(h, original.id, peer.id, correctionNote, originalText);
     const process = createProcess(h);
     const result = await process.run(h.createContext(), { dryRun: false });
     expect(result.errors).toEqual([]);

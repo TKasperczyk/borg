@@ -292,6 +292,9 @@ export class IdentityEventRepository {
         if (writtenAt === undefined) skip("invalid_timestamp");
         results.get(key)!.annotations.push({
           stream_entry_id,
+          ...(annotation.target_ids !== undefined && annotation.target_ids.length > 1
+            ? { target_ids: annotation.target_ids }
+            : {}),
           text,
           ...(writtenAt === undefined ? {} : { written_at: writtenAt }),
           authority: annotation.authority ?? null,

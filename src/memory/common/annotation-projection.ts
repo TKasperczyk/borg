@@ -8,6 +8,7 @@ import { utf16SafePrefixEnd } from "../../util/utf16-boundary.js";
 import { memoryDisclosurePayloadFields } from "./disclosure-serializers.js";
 import { unknownMemoryDisclosureLabel, type MemoryDisclosureLabel } from "./disclosure-label.js";
 import {
+  INHERITED_CORRECTION_GUIDANCE,
   MAX_EVIDENCE_ANNOTATIONS_PER_RECORD,
   MAX_EVIDENCE_ANNOTATION_CHARS,
   MAX_EVIDENCE_AUTHORITY_CHARS,
@@ -73,6 +74,7 @@ export function renderSelectedAnnotations(
   }: ReturnType<typeof selectAnnotationPromptRows>,
   readText: (annotation: EvidenceAnnotation) => string | undefined,
   readDisclosure?: (source: AnnotationTarget) => MemoryDisclosureLabel | undefined,
+  familyTarget?: AnnotationTarget,
 ): AnnotationPromptFields {
   // target_changed compares the stored correction hash with the record text read for this page
   // build. A loaded body is reused, otherwise the reader batches the missing bodies for selected
@@ -88,6 +90,9 @@ export function renderSelectedAnnotations(
     return hash;
   };
   return {
+    ...(selected.some((annotation) => annotation.original_record !== undefined)
+      ? { inherited_correction_guidance: INHERITED_CORRECTION_GUIDANCE }
+      : {}),
     ...(selected.length === 0
       ? {}
       : {
@@ -117,6 +122,10 @@ export function renderSelectedAnnotations(
                 annotation.authority === null || correction !== undefined
                   ? null
                   : excerpt(annotation.authority, MAX_EVIDENCE_AUTHORITY_CHARS),
+              ...(annotation.original_record === undefined ? {} : { attached_to: familyTarget }),
+              ...(familyTarget === undefined || annotation.target_ids === undefined
+                ? {}
+                : { target_ids: annotation.target_ids }),
               ...(correction === undefined
                 ? annotation.original_record === undefined
                   ? {}
