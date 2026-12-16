@@ -797,7 +797,7 @@ function newInsightPromptPayload(input: {
         ? { sampled_episode_ids: input.loaded.sampledEvidenceEpisodeIds }
         : {
             evidence_selection:
-              "The proposer cited specific episodes of this cluster as its support. The cited ones that fit are listed in supplied_cited_episode_ids and come first in evidence_episodes; any episodes after them are other members of the same cluster, added while the packet had room.",
+              "The reflector cited specific episodes of this cluster when it made this proposal. The cited ones that fit are listed in supplied_cited_episode_ids and come first in evidence_episodes; any episodes after them are other members of the same cluster, added while the packet had room. The citations were chosen for the reflector's own candidate text, which for an update can differ from the description shown; judge the description shown against the evidence.",
             supplied_cited_episode_ids: suppliedCitedEpisodeIds,
             omitted_cited_episode_count:
               uniqueCitedEpisodeIds.length - suppliedCitedEpisodeIds.length,
