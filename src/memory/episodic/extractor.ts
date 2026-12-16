@@ -597,7 +597,7 @@ function buildExtractorPrompt(
       : [
           "A user_msg line may carry your_chosen_silence: the turn that took in that message, and any other message_ids it lists, ended without a reply because you chose not to reply. It belongs to that line and is not a stream entry of its own; cite the listed message ids in source_stream_ids.",
           "Credit each such incoming message to its sender. An episode that covers it says you read it and the turn ended without a reply because you chose that. It must not read as a reply, an acknowledgment, or anything you said.",
-          "your_private_reasoning_never_sent is your own private reasoning for that choice and was never sent to anyone. Do not quote it, and do not turn it into a claim that you said something to the sender. The narrative may say in your own words why you chose not to reply, as your private reasoning.",
+          "your_private_reasoning_never_sent is your own private reasoning for that choice and was never sent to anyone. Do not quote it, and do not turn it into a claim that you said something to the sender. The narrative may give that reason in your own words; whenever it does, it states plainly that the reason was your private reasoning and was never sent or said to anyone.",
           'Keep that reasoning out of the sender\'s facts: it is your judgment about whether to reply, not something the sender said, did, or is. A reason such as "no new material in it" must not become a judgment about the sender, and it is never evidence for relational_slot_updates.',
           "Choosing not to reply is your own action. Whether the message and that choice warrant an episode stays your judgment.",
         ]),

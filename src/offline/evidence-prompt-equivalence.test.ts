@@ -19,7 +19,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 type Renderer = (...args: unknown[]) => string;
 
 // Execute the actual renderer declarations, including their private helper dependencies.
-// The dev declarations are frozen verbatim from b480dee9; no rendered fields are stripped.
+// The dev declarations are frozen from b480dee9, plus one mirrored line: the semantic extractor's
+// guidance that my private reasoning for a choice is not a fact about another participant. No
+// rendered fields are stripped.
 function rendererSource(path: string, source: string, names: string[]): string {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const declarations = new Map<string, ts.Statement>();
@@ -314,7 +316,7 @@ function cases(
 }
 
 const baselineCases = cases([first, second], previous, nodes);
-describe("stage-one prompt equivalence to dev b480dee9", () => {
+describe("stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line", () => {
   for (const [index, fixture] of baselineCases.entries())
     it(`${fixture.name}: ordinary bytes are identical; added context is measured against dev`, async () => {
       const reader = {

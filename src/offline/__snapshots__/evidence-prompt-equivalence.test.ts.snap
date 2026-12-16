@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`stage-one prompt equivalence to dev b480dee9 > belief review: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > belief review: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
   "after": 3171,
   "before": 2627,
@@ -8,7 +8,7 @@ exports[`stage-one prompt equivalence to dev b480dee9 > belief review: ordinary 
 }
 `;
 
-exports[`stage-one prompt equivalence to dev b480dee9 > extractor: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > extractor: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
   "after": 7142,
   "before": 6888,
@@ -16,7 +16,7 @@ exports[`stage-one prompt equivalence to dev b480dee9 > extractor: ordinary byte
 }
 `;
 
-exports[`stage-one prompt equivalence to dev b480dee9 > generic node review: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > generic node review: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
   "after": 4134,
   "before": 3785,
@@ -24,7 +24,7 @@ exports[`stage-one prompt equivalence to dev b480dee9 > generic node review: ord
 }
 `;
 
-exports[`stage-one prompt equivalence to dev b480dee9 > incremental merge: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > incremental merge: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
   "after": 3594,
   "before": 3257,
@@ -32,7 +32,7 @@ exports[`stage-one prompt equivalence to dev b480dee9 > incremental merge: ordin
 }
 `;
 
-exports[`stage-one prompt equivalence to dev b480dee9 > initial merge: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > initial merge: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
   "after": 3350,
   "before": 3096,
@@ -40,7 +40,7 @@ exports[`stage-one prompt equivalence to dev b480dee9 > initial merge: ordinary 
 }
 `;
 
-exports[`stage-one prompt equivalence to dev b480dee9 > new-insight review: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > new-insight review: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
   "after": 5269,
   "before": 4739,
@@ -48,7 +48,7 @@ exports[`stage-one prompt equivalence to dev b480dee9 > new-insight review: ordi
 }
 `;
 
-exports[`stage-one prompt equivalence to dev b480dee9 > procedural split: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > procedural split: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
   "after": 1836,
   "before": 1582,
@@ -56,7 +56,7 @@ exports[`stage-one prompt equivalence to dev b480dee9 > procedural split: ordina
 }
 `;
 
-exports[`stage-one prompt equivalence to dev b480dee9 > procedural synthesis: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > procedural synthesis: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
   "after": 1545,
   "before": 1291,
@@ -64,7 +64,7 @@ exports[`stage-one prompt equivalence to dev b480dee9 > procedural synthesis: or
 }
 `;
 
-exports[`stage-one prompt equivalence to dev b480dee9 > semantic-pair review: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > semantic-pair review: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
   "after": 6681,
   "before": 6109,
@@ -72,7 +72,7 @@ exports[`stage-one prompt equivalence to dev b480dee9 > semantic-pair review: or
 }
 `;
 
-exports[`stage-one prompt equivalence to dev b480dee9 > vector-duplicate review: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > vector-duplicate review: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
   "after": 3710,
   "before": 3361,
