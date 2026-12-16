@@ -568,7 +568,7 @@ describe("consolidator process", () => {
     ).toHaveLength(2);
   });
 
-  it("attaches a single new raw to an active family by creating a new current version", async () => {
+  it("creates a new current version with all raw family members as evidence", async () => {
     const firstTitle = "Merged family v1";
     const firstNarrative = "The first two planning notes became the initial family version.";
     const secondTitle = "Merged family v2";
@@ -592,6 +592,7 @@ describe("consolidator process", () => {
     const first = createEpisodeFixture(
       {
         title: "Planning raw one",
+        narrative: "The team penciled in a Thursday release.",
         tags: ["planning"],
         created_at: 10_000,
         updated_at: 10_000,
@@ -601,6 +602,7 @@ describe("consolidator process", () => {
     const second = createEpisodeFixture(
       {
         title: "Planning raw two",
+        narrative: "QA reserved the staging environment for the release.",
         tags: ["planning"],
         created_at: 20_000,
         updated_at: 20_000,
@@ -628,6 +630,7 @@ describe("consolidator process", () => {
     const third = createEpisodeFixture(
       {
         title: "Planning raw three",
+        narrative: "The team assigned a release coordinator.",
         tags: ["planning"],
         created_at: 30_000,
         updated_at: 30_000,
@@ -662,27 +665,29 @@ describe("consolidator process", () => {
     );
     expect(extensionPlan.items[0]?.source_episode_ids).not.toContain(firstVersionId);
     expect(prompt).toContain("Previous current consolidation context");
-    expect(prompt).toContain("Planning raw three");
-    const rows = prompt
+    const [previous, ...rawRows] = prompt
       .split("\n")
       .filter((line) => line.startsWith("{"))
       .map((line) => JSON.parse(line));
-    const previous = rows.find((row) => row.id === firstVersionId);
+    expect(rawRows).toMatchObject([
+      {
+        id: first.id,
+        narrative: first.narrative,
+        lifecycle: "inactive",
+        annotations: [{ text: "更正：这是暂定观察。 Korekta audytowana." }],
+      },
+      { id: second.id, narrative: second.narrative, lifecycle: "inactive" },
+      {
+        id: third.id,
+        narrative: third.narrative,
+        annotations: [{ text: "A correction targeting the new raw." }],
+      },
+    ]);
+    expect(prompt).toContain("Raw family evidence:");
     expect(previous).toMatchObject({
+      id: firstVersionId,
       narrative: firstNarrative,
       annotations: [{ text: "A correction targeting only this version." }],
-      member_annotations: [
-        {
-          record_type: "episode",
-          record_id: first.id,
-          lifecycle: "inactive",
-          annotations: [{ text: "更正：这是暂定观察。 Korekta audytowana." }],
-        },
-      ],
-    });
-    expect(rows.find((row) => row.id === third.id)).toMatchObject({
-      narrative: third.narrative,
-      annotations: [{ text: "A correction targeting the new raw." }],
     });
     const initialPrompt = String(llm.requests[0]?.messages[0]?.content ?? "");
     const initialRows = initialPrompt

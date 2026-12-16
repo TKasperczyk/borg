@@ -248,14 +248,13 @@ export async function withEpisodeEvidenceContext(
 export function episodeEvidencePromptRow(
   episode: EpisodeWithEvidenceContext,
   extra: Record<string, unknown> = {},
-  extraContext: Pick<EpisodeEvidenceContext, "member_annotations"> = {},
 ): Record<string, unknown> {
   return {
     id: episode.id,
     title: episode.title,
     narrative: episode.narrative,
     ...extra,
-    ...evidencePromptFields({ ...episode.evidence_context, ...extraContext }),
+    ...evidencePromptFields(episode.evidence_context),
     ...memoryDisclosurePayloadFields(memoryDisclosureLabelFromEpisodeAccess(episode)),
   };
 }

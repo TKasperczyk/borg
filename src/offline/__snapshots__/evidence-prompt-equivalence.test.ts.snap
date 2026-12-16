@@ -24,11 +24,11 @@ exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic
 }
 `;
 
-exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > incremental merge: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > incremental merge: revised prompt size is measured against dev 1`] = `
 {
-  "after": 3594,
+  "after": 4078,
   "before": 3257,
-  "delta": 337,
+  "delta": 821,
 }
 `;
 

@@ -41,7 +41,6 @@ export type EpisodeEvidenceContext = AnnotationPromptFields & {
   lifecycle?: "archived" | "inactive" | "unknown";
   visible_lineage?: (Record<string, unknown> & AnnotationPromptFields)[];
   lineage_omitted?: number;
-  member_annotations?: Record<string, unknown>[];
 };
 
 /** Try the selected order, while allowing another whole annotation to fit after a self correction. */
@@ -87,7 +86,6 @@ function renderLine(part: unknown): string {
 type Slot = {
   row: Record<string, unknown>;
   context: EpisodeEvidenceContext;
-  parent?: Slot;
   depth: number;
 };
 const ENVELOPE_FIELDS = [
@@ -97,7 +95,6 @@ const ENVELOPE_FIELDS = [
   "self_correction_count",
   "visible_lineage",
   "lineage_omitted",
-  "member_annotations",
 ] as const;
 
 /** Allocate only added context. Cited text is never changed, and actual serialized growth is counted. */
@@ -107,24 +104,15 @@ function renderEvidencePrompt(
   guidanceText = MEMORY_EVIDENCE_GUIDANCE,
 ): string {
   const slots: Slot[] = [];
-  const clone = (value: unknown, parent?: Slot, depth = 0): unknown => {
-    if (Array.isArray(value)) return value.map((entry) => clone(entry, parent, depth + 1));
+  const clone = (value: unknown, depth = 0): unknown => {
+    if (Array.isArray(value)) return value.map((entry) => clone(entry, depth + 1));
     if (value === null || typeof value !== "object") return value;
     const input = value as Record<string, unknown>;
     const row: Record<string, unknown> = {};
     const context = input[CONTEXT_FIELD] as EpisodeEvidenceContext | undefined;
-    const slot = context === undefined ? undefined : { row, context, parent, depth };
-    if (slot !== undefined) slots.push(slot);
+    if (context !== undefined) slots.push({ row, context, depth });
     for (const [key, entry] of Object.entries(input)) {
-      if (key !== CONTEXT_FIELD) row[key] = clone(entry, parent, depth + 1);
-    }
-    if (slot !== undefined && context?.member_annotations !== undefined) {
-      slot.context = {
-        ...context,
-        member_annotations: context.member_annotations.map(
-          (member) => clone(member, slot, depth + 2) as Record<string, unknown>,
-        ),
-      };
+      if (key !== CONTEXT_FIELD) row[key] = clone(entry, depth + 1);
     }
     return row;
   };
@@ -180,8 +168,6 @@ function renderEvidencePrompt(
       "lineage_omitted",
       (context.visible_lineage?.length ?? 0) + (context.lineage_omitted ?? 0),
     );
-    if ((context.member_annotations?.length ?? 0) > 0)
-      row.member_annotations = context.member_annotations;
   }
   const fitsRecord = (slot: Slot): boolean => {
     const envelope = Object.fromEntries(
@@ -193,10 +179,7 @@ function renderEvidencePrompt(
     const serialized = JSON.stringify(envelope, null, format === "json" ? 2 : undefined);
     const addedIndent =
       format === "json" ? slot.depth * 2 * (serialized.split("\n").length - 1) : 0;
-    return (
-      serialized.length + addedIndent <= MAX_EVIDENCE_RECORD_CONTEXT_CHARS &&
-      (slot.parent === undefined || fitsRecord(slot.parent))
-    );
+    return serialized.length + addedIndent <= MAX_EVIDENCE_RECORD_CONTEXT_CHARS;
   };
   const fitsPrompt = () =>
     serialize(retainedGuidance()).length - ordinary.length <= MAX_EVIDENCE_PROMPT_CONTEXT_CHARS;

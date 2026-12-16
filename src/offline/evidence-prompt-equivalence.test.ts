@@ -139,7 +139,7 @@ function cases(
   episodes: (typeof first)[],
   version: typeof previous,
   candidates: typeof nodes,
-): Array<{ name: string; path: Path; fn: string; args: unknown[] }> {
+): Array<{ name: string; path: Path; fn: string; args: unknown[]; matchesFrozenBytes?: false }> {
   const label = memoryDisclosureLabelFromEpisodeAccess(first);
   const labels = new Map([
     [first.id, label],
@@ -189,6 +189,8 @@ function cases(
       path: "src/offline/consolidator/index.ts",
       fn: "buildMergePrompt",
       args: [{ ...merge, previousCurrentVersion: version, newRawEpisodes: [episodes[1]] }, null],
+      // Re-merges now include all raw evidence. The frozen renderer still gives the size baseline.
+      matchesFrozenBytes: false,
     },
     {
       name: "extractor",
@@ -317,8 +319,12 @@ function cases(
 
 const baselineCases = cases([first, second], previous, nodes);
 describe("stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line", () => {
-  for (const [index, fixture] of baselineCases.entries())
-    it(`${fixture.name}: ordinary bytes are identical; added context is measured against dev`, async () => {
+  for (const [index, fixture] of baselineCases.entries()) {
+    const comparison =
+      fixture.matchesFrozenBytes === false
+        ? "revised prompt size is measured against dev"
+        : "ordinary bytes are identical; added context is measured against dev";
+    it(`${fixture.name}: ${comparison}`, async () => {
       const reader = {
         episodicRepository: {
           getMany: async () => [],
@@ -337,7 +343,9 @@ describe("stage-one prompt equivalence to dev b480dee9 plus one mirrored semanti
       const dev = (await loadRenderers(fixture.path, true))[fixture.fn]!;
       const current = (await loadRenderers(fixture.path, false))[fixture.fn]!;
       const before = dev(...fixture.args);
-      expect(Buffer.from(current(...currentCase.args))).toEqual(Buffer.from(before));
+      if (fixture.matchesFrozenBytes !== false) {
+        expect(Buffer.from(current(...currentCase.args))).toEqual(Buffer.from(before));
+      }
       const annotation = {
         text: "Synthetic correction. 更正。",
         written_at: "1970-01-01T00:00:01.000Z",
@@ -357,4 +365,5 @@ describe("stage-one prompt equivalence to dev b480dee9 plus one mirrored semanti
       const after = current(...annotated.args);
       expect(evidencePromptSizes(before, after)).toMatchSnapshot();
     });
+  }
 });
