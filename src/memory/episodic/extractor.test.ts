@@ -2957,7 +2957,7 @@ describe("episodic extractor", () => {
     const rationale = "Nie ma w tym nic nowego, więc nie odpowiadam.";
     const guidance = [
       "Credit each such incoming message to its sender. An episode that covers it says you read it and the turn ended without a reply because you chose that. It must not read as a reply, an acknowledgment, or anything you said.",
-      "your_private_reasoning_never_sent is your own private reasoning for that choice and was never sent to anyone. Do not quote it, and do not turn it into a claim that you said something to the sender. The narrative may give that reason in your own words; whenever it does, it states plainly that the reason was your private reasoning and was never sent or said to anyone.",
+      "your_private_reasoning_never_sent is your own private reasoning for that choice and was never sent to anyone. Do not quote it or carry its phrases over unchanged, and do not turn it into a claim that you said something to the sender. The narrative may give that reason in your own words; whenever it does, it states plainly that the reason was your private reasoning and was never sent or said to anyone. Everything the narrative takes from that reasoning stays inside that framing, as what you reasoned at the time, including anything it says you read, checked, or did; nothing from it is stated as an event or a fact on its own, because it is your account at that moment and not a verified record.",
       "Keep that reasoning out of the sender's facts: it is your judgment about whether to reply, not something the sender said, did, or is.",
     ];
 
