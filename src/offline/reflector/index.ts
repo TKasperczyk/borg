@@ -29,6 +29,7 @@ import {
 } from "../../memory/semantic/index.js";
 import { bestVectorSimilarity, cosineSimilarity } from "../../retrieval/embedding-similarity.js";
 import { SystemClock, type Clock } from "../../util/clock.js";
+import { dedupePreservingOrder } from "../../util/collections.js";
 import { createSemanticEdgeId, createSemanticNodeId } from "../../util/ids.js";
 import { BudgetExceededError, SemanticError } from "../../util/errors.js";
 
@@ -118,6 +119,7 @@ const reflectorSupportEdgeCandidateSchema = z.object({
 const reflectorPlanItemSchema = z.object({
   cluster_key: z.string().min(1),
   episode_ids: z.array(episodeIdSchema).min(1),
+  cited_episode_ids: z.array(episodeIdSchema).min(1).optional(),
   source_disclosure_label: memoryDisclosureLabelSchema,
   target: reflectorTargetSchema,
   candidate_support_edges: z.array(reflectorSupportEdgeCandidateSchema).default([]),
@@ -458,7 +460,7 @@ async function buildInsightCandidate(
   label: string;
   description: string;
   confidence: number;
-  sourceEpisodeIds: Episode["id"][];
+  citedEpisodeIds: Episode["id"][];
   embedding: Float32Array;
 }> {
   let insight: z.infer<typeof insightResponseSchema>;
@@ -518,7 +520,7 @@ async function buildInsightCandidate(
     label: insight.label.trim(),
     description: insight.description.trim(),
     confidence: Math.min(insight.confidence, ceiling),
-    sourceEpisodeIds: groundedEpisodeIds as Episode["id"][],
+    citedEpisodeIds: dedupePreservingOrder(groundedEpisodeIds as Episode["id"][]),
     embedding,
   };
 }
@@ -804,12 +806,13 @@ export class ReflectorProcess implements OfflineProcess {
             const candidateSupportEdges = await buildSupportEdgeCandidates(
               ctx,
               nodeId,
-              candidate.sourceEpisodeIds,
+              candidate.citedEpisodeIds,
               candidate.confidence,
             );
             items.push({
               cluster_key: cluster.key,
-              episode_ids: cluster.episodes.map((episode) => episode.id),
+              episode_ids: clusterEpisodeIds,
+              cited_episode_ids: candidate.citedEpisodeIds,
               source_disclosure_label: sourceDisclosureLabel,
               target,
               candidate_support_edges: candidateSupportEdges,
@@ -907,6 +910,9 @@ export class ReflectorProcess implements OfflineProcess {
         refs: {
           node_ids: [nodeId],
           episode_ids: item.episode_ids,
+          ...(item.cited_episode_ids === undefined
+            ? {}
+            : { cited_episode_ids: item.cited_episode_ids }),
           evidence_cluster_key: item.cluster_key,
           evidence_cluster_size: item.episode_ids.length,
           source_disclosure_label: item.source_disclosure_label,

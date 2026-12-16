@@ -100,6 +100,7 @@ export const newInsightReviewRefsSchema = z
   .object({
     node_ids: z.array(semanticNodeIdSchema).min(1),
     episode_ids: z.array(episodeIdSchema).min(1),
+    cited_episode_ids: z.array(episodeIdSchema).min(1).optional(),
     evidence_cluster_key: z.string().min(1),
     evidence_cluster_size: z.number().int().positive(),
     source_disclosure_label: memoryDisclosureLabelSchema.optional(),

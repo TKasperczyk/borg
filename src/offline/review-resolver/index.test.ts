@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ManualClock } from "../../util/clock.js";
+import { estimatePromptTokens } from "../../util/token-estimate.js";
 import type { LLMCompleteResult } from "../../llm/index.js";
 import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
 import type { TurnTraceData, TurnTraceEventName, TurnTracer } from "../../tracing/tracer.js";
@@ -1429,7 +1430,7 @@ describe("review resolver process", () => {
     },
   );
 
-  it("accepts grounded new insight proposals through the existing review handler", async () => {
+  it("accepts an old-shaped new insight using the original six-episode sample", async () => {
     const llm = new FakeLLMClient();
     const tracer = new ArrayTracer();
     const harness = await createOfflineTestHarness({
@@ -1447,13 +1448,21 @@ describe("review resolver process", () => {
         shared: false,
       },
     );
+    const legacySampleSize = 6;
+    const episodeIds = [source.episode.id];
+    for (let index = 0; index < legacySampleSize; index += 1) {
+      const episode = await harness.episodicRepository.createEpisode(
+        createEpisodeFixture({ title: `Release note ${index + 1}`, shared: true }),
+      );
+      episodeIds.push(episode.id);
+    }
     const nodeId = createSemanticNodeId();
     const item = harness.reviewQueueRepository.enqueue({
       kind: "new_insight",
       reason: "New low-confidence insight extracted from cluster:release",
       refs: pendingNewInsightInsertRefs({
         nodeId,
-        episodeIds: [source.episode.id],
+        episodeIds,
         label: "Rollback planning preference",
         description: "I value rollback planning before risky release changes.",
       }),
@@ -1470,6 +1479,8 @@ describe("review resolver process", () => {
     const stored = await harness.semanticNodeRepository.get(nodeId);
     const prompt = String(llm.requests[0]?.messages[0]?.content ?? "");
     const promptPayload = JSON.parse(prompt) as {
+      evidence_fetch_bound?: number;
+      evidence_episodes?: Array<{ id: Episode["id"] }>;
       review?: {
         queue_reason?: string;
         reason?: string;
@@ -1483,6 +1494,7 @@ describe("review resolver process", () => {
         reason?: string;
       };
       evidence_cluster?: {
+        sampled_episode_ids?: Episode["id"][];
         disclosure?: string;
         disclosure_label?: {
           disclosure_class?: string;
@@ -1500,6 +1512,7 @@ describe("review resolver process", () => {
       id: nodeId,
       label: "Rollback planning preference",
       description: "I value rollback planning before risky release changes.",
+      source_episode_ids: episodeIds,
     });
     expect(llm.requests[0]?.max_tokens).toBe(8_000);
     expect(llm.requests[0]?.tools?.[0]?.name).toBe(NEW_INSIGHT_REVIEW_RESOLVER_TOOL_NAME);
@@ -1507,7 +1520,14 @@ describe("review resolver process", () => {
       type: "tool",
       name: NEW_INSIGHT_REVIEW_RESOLVER_TOOL_NAME,
     });
-    expect(prompt).toContain("evidence_fetch_bound");
+    const sampledEpisodeIds = episodeIds.slice(0, legacySampleSize);
+    expect(item.refs).not.toHaveProperty("cited_episode_ids");
+    expect(promptPayload.evidence_fetch_bound).toBe(legacySampleSize);
+    expect(promptPayload.evidence_episodes?.map((episode) => episode.id)).toEqual(
+      sampledEpisodeIds,
+    );
+    expect(promptPayload.evidence_cluster?.sampled_episode_ids).toEqual(sampledEpisodeIds);
+    expect(promptPayload.evidence_cluster).not.toHaveProperty("supplied_cited_episode_ids");
     expect(prompt).toContain("I repeatedly ask for rollback plans");
     expect(promptPayload.review).toMatchObject({
       queue_reason: item.reason,
@@ -1537,6 +1557,50 @@ describe("review resolver process", () => {
     expect(promptPayload.evidence_cluster?.disclosure).toContain(
       "disclosure_class=relationship_private",
     );
+  });
+
+  it("reports cited episodes omitted from the sized new insight packet", async () => {
+    const llm = new FakeLLMClient();
+    const harness = await createOfflineTestHarness({
+      llmClient: llm,
+      reviewOpenQuestionExtractor: null,
+    });
+    cleanup.push(harness.cleanup);
+    const longNarrative = "Repeated evidence.\n".repeat(4_000);
+    const first = await harness.episodicRepository.createEpisode(
+      createEpisodeFixture({ narrative: longNarrative }),
+    );
+    const second = await harness.episodicRepository.createEpisode(
+      createEpisodeFixture({ narrative: longNarrative }),
+    );
+    const short = await harness.episodicRepository.createEpisode(createEpisodeFixture());
+    const missingId = createEpisodeId();
+    const item = harness.reviewQueueRepository.enqueue({
+      kind: "new_insight",
+      reason: "New low-confidence insight with long evidence",
+      refs: {
+        ...pendingNewInsightInsertRefs({ episodeIds: [short.id, second.id, first.id, missingId] }),
+        cited_episode_ids: [first.id, second.id, short.id, missingId],
+      },
+    });
+    llm.pushResponse(newInsightResolverResponse({ verdict: "dismiss", confidence: "high" }));
+
+    const result = await runResolver(harness);
+    const prompt = String(llm.requests[0]?.messages[0]?.content);
+    const packet = JSON.parse(prompt);
+    const suppliedEpisodeIds = [first.id, short.id];
+
+    expect(result.errors).toEqual([]);
+    expect(harness.reviewQueueRepository.get(item.id)?.resolution).toBe("dismiss");
+    expect(estimatePromptTokens(prompt)).toBeLessThanOrEqual(
+      packet.evidence_prompt_estimated_token_limit,
+    );
+    expect(packet.evidence_episodes).toMatchObject(suppliedEpisodeIds.map((id) => ({ id })));
+    expect(packet.evidence_cluster).toMatchObject({
+      supplied_cited_episode_ids: suppliedEpisodeIds,
+      omitted_cited_episode_count: 2,
+      missing_episode_ids: [missingId],
+    });
   });
 
   it("dismisses noisy new insight proposals without inserting the pending node", async () => {

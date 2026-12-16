@@ -5,6 +5,7 @@ import { type LLMCompleteOptions } from "../../llm/index.js";
 import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
 import { createEntityId } from "../../util/ids.js";
 
+import { ReviewResolverProcess } from "../review-resolver/index.js";
 import {
   createEpisodeFixture,
   createOfflineTestHarness,
@@ -866,6 +867,9 @@ describe("reflector process", () => {
 
     expect(result.errors).toEqual([]);
     expect(result.changes).toHaveLength(1);
+    expect(harness.reviewQueueRepository.getOpen()[0]?.refs.cited_episode_ids).toEqual([
+      supportedEpisodes[0]!.id,
+    ]);
   });
 
   it("clusters reflection evidence across audience scopes", async () => {
@@ -984,92 +988,42 @@ describe("reflector process", () => {
     expect(JSON.stringify(item)).toContain(sam);
   });
 
-  it("labels inserted insights from the full mixed cluster when the candidate cites only public ids", async () => {
+  it("supplies the oldest cited episodes first while preserving full cluster provenance", async () => {
     const llm = new FakeLLMClient();
     const harness = await createOfflineTestHarness({
       llmClient: llm,
+      reviewOpenQuestionExtractor: null,
     });
     cleanup.push(harness.cleanup);
     const sam = harness.entityRepository.resolve("Sam");
-    const publicEpisodes = [
-      createEpisodeFixture(
+    const citedCount = 11;
+    const newestCount = 6;
+    const allEpisodes = Array.from({ length: citedCount + newestCount }, (_, index) => {
+      const shared = index < citedCount;
+      const timestamp = (index + 1) * 10_000;
+      return createEpisodeFixture(
         {
-          title: "Public sparse citation one",
+          title: `Cluster episode ${index + 1}`,
           tags: ["sparse-citation"],
-          audience_entity_id: null,
-          shared: true,
-          created_at: 10_000,
-          updated_at: 10_000,
+          audience_entity_id: shared ? null : sam,
+          shared,
+          created_at: timestamp,
+          updated_at: timestamp,
         },
         [1, 0, 0, 0],
-      ),
-      createEpisodeFixture(
-        {
-          title: "Public sparse citation two",
-          tags: ["sparse-citation"],
-          audience_entity_id: null,
-          shared: true,
-          created_at: 20_000,
-          updated_at: 20_000,
-        },
-        [1, 0, 0, 0],
-      ),
-      createEpisodeFixture(
-        {
-          title: "Public sparse citation three",
-          tags: ["sparse-citation"],
-          audience_entity_id: null,
-          shared: true,
-          created_at: 30_000,
-          updated_at: 30_000,
-        },
-        [1, 0, 0, 0],
-      ),
-    ];
-    const scopedEpisodes = [
-      createEpisodeFixture(
-        {
-          title: "Sam sparse citation one",
-          tags: ["sparse-citation"],
-          audience_entity_id: sam,
-          shared: false,
-          created_at: 40_000,
-          updated_at: 40_000,
-        },
-        [1, 0, 0, 0],
-      ),
-      createEpisodeFixture(
-        {
-          title: "Sam sparse citation two",
-          tags: ["sparse-citation"],
-          audience_entity_id: sam,
-          shared: false,
-          created_at: 50_000,
-          updated_at: 50_000,
-        },
-        [1, 0, 0, 0],
-      ),
-      createEpisodeFixture(
-        {
-          title: "Sam sparse citation three",
-          tags: ["sparse-citation"],
-          audience_entity_id: sam,
-          shared: false,
-          created_at: 60_000,
-          updated_at: 60_000,
-        },
-        [1, 0, 0, 0],
-      ),
-    ];
-    const allEpisodes = [...publicEpisodes, ...scopedEpisodes];
+      );
+    });
+    const clusterEpisodeIds = allEpisodes.map((episode) => episode.id).reverse();
+    const citedEpisodeIds = allEpisodes.slice(0, citedCount).map((episode) => episode.id);
+    const insightLabel = "Sparse citation mixed insight";
 
     llm.pushResponse(
       createReflectorResponse({
-        label: "Sparse citation mixed insight",
+        label: insightLabel,
         description:
           "The public and Sam-private sparse-citation episodes jointly show one pattern.",
         confidence: 0.6,
-        source_episode_ids: publicEpisodes.map((episode) => episode.id),
+        source_episode_ids: citedEpisodeIds,
       }),
     );
 
@@ -1087,6 +1041,8 @@ describe("reflector process", () => {
     const plan = await process.plan(harness.createContext());
     const item = plan.items[0];
 
+    expect(item?.episode_ids).toEqual(clusterEpisodeIds);
+    expect(item?.cited_episode_ids).toEqual(citedEpisodeIds);
     expect(item?.source_disclosure_label).toEqual({
       disclosureClass: "relationship_private",
       originAudienceEntityIds: [sam],
@@ -1095,27 +1051,49 @@ describe("reflector process", () => {
     });
     expect(item?.target.mode).toBe("insert");
     if (item?.target.mode === "insert") {
-      expect(item.target.node.source_episode_ids).toEqual(
-        expect.arrayContaining(allEpisodes.map((episode) => episode.id)),
-      );
-      expect(item.target.node.source_episode_ids).toHaveLength(allEpisodes.length);
+      expect(item.target.node.source_episode_ids).toEqual(clusterEpisodeIds);
     }
 
     await process.apply(harness.createContext(), plan);
     const openReview = harness.reviewQueueRepository.getOpen()[0];
-    expect(openReview?.refs.source_disclosure_label).toEqual(item?.source_disclosure_label);
-    await harness.reviewQueueRepository.resolve(openReview!.id, "accept");
-
-    const nodes = await harness.semanticNodeRepository.list({
-      includeArchived: true,
-      limit: 20,
+    expect(openReview?.refs).toMatchObject({
+      episode_ids: clusterEpisodeIds,
+      cited_episode_ids: citedEpisodeIds,
+      source_disclosure_label: item?.source_disclosure_label,
     });
-    const insightNode = nodes.find((node) => node.label === "Sparse citation mixed insight");
+    llm.pushResponse({
+      text: "",
+      input_tokens: 7,
+      output_tokens: 4,
+      stop_reason: "tool_use",
+      tool_calls: [
+        {
+          id: "toolu_cited_insight_review",
+          name: "EmitNewInsightVerdict",
+          input: { verdict: "accept", confidence: "high" },
+        },
+      ],
+    });
+    const resolver = new ReviewResolverProcess({ db: harness.db, maxItemsPerPass: 1 });
+    const resolution = await resolver.run(harness.createContext(), { dryRun: false });
+    const prompt = JSON.parse(String(llm.requests[1]?.messages[0]?.content));
 
-    expect(insightNode?.source_episode_ids).toEqual(
-      expect.arrayContaining(allEpisodes.map((episode) => episode.id)),
+    expect(resolution.errors).toEqual([]);
+    expect(prompt.evidence_cluster).toMatchObject({
+      supplied_cited_episode_ids: citedEpisodeIds,
+      omitted_cited_episode_count: 0,
+      disclosure_label: {
+        disclosure_class: "relationship_private",
+        private_to_entity_ids: [sam],
+      },
+    });
+    expect(prompt.evidence_episodes.slice(0, citedCount)).toMatchObject(
+      citedEpisodeIds.map((id) => ({ id })),
     );
-    expect(insightNode?.source_episode_ids).toHaveLength(allEpisodes.length);
+    expect(harness.reviewQueueRepository.get(openReview!.id)?.resolution).toBe("accept");
+    const insightNode = (await harness.semanticNodeRepository.list({ limit: 1 }))[0];
+    expect(insightNode?.label).toBe(insightLabel);
+    expect(insightNode?.source_episode_ids).toEqual(clusterEpisodeIds);
   });
 
   it("updates an existing semantic node from mixed audience evidence", async () => {
