@@ -230,7 +230,7 @@ describe("stage 2b prompt envelopes", () => {
     episode: {
       old: "For temporal drift, provide corrected_start_time and/or corrected_end_time and/or a replacement patch_description; a temporal_drift flag with none of them is discarded.",
       current:
-        "For temporal drift, provide corrected_start_time, corrected_end_time, or both. Use reason to explain the change. A temporal_drift flag without a corrected timestamp is discarded.",
+        "Use misattribution with a replacement narrative when the sources contradict a claim in the episode prose. For temporal drift, provide corrected_start_time, corrected_end_time, or both. Use reason to explain the change. A temporal_drift flag without a corrected timestamp is discarded. When both repairs are needed, emit two flags with misattribution for the narrative and temporal_drift for the timestamps.",
     },
     semantic_node: {
       old: "For temporal drift, provide a replacement patch_description; a temporal_drift flag without it is discarded.",

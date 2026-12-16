@@ -65,6 +65,7 @@ import {
 
 const OVERSEER_TOOL_NAME = "EmitOverseerFlags";
 const OVERSEER_TARGET_TYPES = ["episode", "semantic_node", "semantic_edge"] as const;
+const OVERSEER_PROPOSED_PROVENANCE = { kind: "offline", process: "overseer" } as const;
 
 // One tool per target type: the model is offered exactly the repair fields
 // that target's review refs can take, and every time field is an ISO-8601
@@ -161,10 +162,6 @@ export const overseerPlanSchema = z.object({
 
 export type OverseerPlan = z.infer<typeof overseerPlanSchema>;
 type OverseerPlanItem = OverseerPlan["items"][number];
-type OverseerProposedProvenance = {
-  kind: "offline";
-  process: "overseer";
-};
 
 type OverseerTarget =
   | {
@@ -391,7 +388,7 @@ async function buildPrompt(
         ];
   const temporalDriftLine = {
     episode:
-      "For temporal drift, provide corrected_start_time, corrected_end_time, or both. Use reason to explain the change. A temporal_drift flag without a corrected timestamp is discarded.",
+      "Use misattribution with a replacement narrative when the sources contradict a claim in the episode prose. For temporal drift, provide corrected_start_time, corrected_end_time, or both. Use reason to explain the change. A temporal_drift flag without a corrected timestamp is discarded. When both repairs are needed, emit two flags with misattribution for the narrative and temporal_drift for the timestamps.",
     semantic_node:
       "For a temporal claim in the node text that the sources contradict, use misattribution.",
     semantic_edge:
@@ -502,7 +499,9 @@ function traceRejectedFlag(
   });
 }
 
-function buildChange(item: OverseerPlan["items"][number]): OfflineChange {
+function buildChange(item: OverseerPlanItem, repairRefs = buildRepairRefs(item)): OfflineChange {
+  const { patch, corrected_start_time, corrected_end_time, suggested_valid_to, by_edge_id } =
+    repairRefs;
   return {
     process: "overseer",
     action: "flag",
@@ -514,28 +513,22 @@ function buildChange(item: OverseerPlan["items"][number]): OfflineChange {
     preview: {
       reason: item.reason,
       confidence: item.confidence,
-      ...(item.patch === undefined ? {} : { patch: item.patch }),
-      ...(item.corrected_start_time === undefined
-        ? {}
-        : { corrected_start_time: item.corrected_start_time }),
-      ...(item.corrected_end_time === undefined
-        ? {}
-        : { corrected_end_time: item.corrected_end_time }),
-      ...(item.suggested_valid_to === undefined
-        ? {}
-        : { suggested_valid_to: item.suggested_valid_to }),
-      ...(item.by_edge_id === undefined ? {} : { by_edge_id: item.by_edge_id }),
+      ...(patch === undefined ? {} : { patch }),
+      ...(corrected_start_time === undefined ? {} : { corrected_start_time }),
+      ...(corrected_end_time === undefined ? {} : { corrected_end_time }),
+      ...(suggested_valid_to === undefined ? {} : { suggested_valid_to }),
+      ...(by_edge_id === undefined ? {} : { by_edge_id }),
       ...(item.source_assessment === undefined
         ? {}
         : { source_assessment: item.source_assessment }),
       ...(item.cited_stream_ids === undefined ? {} : { cited_stream_ids: item.cited_stream_ids }),
       ...(item.provenance_note === undefined ? {} : { provenance_note: item.provenance_note }),
-      ...(item.repair_target_type === undefined
+      ...(item.repair_target_type === undefined || repairRefs.repair_op === undefined
         ? {}
         : {
             repair_target_type: item.repair_target_type,
             repair_target_id: item.repair_target_id,
-            repair_op: item.repair_op,
+            repair_op: repairRefs.repair_op,
           }),
     },
   };
@@ -553,10 +546,7 @@ function candidateStatsForPlan(
   );
 }
 
-function buildIdentityRepairRefs(
-  item: OverseerPlanItem,
-  proposedProvenance: OverseerProposedProvenance,
-): Record<string, unknown> {
+function buildIdentityRepairRefs(item: OverseerPlanItem): Record<string, unknown> {
   return item.target_type === "semantic_edge"
     ? {
         target_type: "semantic_edge",
@@ -567,7 +557,7 @@ function buildIdentityRepairRefs(
           : { suggested_valid_to: item.suggested_valid_to }),
         ...(item.by_edge_id === undefined ? {} : { by_edge_id: item.by_edge_id }),
         reason: item.reason,
-        proposed_provenance: proposedProvenance,
+        proposed_provenance: OVERSEER_PROPOSED_PROVENANCE,
         source_target_type: item.target_type,
         source_target_id: item.target_id,
       }
@@ -579,7 +569,7 @@ function buildIdentityRepairRefs(
         ...(item.evidence_episode_ids === undefined
           ? {}
           : { evidence_episode_ids: item.evidence_episode_ids }),
-        proposed_provenance: proposedProvenance,
+        proposed_provenance: OVERSEER_PROPOSED_PROVENANCE,
         source_target_type: item.target_type,
         source_target_id: item.target_id,
       };
@@ -587,7 +577,6 @@ function buildIdentityRepairRefs(
 
 function buildMisattributionRepairRefs(input: {
   item: OverseerPlanItem;
-  proposedProvenance: OverseerProposedProvenance;
   reviewedAssistantStreamEntryIds: readonly StreamEntry["id"][];
 }): Record<string, unknown> {
   return {
@@ -600,16 +589,13 @@ function buildMisattributionRepairRefs(input: {
     ...(input.reviewedAssistantStreamEntryIds.length === 0
       ? {}
       : { reviewed_assistant_stream_entry_ids: input.reviewedAssistantStreamEntryIds }),
-    proposed_provenance: input.proposedProvenance,
+    proposed_provenance: OVERSEER_PROPOSED_PROVENANCE,
   };
 }
 
 // Only episodes and edges have applicable temporal drift repairs. The refs
 // schema rejects a node drift that comes from an older plan.
-function buildTemporalDriftRepairRefs(
-  item: OverseerPlanItem,
-  proposedProvenance: OverseerProposedProvenance,
-): Record<string, unknown> {
+function buildTemporalDriftRepairRefs(item: OverseerPlanItem): Record<string, unknown> {
   switch (item.target_type) {
     case "episode":
       return {
@@ -621,13 +607,13 @@ function buildTemporalDriftRepairRefs(
         ...(item.corrected_end_time === undefined
           ? {}
           : { corrected_end_time: item.corrected_end_time }),
-        proposed_provenance: proposedProvenance,
+        proposed_provenance: OVERSEER_PROPOSED_PROVENANCE,
       };
     case "semantic_node":
       return {
         target_type: item.target_type,
         target_id: item.target_id,
-        proposed_provenance: proposedProvenance,
+        proposed_provenance: OVERSEER_PROPOSED_PROVENANCE,
       };
     case "semantic_edge":
       return {
@@ -639,23 +625,22 @@ function buildTemporalDriftRepairRefs(
           ? {}
           : { suggested_valid_to: item.suggested_valid_to }),
         ...(item.by_edge_id === undefined ? {} : { by_edge_id: item.by_edge_id }),
-        proposed_provenance: proposedProvenance,
+        proposed_provenance: OVERSEER_PROPOSED_PROVENANCE,
       };
   }
 }
 
-function buildRepairRefs(input: {
-  item: OverseerPlanItem;
-  proposedProvenance: OverseerProposedProvenance;
-  reviewedAssistantStreamEntryIds: readonly StreamEntry["id"][];
-}): Record<string, unknown> {
-  switch (input.item.kind) {
+function buildRepairRefs(
+  item: OverseerPlanItem,
+  reviewedAssistantStreamEntryIds: readonly StreamEntry["id"][] = [],
+): Record<string, unknown> {
+  switch (item.kind) {
     case "identity_inconsistency":
-      return buildIdentityRepairRefs(input.item, input.proposedProvenance);
+      return buildIdentityRepairRefs(item);
     case "misattribution":
-      return buildMisattributionRepairRefs(input);
+      return buildMisattributionRepairRefs({ item, reviewedAssistantStreamEntryIds });
     case "temporal_drift":
-      return buildTemporalDriftRepairRefs(input.item, input.proposedProvenance);
+      return buildTemporalDriftRepairRefs(item);
   }
 }
 
@@ -811,15 +796,7 @@ export class OverseerProcess implements OfflineProcess<OverseerPlan> {
                     : { target_type: "semantic_edge", target_id: target.id, ...baseItem };
 
               if (item.kind !== "misattribution") {
-                const suppression = gateRepairResolvable(
-                  flag,
-                  item.kind,
-                  buildRepairRefs({
-                    item,
-                    proposedProvenance: { kind: "offline", process: this.name },
-                    reviewedAssistantStreamEntryIds: [],
-                  }),
-                );
+                const suppression = gateRepairResolvable(flag, item.kind, buildRepairRefs(item));
 
                 if (suppression !== null) {
                   traceRejectedFlag(ctx, target, flag, suppression.reason);
@@ -882,11 +859,6 @@ export class OverseerProcess implements OfflineProcess<OverseerPlan> {
   async apply(ctx: OfflineContext, rawPlan: OverseerPlan): Promise<OfflineResult> {
     const plan = overseerPlanSchema.parse(rawPlan);
     const changes: OfflineChange[] = [];
-    const proposedProvenance = {
-      kind: "offline" as const,
-      process: this.name,
-    };
-
     const applyErrors: OfflineProcessError[] = [];
 
     for (const item of plan.items) {
@@ -894,11 +866,7 @@ export class OverseerProcess implements OfflineProcess<OverseerPlan> {
         item.kind === "misattribution"
           ? await assistantAuthoredCitedStreamEntryIds(ctx, item.cited_stream_ids)
           : [];
-      const repairRefs = buildRepairRefs({
-        item,
-        proposedProvenance,
-        reviewedAssistantStreamEntryIds,
-      });
+      const repairRefs = buildRepairRefs(item, reviewedAssistantStreamEntryIds);
       const refs = {
         ...repairRefs,
         overseer_flag: item.overseer_flag,
@@ -940,7 +908,7 @@ export class OverseerProcess implements OfflineProcess<OverseerPlan> {
           reviewItemId: reviewItem.id,
         } satisfies OverseerReversal,
       });
-      changes.push(buildChange(item));
+      changes.push(buildChange(item, repairRefs));
     }
 
     return {

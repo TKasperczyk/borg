@@ -1627,9 +1627,8 @@ overriding the manual-only carve-out above); a `needs_manual` outcome becomes a
 bounded retry — the diagnostic stamp carries an attempt counter and after
 `maxNeedsManualAttempts` the item is terminally dismissed without mutation —
 instead of parking the item forever; and the overseer-flag judge prompt biases
-toward deciding rather than defaulting to escalation. The anti-self-confirmation
-safety gates (citation and taint checks, the semantic-node temporal-drift
-block) still apply in autonomous mode; their failures feed the bounded retry.
+toward deciding rather than defaulting to escalation. The citation and taint
+checks still apply in autonomous mode. Their failures feed the bounded retry.
 Kinds with no LLM consumer today (`correction`, `skill_split`,
 `creator_directive_reconciliation`, `commitment_reconciliation`) are NOT
 covered by the switch and still accumulate open items if their producers run —

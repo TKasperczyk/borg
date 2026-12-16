@@ -696,9 +696,8 @@ const configBaseSchema = z.object({
           //     dismissed (no mutation) with the diagnostic as the reason;
           //   - the overseer-flag judge prompt biases toward deciding instead
           //     of "default to needs_manual when in doubt".
-          // The anti-self-confirmation safety gates (citation/taint checks,
-          // the semantic-node temporal-drift block) are NOT bypassed — their
-          // failures simply feed the bounded retry instead of a human queue.
+          // The citation and taint checks still apply. Their failures feed
+          // the bounded retry.
           // Deployments without any human review surface (e.g. the team-agent
           // memory sidecar) should set this: for them the "manual" queue is a
           // dead letterbox and pending items rot invisibly.

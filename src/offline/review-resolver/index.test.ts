@@ -276,6 +276,7 @@ function overseerFlag(input: {
   sourceEntryIds?: StreamEntryId[];
   sourceEpisodeIds?: Episode["id"][];
   patch?: Record<string, unknown>;
+  quotedSpan?: string;
 }) {
   const sourceEntryIds = input.sourceEntryIds ?? [input.sourceEntryId];
   const sourceEpisodeIds = input.sourceEpisodeIds ?? [input.sourceEpisodeId];
@@ -288,7 +289,7 @@ function overseerFlag(input: {
     ...(input.patch === undefined ? {} : { patch: input.patch }),
     source_assessment: "supports_flag",
     cited_stream_ids: sourceEntryIds,
-    quoted_span: "deployment script",
+    quoted_span: input.quotedSpan ?? "deployment script",
     audience_entities: [],
     source_episode_ids: sourceEpisodeIds,
     source_stream_ids: sourceEntryIds,
@@ -2302,6 +2303,7 @@ describe("review resolver process", () => {
             reason: patchDescription,
             sourceEntryId: source.entry.id,
             sourceEpisodeId: source.episode.id,
+            quotedSpan: node.description,
           }),
           patch_description: patchDescription,
         },

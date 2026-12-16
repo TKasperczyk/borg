@@ -1467,31 +1467,42 @@ describe("overseer process", () => {
     expect(harness.semanticEdgeRepository.getEdge(edge.id)?.valid_to).toBe(suggestedValidTo);
   });
 
-  it("round-trips episode drift timestamps without applying a patch description", async () => {
+  it("previews and queues separate episode timestamp and narrative repairs", async () => {
     const start = 1_500;
     const end = 2_000;
-    const llm = new FakeLLMClient({
-      responses: [
-        createOverseerResponse([
-          {
-            kind: "temporal_drift",
-            reason: "The recorded chronology needs repair.",
-            confidence: 0.8,
-            corrected_start_time: new Date(start).toISOString(),
-            corrected_end_time: new Date(end).toISOString(),
-            patch_description: "Narrow the window to the rollback session.",
-            suggested_valid_to: new Date(1_800).toISOString(),
-          },
-        ]),
-      ],
-    });
+    const oldNarrative = "The rollback completed on Monday.";
+    const narrative = "The rollback completed on Tuesday.";
+    const startIso = new Date(start).toISOString();
+    const llm = new FakeLLMClient();
     const harness = await createOfflineTestHarness({
       llmClient: llm,
       configOverrides: maxChecksConfig(),
     });
     cleanup.push(harness.cleanup);
+    const source = await appendSourceEntry(harness, narrative);
+    llm.pushResponse(
+      createOverseerResponse([
+        {
+          kind: "temporal_drift",
+          reason: "The window spans two sessions.",
+          confidence: 0.8,
+          corrected_start_time: startIso,
+          corrected_end_time: new Date(end).toISOString(),
+          suggested_valid_to: new Date(1_800).toISOString(),
+          patch_description: "Narrow the window to the rollback session.",
+          patch: { narrative },
+        },
+        supportedMisattributionFlag([source.id], {
+          quoted_span: oldNarrative,
+          patch: { narrative },
+          corrected_start_time: startIso,
+        }),
+      ]),
+    );
     const target = await harness.episodicRepository.createEpisode(
       createEpisodeFixture({
+        narrative: oldNarrative,
+        source_stream_ids: [source.id],
         emotional_arc: {
           start: { valence: -0.4, arousal: 0.2 },
           peak: { valence: 0.1, arousal: 0.5 },
@@ -1504,15 +1515,37 @@ describe("overseer process", () => {
       reviewQueueRepository: harness.reviewQueueRepository,
       registry: harness.registry,
     });
-    const result = await process.run(harness.createContext(), {});
+    const ctx = harness.createContext();
+    const plan = await process.plan(ctx, {});
+    const preview = process.preview(plan);
+    expect(preview.errors).toEqual([]);
+    expect(preview.changes).toHaveLength(2);
+    const [driftPreview, textPreview] = preview.changes;
+    expect(driftPreview).toMatchObject({
+      targets: { kind: "temporal_drift" },
+      preview: { corrected_start_time: start, corrected_end_time: end },
+    });
+    expect(driftPreview?.preview).not.toHaveProperty("patch");
+    expect(driftPreview?.preview).not.toHaveProperty("suggested_valid_to");
+    expect(textPreview).toMatchObject({
+      targets: { kind: "misattribution" },
+      preview: { patch: { narrative } },
+    });
+    expect(textPreview?.preview).not.toHaveProperty("corrected_start_time");
+
+    const result = await process.apply(ctx, plan);
     expect(result.errors).toEqual([]);
-    const review = harness.reviewQueueRepository.getOpen()[0]!;
+    expect(result.changes).toEqual(preview.changes);
+    const open = harness.reviewQueueRepository.getOpen();
+    const review = open.find((item) => item.kind === "temporal_drift")!;
+    const textReview = open.find((item) => item.kind === "misattribution")!;
     expect(review.refs).toMatchObject({
       target_type: "episode",
       target_id: target.id,
       corrected_start_time: start,
       corrected_end_time: end,
     });
+    expect(review.refs).not.toHaveProperty("patch");
     expect(review.refs).not.toHaveProperty("suggested_valid_to");
     expect(review.refs).not.toHaveProperty("patch_description");
     expect(review.refs.overseer_flag).not.toHaveProperty("patch_description");
@@ -1521,8 +1554,16 @@ describe("overseer process", () => {
     expect(await harness.episodicRepository.get(target.id)).toMatchObject({
       start_time: start,
       end_time: end,
-      narrative: target.narrative,
+      narrative: oldNarrative,
       emotional_arc: target.emotional_arc,
+    });
+    expect(textReview?.refs).toMatchObject({ patch: { narrative } });
+    expect(textReview?.refs).not.toHaveProperty("corrected_start_time");
+    await harness.reviewQueueRepository.resolve(textReview.id, "accept");
+    expect(await harness.episodicRepository.get(target.id)).toMatchObject({
+      narrative,
+      start_time: start,
+      end_time: end,
     });
   });
 

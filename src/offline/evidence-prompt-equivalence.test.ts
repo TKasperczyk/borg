@@ -138,11 +138,21 @@ const nodes = [
 ];
 
 type Path = keyof typeof fixtures.modules;
+const resolverTextReplacementPolicy =
+  "A text patch must contain the complete replacement text the record will hold afterwards, written as the memory itself. If the proposed text is an instruction to edit the record or a note about the change, choose reject_malformed.";
+
 function cases(
   episodes: (typeof first)[],
   version: typeof previous,
   candidates: typeof nodes,
-): Array<{ name: string; path: Path; fn: string; args: unknown[]; matchesFrozenBytes?: false }> {
+): Array<{
+  name: string;
+  path: Path;
+  fn: string;
+  args: unknown[];
+  matchesFrozenBytes?: false;
+  expectedOrdinaryPrompt?: (frozenPrompt: string) => string;
+}> {
   const label = memoryDisclosureLabelFromEpisodeAccess(first);
   const labels = new Map([
     [first.id, label],
@@ -267,6 +277,11 @@ function cases(
       name: "generic node review",
       path: "src/offline/review-resolver/index.ts",
       fn: "promptPayload",
+      expectedOrdinaryPrompt: (frozenPrompt) =>
+        frozenPrompt.replace(
+          '  "repair_policy": {\n',
+          `  "repair_policy": {\n    "text_replacements": ${JSON.stringify(resolverTextReplacementPolicy)},\n`,
+        ),
       args: [
         {
           item: review.item,
@@ -353,8 +368,9 @@ it("preserves the 42bdcacd bytes for merges without corrections", async () => {
 
 describe("stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line", () => {
   for (const [index, fixture] of baselineCases.entries()) {
-    const comparison =
-      fixture.matchesFrozenBytes === false
+    const comparison = fixture.expectedOrdinaryPrompt
+      ? "ordinary bytes match dev with the text replacement policy"
+      : fixture.matchesFrozenBytes === false
         ? "revised prompt size is measured against dev"
         : "ordinary bytes are identical; added context is measured against dev";
     it(`${fixture.name}: ${comparison}`, async () => {
@@ -377,7 +393,8 @@ describe("stage-one prompt equivalence to dev b480dee9 plus one mirrored semanti
       const current = (await loadRenderers(fixture.path, false))[fixture.fn]!;
       const before = dev(...fixture.args);
       if (fixture.matchesFrozenBytes !== false) {
-        expect(Buffer.from(current(...currentCase.args))).toEqual(Buffer.from(before));
+        const expected = fixture.expectedOrdinaryPrompt?.(before) ?? before;
+        expect(current(...currentCase.args)).toBe(expected);
       }
       const annotation = {
         text: "Synthetic correction. 更正。",

@@ -489,6 +489,8 @@ function promptPayload(input: {
       "needs_manual",
     ],
     repair_policy: {
+      text_replacements:
+        "A text patch must contain the complete replacement text the record will hold afterwards, written as the memory itself. If the proposed text is an instruction to edit the record or a note about the change, choose reject_malformed.",
       semantic_node_embedding_or_source_basis_changes:
         "Do not inline-patch semantic node label, aliases, description, or source episode ids. If the flag is valid, accept_repair is still allowed; the resolver will supersede the node instead of changing embedded text or source basis.",
       unsupported_identity_or_temporal_shapes:

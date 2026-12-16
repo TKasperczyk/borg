@@ -16,11 +16,11 @@ exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic
 }
 `;
 
-exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > generic node review: ordinary bytes are identical; added context is measured against dev 1`] = `
+exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > generic node review: ordinary bytes match dev with the text replacement policy 1`] = `
 {
-  "after": 4134,
+  "after": 4392,
   "before": 3785,
-  "delta": 349,
+  "delta": 607,
 }
 `;
 
