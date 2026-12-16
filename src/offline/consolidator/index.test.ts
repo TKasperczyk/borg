@@ -513,8 +513,14 @@ describe("consolidator process", () => {
   });
 
   it("shows a self correction and an operator annotation on their original in consolidation", async () => {
+    const operatorAnnotation = "Synthetic operator annotation";
+    const correctionNote = "仮の観察だった。";
+    const versionAnnotation = "An audited correction targeting the previous version.";
     const llm = new FakeLLMClient({
-      responses: [createConsolidationResponse("Merged fixture", "Synthetic summary.")],
+      responses: [
+        createConsolidationResponse("Merged fixture", "Synthetic summary."),
+        createConsolidationResponse("Re-merged fixture", "A revised synthetic summary."),
+      ],
     });
     const h = await createOfflineTestHarness({ llmClient: llm });
     cleanup.push(h.cleanup);
@@ -525,11 +531,11 @@ describe("consolidator process", () => {
       createEpisodeFixture({ tags: ["fixture"] }, [1, 0, 0, 0]),
     );
     const target = { record_type: "episode", record_id: original.id } as const;
-    recordTestAnnotation(h.identityEventRepository, original.id, "Synthetic operator annotation");
+    recordTestAnnotation(h.identityEventRepository, original.id, operatorAnnotation);
     await new RecordCorrectionService({ ...h, entryIndex: h.createContext().entryIndex! }).correct(
       {
         target_id: original.id,
-        correction_note: "仮の観察だった。",
+        correction_note: correctionNote,
         corrects_span: "観察は確定。",
         evidence: [{ id: peer.id, basis: "own_read" }],
       },
@@ -540,7 +546,8 @@ describe("consolidator process", () => {
         streamWriter: h.streamWriter,
       },
     );
-    const result = await createProcess(h).run(h.createContext(), { dryRun: false });
+    const process = createProcess(h);
+    const result = await process.run(h.createContext(), { dryRun: false });
     expect(result.errors).toEqual([]);
     expect(result.changes).toHaveLength(1);
     const prompt = String(llm.requests[0]?.messages[0]?.content);
@@ -552,13 +559,13 @@ describe("consolidator process", () => {
     expect(row).toMatchObject({
       narrative: original.narrative,
       annotations: [
-        { author: "borg", original_record: target, text: "仮の観察だった。" },
-        { authority: "Synthetic operator", text: "Synthetic operator annotation" },
+        { author: "borg", original_record: target, text: correctionNote },
+        { authority: "Synthetic operator", text: operatorAnnotation },
       ],
       self_correction_count: 1,
     });
-    const currentId =
-      h.episodicRepository.listConsolidationFamilies()[0]!.current_version_episode_id;
+    const family = h.episodicRepository.listConsolidationFamilies()[0]!;
+    const currentId = family.current_version_episode_id;
     expect(
       h.identityEventRepository.listAnnotationsForTargets([{ ...target, record_id: currentId }])[0]
         ?.annotations,
@@ -566,6 +573,36 @@ describe("consolidator process", () => {
     expect(
       h.identityEventRepository.listAnnotationsForTargets([target])[0]?.annotations,
     ).toHaveLength(2);
+
+    recordTestAnnotation(h.identityEventRepository, currentId, versionAnnotation);
+    const plan = await process.plan(h.createContext(), {
+      params: { remergeFamilyIds: [family.family_id] },
+    });
+    expect(plan.errors).toEqual([]);
+    expect(plan.items).toMatchObject([
+      {
+        family_id: family.family_id,
+        previous_current_version_episode_id: currentId,
+        source_episode_ids: expect.arrayContaining([original.id, peer.id]),
+        new_raw_episode_ids: [],
+        tokens_used: plan.tokens_used,
+      },
+    ]);
+    const remergePrompt = String(llm.requests[1]?.messages[0]?.content);
+    const [previous, ...members] = remergePrompt
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line));
+    expect(previous).toMatchObject({ id: currentId, annotations: [{ text: versionAnnotation }] });
+    expect(members).toHaveLength(2);
+    expect(members).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining(row),
+        expect.objectContaining({ id: peer.id }),
+      ]),
+    );
+    expect(h.episodicRepository.getConsolidationFamily(family.family_id)).toEqual(family);
+    expect(h.auditLog.list({ process: "consolidator" })).toHaveLength(1);
   });
 
   it("creates a new current version with all raw family members as evidence", async () => {

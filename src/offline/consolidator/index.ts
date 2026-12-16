@@ -66,6 +66,7 @@ import type {
   OfflineContext,
   OfflineProcess,
   OfflineProcessError,
+  OfflineProcessRunOptions,
   OfflineResult,
 } from "../types.js";
 
@@ -109,15 +110,23 @@ const serializableEpisodeSchema = z.object({
   updated_at: z.number().finite(),
 });
 
-const consolidatorPlanItemSchema = z.object({
-  family_id: consolidationFamilyIdSchema,
-  previous_current_version_episode_id: episodeIdSchema.nullable(),
-  source_episode_ids: z.array(episodeIdSchema).min(1),
-  new_raw_episode_ids: z.array(episodeIdSchema).min(1),
-  coverage_hash: z.string().min(1),
-  merged_episode: serializableEpisodeSchema,
-  inherited_tier: episodeTierSchema,
-});
+const consolidatorPlanItemSchema = z
+  .object({
+    family_id: consolidationFamilyIdSchema,
+    previous_current_version_episode_id: episodeIdSchema.nullable(),
+    source_episode_ids: z.array(episodeIdSchema).min(1),
+    new_raw_episode_ids: z.array(episodeIdSchema),
+    coverage_hash: z.string().min(1),
+    merged_episode: serializableEpisodeSchema,
+    inherited_tier: episodeTierSchema,
+    tokens_used: z.number().int().nonnegative().optional(),
+  })
+  .refine(
+    (item) =>
+      item.previous_current_version_episode_id !== null || item.new_raw_episode_ids.length > 0,
+    "A new consolidation family must add raw episodes",
+  );
+const remergeFamilyIdsSchema = z.array(consolidationFamilyIdSchema).min(1);
 
 export const consolidatorPlanSchema = z.object({
   process: z.literal("consolidator"),
@@ -128,6 +137,7 @@ export const consolidatorPlanSchema = z.object({
         process: z.literal("consolidator"),
         message: z.string(),
         code: z.string().optional(),
+        target_id: consolidationFamilyIdSchema.optional(),
       }),
     )
     .default([]),
@@ -527,14 +537,25 @@ function attachmentGroupAcceptsRow(
   return group.rows.every((member) => pairCohesion(member.episode, row.episode, config).eligible);
 }
 
-async function loadActiveFamilyAnchors(ctx: OfflineContext): Promise<ActiveFamilyAnchor[]> {
-  const families = ctx.episodicRepository.listConsolidationFamilies();
+async function loadActiveFamilyAnchors(
+  ctx: OfflineContext,
+  familyIds?: readonly ConsolidationFamilyId[],
+): Promise<ActiveFamilyAnchor[]> {
+  const families =
+    familyIds === undefined
+      ? ctx.episodicRepository.listConsolidationFamilies()
+      : familyIds.flatMap((id) => ctx.episodicRepository.getConsolidationFamily(id) ?? []);
 
   if (families.length === 0) {
     return [];
   }
 
-  const members = ctx.episodicRepository.listConsolidationMembers();
+  const members =
+    familyIds === undefined
+      ? ctx.episodicRepository.listConsolidationMembers()
+      : families.flatMap(({ family_id }) =>
+          ctx.episodicRepository.listConsolidationMembers(family_id),
+        );
   const membersByFamilyId = new Map<ConsolidationFamilyId, ConsolidationMemberRecord[]>();
 
   for (const member of members) {
@@ -590,6 +611,60 @@ async function loadActiveFamilyAnchors(ctx: OfflineContext): Promise<ActiveFamil
   return anchors;
 }
 
+function buildFamilyCandidate(
+  anchor: ActiveFamilyAnchor,
+  newRawEpisodes: Episode[],
+  statsById: ReadonlyMap<EpisodeId, EpisodeStats>,
+): ConsolidationCandidate | null {
+  const rawEpisodes = uniqueEpisodesById([...anchor.rawEpisodes, ...newRawEpisodes]);
+  const stats = rawEpisodes
+    .map((episode) => statsById.get(episode.id))
+    .filter((statsItem): statsItem is EpisodeStats => statsItem !== undefined);
+
+  if (stats.length !== rawEpisodes.length) {
+    return null;
+  }
+
+  return {
+    familyId: anchor.family.family_id,
+    previousCurrentVersionEpisodeId: anchor.currentVersion.id,
+    previousCurrentVersion: anchor.currentVersion,
+    rawEpisodes,
+    newRawEpisodes,
+    stats,
+    coverageHash: coverageHashForEpisodes(rawEpisodes),
+  };
+}
+
+async function collectRemergeCandidates(
+  ctx: OfflineContext,
+  familyIds: readonly ConsolidationFamilyId[],
+  statsById: ReadonlyMap<EpisodeId, EpisodeStats>,
+): Promise<ConsolidationCandidate[]> {
+  const ids = [...new Set(familyIds)];
+  const anchors = await loadActiveFamilyAnchors(ctx, ids);
+  const anchorsById = new Map(anchors.map((anchor) => [anchor.family.family_id, anchor]));
+
+  return ids.map((id) => {
+    const anchor = anchorsById.get(id);
+    const candidate = anchor === undefined ? null : buildFamilyCandidate(anchor, [], statsById);
+    if (
+      candidate === null ||
+      candidate.rawEpisodes.length === 0 ||
+      candidate.rawEpisodes.some((episode) => (episode.episode_kind ?? "raw") !== "raw")
+    ) {
+      throw new StorageError(
+        `Consolidation family ${id} has no active version or complete raw membership`,
+        {
+          code: "CONSOLIDATOR_PLAN_INVALID",
+        },
+      );
+    }
+
+    return candidate;
+  });
+}
+
 async function collectConsolidationCandidates(
   ctx: OfflineContext,
   statsById: ReadonlyMap<EpisodeId, EpisodeStats>,
@@ -641,24 +716,8 @@ async function collectConsolidationCandidates(
 
   for (const { anchor, rows } of attachmentsByFamilyId.values()) {
     const newRawEpisodes = rows.map((row) => row.episode).sort(compareEpisodesOldestFirst);
-    const rawEpisodes = uniqueEpisodesById([...anchor.rawEpisodes, ...newRawEpisodes]);
-    const stats = rawEpisodes
-      .map((episode) => statsById.get(episode.id))
-      .filter((statsItem): statsItem is EpisodeStats => statsItem !== undefined);
-
-    if (stats.length !== rawEpisodes.length) {
-      continue;
-    }
-
-    candidates.push({
-      familyId: anchor.family.family_id,
-      previousCurrentVersionEpisodeId: anchor.currentVersion.id,
-      previousCurrentVersion: anchor.currentVersion,
-      rawEpisodes,
-      newRawEpisodes,
-      stats,
-      coverageHash: coverageHashForEpisodes(rawEpisodes),
-    });
+    const candidate = buildFamilyCandidate(anchor, newRawEpisodes, statsById);
+    if (candidate !== null) candidates.push(candidate);
   }
 
   const clusterRows = visibleRawRows.filter((row) => !attachedIds.has(row.episode.id));
@@ -847,7 +906,17 @@ function buildChange(item: ConsolidatorPlan["items"][number]): OfflineChange {
       family_id: item.family_id,
       source_ids: item.source_episode_ids,
       new_raw_episode_ids: item.new_raw_episode_ids,
+      ...(item.tokens_used === undefined ? {} : { tokens_used: item.tokens_used }),
     },
+  };
+}
+
+function staleRemergeError(familyId: ConsolidationFamilyId): OfflineProcessError {
+  return {
+    process: "consolidator",
+    code: "CONSOLIDATION_FAMILY_STALE",
+    target_id: familyId,
+    message: `Current version of consolidation family ${familyId} changed since planning`,
   };
 }
 
@@ -917,22 +986,31 @@ export class ConsolidatorProcess implements OfflineProcess {
     });
   }
 
-  async plan(ctx: OfflineContext, opts: { budget?: number } = {}): Promise<ConsolidatorPlan> {
+  async plan(ctx: OfflineContext, opts: OfflineProcessRunOptions = {}): Promise<ConsolidatorPlan> {
     const errors: OfflineProcessError[] = [];
     const items: ConsolidatorPlan["items"] = [];
     const budget = opts.budget ?? ctx.config.offline.consolidator.budget;
     const statsById = new Map(
       ctx.episodicRepository.listStats().map((stats) => [stats.episode_id, stats] as const),
     );
-    const candidates = await collectConsolidationCandidates(ctx, statsById);
+    const remergeFamilyIds = opts.params?.remergeFamilyIds;
+    const candidates =
+      remergeFamilyIds === undefined
+        ? await collectConsolidationCandidates(ctx, statsById)
+        : await collectRemergeCandidates(
+            ctx,
+            remergeFamilyIdsSchema.parse(remergeFamilyIds),
+            statsById,
+          );
     let tokensUsed = 0;
     let budgetExhausted = false;
 
     try {
-      const budgeted = await withBudget(this.name, budget, async ({ wrapClient }) => {
+      const budgeted = await withBudget(this.name, budget, async ({ wrapClient, tracker }) => {
         const llmClient = wrapClient(ctx.llm.background);
 
         for (const candidate of candidates) {
+          const tokensBefore = tracker.getTokensUsed(this.name);
           try {
             const merged = await buildMergedEpisode(ctx, llmClient, candidate);
             items.push({
@@ -943,6 +1021,7 @@ export class ConsolidatorProcess implements OfflineProcess {
               coverage_hash: candidate.coverageHash,
               merged_episode: serializeEpisode(merged.episode),
               inherited_tier: merged.inheritedTier,
+              tokens_used: tracker.getTokensUsed(this.name) - tokensBefore,
             });
           } catch (error) {
             if (error instanceof BudgetExceededError) {
@@ -953,6 +1032,7 @@ export class ConsolidatorProcess implements OfflineProcess {
               offlineProcessError(this.name, error, {
                 code: error instanceof StorageError ? error.code : undefined,
                 includeErrorCode: false,
+                target_id: candidate.familyId,
               }),
             );
           }
@@ -991,8 +1071,17 @@ export class ConsolidatorProcess implements OfflineProcess {
   async apply(ctx: OfflineContext, rawPlan: ConsolidatorPlan): Promise<OfflineResult> {
     const plan = consolidatorPlanSchema.parse(rawPlan);
     const changes: OfflineChange[] = [];
+    const errors: OfflineProcessError[] = [...plan.errors];
 
     for (const item of plan.items) {
+      const { family_id: familyId, previous_current_version_episode_id: previousVersionId } = item;
+      const isRemerge = previousVersionId !== null && item.new_raw_episode_ids.length === 0;
+      const family = ctx.episodicRepository.getConsolidationFamily(familyId);
+      if ((family?.current_version_episode_id ?? null) !== previousVersionId) {
+        if (isRemerge) errors.push(staleRemergeError(familyId));
+        continue;
+      }
+
       const rawEpisodes = await ctx.episodicRepository.getMany(item.source_episode_ids);
 
       if (rawEpisodes.length !== uniqueEpisodeIds(item.source_episode_ids).length) {
@@ -1019,10 +1108,10 @@ export class ConsolidatorProcess implements OfflineProcess {
       }
 
       const existingMemberRawIds =
-        item.previous_current_version_episode_id === null
+        previousVersionId === null
           ? []
           : ctx.episodicRepository
-              .listConsolidationMembers(item.family_id)
+              .listConsolidationMembers(familyId)
               .map((member) => member.raw_episode_id);
       const expectedNewRawEpisodeIds = uniqueEpisodeIds(item.source_episode_ids).filter(
         (episodeId) => !existingMemberRawIds.includes(episodeId),
@@ -1045,19 +1134,23 @@ export class ConsolidatorProcess implements OfflineProcess {
         continue;
       }
 
-      const activeFamilies = await loadActiveFamilyAnchors(ctx);
-
-      if (findCoveringFamily(activeFamilies, item.source_episode_ids) !== undefined) {
-        continue;
-      }
-
-      const family = ctx.episodicRepository.getConsolidationFamily(item.family_id);
-
-      if (item.previous_current_version_episode_id === null) {
-        if (family !== null) {
+      if (isRemerge) {
+        if (
+          !sameEpisodeIdSet(item.source_episode_ids, existingMemberRawIds) ||
+          !ctx.episodicRepository.isEpisodeEffectivelyVisible(previousVersionId)
+        ) {
+          errors.push({
+            process: this.name,
+            code: "CONSOLIDATOR_PLAN_INVALID",
+            target_id: familyId,
+            message: `Consolidation family ${familyId} lost its active version or its membership changed since planning`,
+          });
           continue;
         }
-      } else if (family?.current_version_episode_id !== item.previous_current_version_episode_id) {
+      } else if (
+        findCoveringFamily(await loadActiveFamilyAnchors(ctx), item.source_episode_ids) !==
+        undefined
+      ) {
         continue;
       }
 
@@ -1081,9 +1174,9 @@ export class ConsolidatorProcess implements OfflineProcess {
           promoted_from: "consolidator",
         });
 
-        if (item.previous_current_version_episode_id === null) {
+        if (previousVersionId === null) {
           ctx.episodicRepository.createConsolidationFamily({
-            familyId: item.family_id,
+            familyId,
             currentVersionEpisodeId: mergedEpisode.id,
             coverageHash: item.coverage_hash,
             policyVersion: CONSOLIDATION_POLICY_VERSION,
@@ -1091,8 +1184,8 @@ export class ConsolidatorProcess implements OfflineProcess {
           });
         } else {
           ctx.episodicRepository.extendConsolidationFamily({
-            familyId: item.family_id,
-            expectedCurrentVersionEpisodeId: item.previous_current_version_episode_id,
+            familyId,
+            expectedCurrentVersionEpisodeId: previousVersionId,
             nextVersionEpisodeId: mergedEpisode.id,
             coverageHash: item.coverage_hash,
             policyVersion: CONSOLIDATION_POLICY_VERSION,
@@ -1105,6 +1198,7 @@ export class ConsolidatorProcess implements OfflineProcess {
         }
 
         if (error instanceof StorageError && error.code === "CONSOLIDATION_FAMILY_STALE") {
+          if (isRemerge) errors.push(staleRemergeError(familyId));
           continue;
         }
 
@@ -1116,9 +1210,9 @@ export class ConsolidatorProcess implements OfflineProcess {
         process: this.name,
         action: "consolidate",
         targets: {
-          familyId: item.family_id,
+          familyId,
           versionEpisodeId: mergedEpisode.id,
-          previousCurrentVersionEpisodeId: item.previous_current_version_episode_id,
+          previousCurrentVersionEpisodeId: previousVersionId,
           sourceIds: item.source_episode_ids,
           newRawEpisodeIds: item.new_raw_episode_ids,
           coverageHash: item.coverage_hash,
@@ -1126,9 +1220,9 @@ export class ConsolidatorProcess implements OfflineProcess {
           previousPolicyVersion,
         },
         reversal: {
-          familyId: item.family_id,
+          familyId,
           versionEpisodeId: mergedEpisode.id,
-          previousCurrentVersionEpisodeId: item.previous_current_version_episode_id,
+          previousCurrentVersionEpisodeId: previousVersionId,
           previousCoverageHash,
           previousPolicyVersion,
         },
@@ -1141,15 +1235,12 @@ export class ConsolidatorProcess implements OfflineProcess {
       dryRun: false,
       changes,
       tokens_used: plan.tokens_used,
-      errors: plan.errors,
+      errors,
       budget_exhausted: plan.budget_exhausted,
     };
   }
 
-  async run(
-    ctx: OfflineContext,
-    opts: { dryRun?: boolean; budget?: number },
-  ): Promise<OfflineResult> {
+  async run(ctx: OfflineContext, opts: OfflineProcessRunOptions): Promise<OfflineResult> {
     const plan = await this.plan(ctx, opts);
     return opts.dryRun === true ? this.preview(plan) : this.apply(ctx, plan);
   }

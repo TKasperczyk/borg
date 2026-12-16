@@ -12,6 +12,7 @@ import { EntityRepository } from "../memory/commitments/index.js";
 import { LanceDbStore } from "../storage/lancedb/index.js";
 import { openDatabase } from "../storage/sqlite/index.js";
 import { EpisodicRepository, createEpisodesTableSchema } from "../memory/episodic/repository.js";
+import { maintenancePlanSchema } from "../offline/index.js";
 import { createTestConfig } from "../offline/test-support.js";
 import { FixedClock } from "../util/clock.js";
 import { readJsonFile, writeFileAtomic, writeJsonFileAtomic } from "../util/atomic-write.js";
@@ -1132,7 +1133,7 @@ describe("cli", () => {
     });
   });
 
-  it("writes a dream plan file and applies it without another llm call", async () => {
+  it("plans and applies consolidation and a targeted re-merge through saved dream plans", async () => {
     const tempDir = createCliTempDir(tempDirs);
     const planPath = join(tempDir, "maintenance-plan.json");
 
@@ -1197,62 +1198,127 @@ describe("cli", () => {
     db.close();
     await store.close();
 
+    const firstTitle = "Merged deploy prep";
+    const remergeTitle = "Re-merged deploy prep";
+    const remergeNarrative =
+      "The original notes documented the deploy checklist and rollback steps.";
     const planningLlm = new FakeLLMClient({
-      responses: [
-        {
-          text: "",
-          input_tokens: 15,
-          output_tokens: 10,
-          stop_reason: "tool_use",
-          tool_calls: [
-            {
-              id: "toolu_1",
-              name: CONSOLIDATION_TOOL_NAME,
-              input: {
-                title: "Merged deploy prep",
-                narrative: "The deploy prep notes were merged into one grounded summary.",
-              },
+      responses: [firstTitle, remergeTitle].map((title, index) => ({
+        text: "",
+        input_tokens: 15,
+        output_tokens: 10,
+        stop_reason: "tool_use",
+        tool_calls: [
+          {
+            id: "toolu_1",
+            name: CONSOLIDATION_TOOL_NAME,
+            input: {
+              title,
+              narrative:
+                index === 0
+                  ? "The deploy prep notes were merged into one grounded summary."
+                  : remergeNarrative,
             },
-          ],
-        },
-      ],
+          },
+        ],
+      })),
     });
     const dryRunOut = createOutputBuffer();
+    const planArgs = ["node", "borg", "dream", "consolidate", "--dry-run", "--output", planPath];
+    const planOptions = {
+      stdout: dryRunOut.stream,
+      stderr: createOutputBuffer().stream,
+      dataDir: tempDir,
+      openBorg: async () => openTestBorg(tempDir, planningLlm),
+    };
 
-    expect(
-      await runCli(["node", "borg", "dream", "consolidate", "--dry-run", "--output", planPath], {
-        stdout: dryRunOut.stream,
-        stderr: createOutputBuffer().stream,
-        dataDir: tempDir,
-        openBorg: async () => openTestBorg(tempDir, planningLlm),
-      }),
-    ).toBe(0);
+    expect(await runCli(planArgs, planOptions)).toBe(0);
     expect(planningLlm.requests).toHaveLength(1);
-    expect(readJsonFile(planPath)).toMatchObject({
-      kind: "borg_maintenance_plan",
-      processes: [expect.objectContaining({ process: "consolidator" })],
-    });
+    const [initialPlan] = maintenancePlanSchema.parse(readJsonFile(planPath)).processes;
+    if (initialPlan?.process !== "consolidator") throw new Error("Missing consolidator plan");
+    const [firstItem] = initialPlan.items;
+    const previousId = firstItem!.merged_episode.id;
+    const familyId = firstItem!.family_id;
+    const sourceIds = firstItem!.source_episode_ids;
 
+    const applyLlm = new FakeLLMClient();
     const applyOut = createOutputBuffer();
-    expect(
-      await runCli(["node", "borg", "dream", "apply", "--plan", planPath], {
-        stdout: applyOut.stream,
-        stderr: createOutputBuffer().stream,
-        dataDir: tempDir,
-        openBorg: async () => openTestBorg(tempDir, new FakeLLMClient()),
-      }),
-    ).toBe(0);
+    const applyArgs = ["node", "borg", "dream", "apply", "--plan", planPath];
+    const applyOptions = {
+      stdout: applyOut.stream,
+      stderr: createOutputBuffer().stream,
+      dataDir: tempDir,
+      openBorg: async () => openTestBorg(tempDir, applyLlm),
+    };
+    expect(await runCli(applyArgs, applyOptions)).toBe(0);
     expect(JSON.parse(applyOut.read())).toMatchObject({
       dryRun: false,
     });
 
-    const borg = await openTestBorg(tempDir, new FakeLLMClient());
+    const remergePreview = createOutputBuffer();
+    expect(
+      await runCli([...planArgs, "--remerge-families", familyId], {
+        ...planOptions,
+        stdout: remergePreview.stream,
+      }),
+    ).toBe(0);
+    expect(planningLlm.requests).toHaveLength(2);
+    expect(JSON.parse(remergePreview.read())).toMatchObject({
+      dryRun: true,
+      errors: [],
+      changes: [
+        {
+          targets: { family_id: familyId, previous_current_version_episode_id: previousId },
+          preview: {
+            source_ids: sourceIds,
+            new_raw_episode_ids: [],
+            title: remergeTitle,
+            narrative: remergeNarrative,
+            tokens_used: 25,
+          },
+        },
+      ],
+    });
 
+    const remergeApply = createOutputBuffer();
+    expect(await runCli(applyArgs, { ...applyOptions, stdout: remergeApply.stream })).toBe(0);
+    const applied = JSON.parse(remergeApply.read());
+    expect(applied).toMatchObject({
+      errors: [],
+      changes: [{ targets: { family_id: familyId } }],
+    });
+    const staleApply = createOutputBuffer();
+    expect(await runCli(applyArgs, { ...applyOptions, stdout: staleApply.stream })).toBe(0);
+    expect(JSON.parse(staleApply.read())).toMatchObject({
+      changes: [],
+      errors: [{ code: "CONSOLIDATION_FAMILY_STALE", target_id: familyId }],
+    });
+    expect(applyLlm.requests).toEqual([]);
+
+    const borg = await openTestBorg(tempDir);
     try {
-      const episodes = await borg.episodic.list({
-        limit: 10,
+      const newId = applied.changes[0].targets.new_version_episode_id;
+      const getOptions = { crossAudience: true };
+      expect(await borg.episodic.get(newId, getOptions)).toMatchObject({
+        episode: { title: remergeTitle, consolidation_family_id: familyId },
       });
-      expect(episodes.items.some((episode) => episode.title === "Merged deploy prep")).toBe(true);
+      expect(await borg.episodic.get(previousId, getOptions)).toBeNull();
+      expect(await borg.episodic.inspect(previousId)).toMatchObject({ title: firstTitle });
+      for (const id of sourceIds) {
+        expect(await borg.episodic.inspect(id)).toMatchObject({ id });
+      }
+      expect(borg.audit.list({ process: "consolidator" })).toMatchObject([
+        {
+          action: "consolidate",
+          targets: {
+            familyId,
+            versionEpisodeId: newId,
+            previousCurrentVersionEpisodeId: previousId,
+          },
+          reversal: { familyId, previousCurrentVersionEpisodeId: previousId },
+        },
+        { action: "consolidate", targets: { familyId, versionEpisodeId: previousId } },
+      ]);
     } finally {
       await borg.close();
     }

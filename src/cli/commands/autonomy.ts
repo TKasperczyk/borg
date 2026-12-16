@@ -7,18 +7,22 @@ import {
   type OfflineProcessName,
 } from "../../offline/index.js";
 import { readJsonFile, writeJsonFileAtomic } from "../../util/atomic-write.js";
+import { parseConsolidationFamilyId } from "../../util/ids.js";
 import { withBorg } from "../helpers/borg.js";
 import { CliError } from "../helpers/errors.js";
 import { writeLine } from "../helpers/formatters.js";
 import { resolveAuditId, resolveMaintenanceRunId } from "../helpers/id-resolvers.js";
 import {
   parseBudget,
+  parseIdList,
   parseOfflineProcessList,
   parseOfflineProcessName,
   parseOptionalPath,
   parseOptionalPositiveInteger,
 } from "../helpers/parsers.js";
 import type { CliCommandDeps, CommandOptions } from "../types.js";
+
+const REMERGE_FAMILIES_FLAG = "--remerge-families";
 
 function readMaintenancePlan(planPath: string): MaintenancePlan {
   const rawPlan = readJsonFile<unknown>(planPath);
@@ -53,6 +57,7 @@ export function registerAutonomyCommands(cli: CAC, deps: CliCommandDeps): void {
     })
     .option("--output <path>", "Write a generated dry-run plan to a file")
     .option("--plan <path>", "Maintenance plan file to apply")
+    .option(`${REMERGE_FAMILIES_FLAG} <ids>`, "Plan a re-merge of these comma-separated family ids")
     .action(async (action: string | undefined, commandOptions: CommandOptions) => {
       const budget = parseBudget(commandOptions.budget);
       const processList = parseOfflineProcessList(commandOptions.process);
@@ -63,6 +68,23 @@ export function registerAutonomyCommands(cli: CAC, deps: CliCommandDeps): void {
       );
       const outputPath = parseOptionalPath(commandOptions.output, "--output");
       const planPath = parseOptionalPath(commandOptions.plan, "--plan");
+      const remergeFamilyIds =
+        commandOptions.remergeFamilies === undefined
+          ? undefined
+          : parseIdList(
+              commandOptions.remergeFamilies,
+              parseConsolidationFamilyId,
+              REMERGE_FAMILIES_FLAG,
+            );
+
+      if (
+        remergeFamilyIds !== undefined &&
+        (action !== "consolidate" || !dryRun || outputPath === undefined)
+      ) {
+        throw new CliError(
+          `${REMERGE_FAMILIES_FLAG} requires dream consolidate --dry-run --output <path>`,
+        );
+      }
 
       if (action === "apply") {
         if (planPath === undefined) {
@@ -116,15 +138,17 @@ export function registerAutonomyCommands(cli: CAC, deps: CliCommandDeps): void {
       }
 
       const processOverrides =
-        maxQuestions === undefined || !selectedProcesses.includes("ruminator")
-          ? undefined
-          : {
-              ruminator: {
-                params: {
-                  maxQuestionsPerRun: maxQuestions,
+        remergeFamilyIds !== undefined
+          ? { consolidator: { params: { remergeFamilyIds } } }
+          : maxQuestions !== undefined && selectedProcesses.includes("ruminator")
+            ? {
+                ruminator: {
+                  params: {
+                    maxQuestionsPerRun: maxQuestions,
+                  },
                 },
-              },
-            };
+              }
+            : undefined;
 
       if (outputPath !== undefined) {
         const response = await withBorg(options, async (borg) => {
