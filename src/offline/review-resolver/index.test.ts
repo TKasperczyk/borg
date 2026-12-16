@@ -2277,6 +2277,49 @@ describe("review resolver process", () => {
     expect(promptPayload.review?.disclosure_label?.disclosure_class).not.toBe("public");
   });
 
+  it("resolves legacy node drift without applying the patch description", async () => {
+    const llm = new FakeLLMClient();
+    const harness = await createOfflineTestHarness({ llmClient: llm });
+    cleanup.push(harness.cleanup);
+    const source = await insertSource(harness, "The rollback completed on Tuesday.");
+    const node = await harness.semanticNodeRepository.insert(
+      createSemanticNodeFixture({
+        description: "The rollback completed on Monday.",
+        source_episode_ids: [source.episode.id],
+      }),
+    );
+    const patchDescription = "Correct the rollback date.";
+    const item = harness.reviewQueueRepository.enqueue({
+      kind: "temporal_drift",
+      reason: patchDescription,
+      refs: {
+        target_type: "semantic_node",
+        target_id: node.id,
+        patch_description: patchDescription,
+        overseer_flag: {
+          ...overseerFlag({
+            kind: "temporal_drift",
+            reason: patchDescription,
+            sourceEntryId: source.entry.id,
+            sourceEpisodeId: source.episode.id,
+          }),
+          patch_description: patchDescription,
+        },
+      },
+    });
+    llm.pushResponse(
+      resolverResponse({
+        verdict: "accept_repair",
+        cited_stream_ids: [source.entry.id],
+      }),
+    );
+
+    await runResolver(harness);
+
+    expect(harness.reviewQueueRepository.get(item.id)?.resolution).toBe("accept");
+    expect(await harness.semanticNodeRepository.get(node.id)).toEqual(node);
+  });
+
   it("labels semantic-edge targets and overseer flags in the generic resolver prompt", async () => {
     const llm = new FakeLLMClient();
     const harness = await createOfflineTestHarness({

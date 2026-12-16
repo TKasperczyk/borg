@@ -196,7 +196,7 @@ async function renderSurface(
 }
 
 describe("stage 2b prompt envelopes", () => {
-  it.each(surfaces.filter((surface) => surface !== "ruminator"))(
+  it.each(surfaces.filter((surface) => surface !== "ruminator" && surface !== "overseer"))(
     "%s ordinary empty and populated prompts are byte-identical to cc7877c4",
     async (surface) => {
       for (const episodes of [[], originals]) {
@@ -224,14 +224,46 @@ describe("stage 2b prompt envelopes", () => {
       expect(actual).not.toContain("__borg_evidence");
     }
   });
-  it.each(["episode", "semantic_edge"] as const)(
-    "overseer ordinary %s target is byte-identical to cc7877c4",
+  const replacementGuidance =
+    "For patch.narrative, patch.description, or patch.label, write the complete replacement as it should appear in memory. Put the explanation for the change in reason.";
+  const overseerInstructions = {
+    episode: {
+      old: "For temporal drift, provide corrected_start_time and/or corrected_end_time and/or a replacement patch_description; a temporal_drift flag with none of them is discarded.",
+      current:
+        "For temporal drift, provide corrected_start_time, corrected_end_time, or both. Use reason to explain the change. A temporal_drift flag without a corrected timestamp is discarded.",
+    },
+    semantic_node: {
+      old: "For temporal drift, provide a replacement patch_description; a temporal_drift flag without it is discarded.",
+      current:
+        "For a temporal claim in the node text that the sources contradict, use misattribution.",
+    },
+  };
+  it.each(["episode", "semantic_node"] as const)(
+    "overseer ordinary %s prompts match cc7877c4 with the revised repair instructions",
     async (kind) => {
-      expect(await renderSurface("overseer", originals, false, kind)).toBe(
-        await renderSurface("overseer", originals, true, kind),
-      );
+      for (const episodes of [[], originals]) {
+        const baseline = await renderSurface("overseer", episodes, true, kind);
+        const instruction = overseerInstructions[kind];
+        let expected = baseline.replace(
+          instruction.old,
+          [replacementGuidance, instruction.current].join("\n\n"),
+        );
+        if (kind === "semantic_node") {
+          expected = expected.replace(
+            "Check the memory item for misattribution, temporal drift, and identity inconsistency.",
+            "Check the memory item for misattribution and identity inconsistency.",
+          );
+        }
+        expect(await renderSurface("overseer", episodes, false, kind)).toBe(expected);
+      }
     },
   );
+  it("overseer ordinary semantic edge prompt is byte-identical to cc7877c4", async () => {
+    const kind = "semantic_edge";
+    expect(await renderSurface("overseer", originals, false, kind)).toBe(
+      await renderSurface("overseer", originals, true, kind),
+    );
+  });
   it.each(surfaces)(
     "%s attaches exact multilingual corrections without changing record text",
     async (surface) => {

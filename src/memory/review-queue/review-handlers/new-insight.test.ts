@@ -158,6 +158,7 @@ describe("new insight review handler", () => {
     const update = vi.fn(async () => ({}));
     const handler = createNewInsightReviewQueueHandler();
     const ctx = ctxWith({
+      identityEventRepository: { record: vi.fn() } as never,
       semanticNodeRepository: {
         update,
       } as never,
@@ -176,14 +177,18 @@ describe("new insight review handler", () => {
       ctx,
     });
 
-    expect(update).toHaveBeenCalledWith("semn_aaaaaaaaaaaaaaaa", {
-      description: "Deploys stabilize after rollback plans are documented.",
-      confidence: 0.75,
-      source_episode_ids: ["ep_aaaaaaaaaaaaaaaa"],
-      last_verified_at: 2_000,
-      embedding: expect.any(Float32Array),
-      archived: false,
-    });
+    expect(update).toHaveBeenCalledWith(
+      "semn_aaaaaaaaaaaaaaaa",
+      {
+        description: "Deploys stabilize after rollback plans are documented.",
+        confidence: 0.75,
+        source_episode_ids: ["ep_aaaaaaaaaaaaaaaa"],
+        last_verified_at: 2_000,
+        embedding: expect.any(Float32Array),
+        archived: false,
+      },
+      { mutationRecorder: { nodeBefore: expect.any(Function) } },
+    );
   });
 
   it("archives the target on invalidate", async () => {

@@ -101,7 +101,6 @@ const overseerPlanItemBaseSchema = z.object({
   patch: z.record(z.string(), z.unknown()).optional(),
   corrected_start_time: z.number().finite().optional(),
   corrected_end_time: z.number().finite().optional(),
-  patch_description: z.string().min(1).optional(),
   repair_target_type: z
     .enum(["trait", "value", "commitment", "goal", "autobiographical_period"])
     .optional(),
@@ -388,18 +387,24 @@ async function buildPrompt(
           "I do not flag a memory that already states the correction I would make. A sentence attributing a value to one source while the memory goes on to resolve a different value is not a misattribution: the memory's claim is its conclusion, not each source it weighs. I check the whole target text for the conclusion before flagging, and quoted_span must be the claim I am actually challenging.",
           "Set source_assessment to supports_flag only when the cited source entries support the flag, contradicts_flag when they refute the flag, and provenance_insufficient when the provided source entries are missing or inadequate.",
           "Audience entity metadata below is legitimate grounding for the listed display_name. If the target uses that exact display_name for the audience and a source episode is tagged with that audience entity_id, do not flag the audience-name reference merely because the raw source text omits the name.",
+          "For patch.narrative, patch.description, or patch.label, write the complete replacement as it should appear in memory. Put the explanation for the change in reason.",
         ];
   const temporalDriftLine = {
     episode:
-      "For temporal drift, provide corrected_start_time and/or corrected_end_time and/or a replacement patch_description; a temporal_drift flag with none of them is discarded.",
+      "For temporal drift, provide corrected_start_time, corrected_end_time, or both. Use reason to explain the change. A temporal_drift flag without a corrected timestamp is discarded.",
     semantic_node:
-      "For temporal drift, provide a replacement patch_description; a temporal_drift flag without it is discarded.",
+      "For a temporal claim in the node text that the sources contradict, use misattribution.",
     semantic_edge:
       "For temporal drift or identity inconsistency on this edge, provide suggested_valid_to and optional by_edge_id; only flag an edge that should be reviewed for closure.",
   }[target.type];
 
+  const checks = {
+    episode: "misattribution, temporal drift, and identity inconsistency",
+    semantic_node: "misattribution and identity inconsistency",
+    semantic_edge: "temporal drift and identity inconsistency",
+  }[target.type];
   const paragraphs = [
-    `Check the memory item for ${target.type === "semantic_edge" ? "temporal drift and identity inconsistency" : "misattribution, temporal drift, and identity inconsistency"}.`,
+    `Check the memory item for ${checks}.`,
     "If you flag an issue, include the concrete repair payload needed to fix it.",
     ...misattributionLines,
     temporalDriftLine,
@@ -510,9 +515,12 @@ function buildChange(item: OverseerPlan["items"][number]): OfflineChange {
       reason: item.reason,
       confidence: item.confidence,
       ...(item.patch === undefined ? {} : { patch: item.patch }),
-      ...(item.patch_description === undefined
+      ...(item.corrected_start_time === undefined
         ? {}
-        : { patch_description: item.patch_description }),
+        : { corrected_start_time: item.corrected_start_time }),
+      ...(item.corrected_end_time === undefined
+        ? {}
+        : { corrected_end_time: item.corrected_end_time }),
       ...(item.suggested_valid_to === undefined
         ? {}
         : { suggested_valid_to: item.suggested_valid_to }),
@@ -596,21 +604,12 @@ function buildMisattributionRepairRefs(input: {
   };
 }
 
-// The temporal_drift review refs are a strict discriminated union on target_type
-// (review-handlers/temporal-drift.ts): episode carries corrected_start_time /
-// corrected_end_time / patch_description, semantic_node carries patch_description,
-// semantic_edge carries suggested_valid_to / by_edge_id / reason. The model may
-// attach any of these to any target; shaping the refs by target_type here keeps
-// them resolvable by construction instead of losing the flag at enqueue
-// (prod 2026-09-11: "Unrecognized key: suggested_valid_to" on a semantic_node;
-// 2026-09-12: "Unrecognized keys: corrected_start_time, corrected_end_time").
+// Only episodes and edges have applicable temporal drift repairs. The refs
+// schema rejects a node drift that comes from an older plan.
 function buildTemporalDriftRepairRefs(
   item: OverseerPlanItem,
   proposedProvenance: OverseerProposedProvenance,
 ): Record<string, unknown> {
-  const patchDescription =
-    item.patch_description === undefined ? {} : { patch_description: item.patch_description };
-
   switch (item.target_type) {
     case "episode":
       return {
@@ -622,14 +621,12 @@ function buildTemporalDriftRepairRefs(
         ...(item.corrected_end_time === undefined
           ? {}
           : { corrected_end_time: item.corrected_end_time }),
-        ...patchDescription,
         proposed_provenance: proposedProvenance,
       };
     case "semantic_node":
       return {
         target_type: item.target_type,
         target_id: item.target_id,
-        ...patchDescription,
         proposed_provenance: proposedProvenance,
       };
     case "semantic_edge":
@@ -775,9 +772,6 @@ export class OverseerProcess implements OfflineProcess<OverseerPlan> {
                 ...(flag.corrected_end_time === undefined
                   ? {}
                   : { corrected_end_time: flag.corrected_end_time }),
-                ...(flag.patch_description === undefined
-                  ? {}
-                  : { patch_description: flag.patch_description }),
                 // suggested_valid_to / by_edge_id exist only on the semantic_edge
                 // variant of the review refs schemas, which are strict. Carrying
                 // them onto an episode or semantic_node target builds refs that

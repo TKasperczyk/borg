@@ -64,6 +64,7 @@ export const overseerFlagPayloadSchema = z.object({
   patch: z.record(z.string(), z.unknown()).optional(),
   corrected_start_time: z.number().finite().optional(),
   corrected_end_time: z.number().finite().optional(),
+  // Preserve the field when reading audit payloads from older review rows.
   patch_description: z.string().min(1).optional(),
   repair_target_type: z
     .enum(["trait", "value", "commitment", "goal", "autobiographical_period"])
@@ -81,13 +82,12 @@ export const overseerFlagPayloadSchema = z.object({
 
 export type OverseerFlagPayload = z.infer<typeof overseerFlagPayloadSchema>;
 
-// The schema the MODEL fills. It differs from the persisted/audit payload above
-// in one way: every time value is an ISO-8601 date-time string on the wire and
-// is parsed to epoch milliseconds here, so the plan, the review refs and every
+// The model schema omits legacy audit metadata and takes ISO-8601 date-times
+// on the wire, parsed to epoch milliseconds here so the plan, refs and every
 // handler keep numeric time untouched. Asking the model to type a 13-digit
 // epoch-millisecond integer is what truncated EmitOverseerFlags in prod
 // (2026-09-13): the model started the number and never found its end.
-const overseerToolFlagSchema = overseerFlagPayloadSchema.extend({
+const overseerToolFlagSchema = overseerFlagPayloadSchema.omit({ patch_description: true }).extend({
   corrected_start_time: isoInstantEpochMsSchema(
     "Corrected episode start as an ISO-8601 date-time with zone offset.",
   ).optional(),
@@ -108,20 +108,26 @@ export type OverseerTargetType = OverseerSourceTarget["type"];
 // were all semantic_node targets filling suggested_valid_to.
 const overseerToolFlagSchemaByTarget = {
   episode: overseerToolFlagSchema.omit({ suggested_valid_to: true, by_edge_id: true }),
-  semantic_node: overseerToolFlagSchema.omit({
-    suggested_valid_to: true,
-    by_edge_id: true,
-    corrected_start_time: true,
-    corrected_end_time: true,
-  }),
+  semantic_node: overseerToolFlagSchema
+    .omit({
+      suggested_valid_to: true,
+      by_edge_id: true,
+      corrected_start_time: true,
+      corrected_end_time: true,
+    })
+    .extend({
+      kind: z.enum([
+        reviewKindSchema.enum.misattribution,
+        reviewKindSchema.enum.identity_inconsistency,
+      ]),
+    }),
   // An edge repair is a closure suggestion (suggested_valid_to / by_edge_id)
   // for both temporal drift and identity inconsistency; it has no misattribution
   // shape (the plan rejects the kind unconditionally), no patch, and the strict
-  // edge refs take no patch_description or identity repair-target fields.
+  // edge refs take no identity repair-target fields.
   semantic_edge: overseerToolFlagSchema
     .omit({
       patch: true,
-      patch_description: true,
       corrected_start_time: true,
       corrected_end_time: true,
       quoted_span: true,
@@ -296,14 +302,8 @@ function gatePatchApplicability(
 
 // A temporal_drift or identity_inconsistency flag is only worth queueing if the
 // refs the plan would build from it satisfy the resolver's own schema for that
-// kind: a semantic_node drift needs a patch_description, an episode drift needs
-// a corrected time or a patch_description, and an identity repair needs a named
-// identity record with an operation and payload that record type takes. Prod
-// 2026-09-14 lost two node flags at enqueue ("expected string, received
-// undefined") because the model flagged drift without saying what to change;
-// 2026-12-08 lost two identity flags the same way ("Invalid input"). Gating
-// here, with the same schema the queue applies, keeps that flag out of the
-// apply-error path and counts it as rejected instead.
+// kind. New episode drift refs only carry corrected times, so the legacy
+// patch_description allowance cannot satisfy their parse.
 const REPAIR_REFS_SCHEMA_BY_KIND = {
   temporal_drift: temporalDriftReviewRefsSchema,
   identity_inconsistency: identityInconsistencyReviewRefsSchema,

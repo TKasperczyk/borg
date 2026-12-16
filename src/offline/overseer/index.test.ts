@@ -592,7 +592,9 @@ describe("overseer process", () => {
     expect(prompt).toContain(`stream_id=${source.id}`);
     expect(prompt).toContain("The user said Maya is my partner.");
     expect(llm.requests[0]?.tools).toEqual([OVERSEER_TOOLS.semantic_node]);
-    expect(prompt).toContain("For temporal drift, provide a replacement patch_description;");
+    expect(prompt).toContain(
+      "For a temporal claim in the node text that the sources contradict, use misattribution.",
+    );
     expect(prompt).not.toContain("suggested_valid_to");
     expect(prompt).not.toContain("corrected_start_time");
   });
@@ -1465,185 +1467,63 @@ describe("overseer process", () => {
     expect(harness.semanticEdgeRepository.getEdge(edge.id)?.valid_to).toBe(suggestedValidTo);
   });
 
-  it.each(["episode", "semantic_node"] as const)(
-    "round-trips temporal drift refs for a %s without unrelated repair fields",
-    async (targetType) => {
-      const llm = new FakeLLMClient({
-        responses: [
-          createOverseerResponse([
-            {
-              kind: "temporal_drift",
-              reason: "The recorded chronology needs repair.",
-              confidence: 0.8,
-              corrected_start_time: new Date(1_500).toISOString(),
-              corrected_end_time: new Date(2_000).toISOString(),
-              patch_description: "The incident followed rollback.",
-              suggested_valid_to: new Date(1_800).toISOString(),
-            },
-          ]),
-        ],
-      });
-      const harness = await createOfflineTestHarness({
-        llmClient: llm,
-        configOverrides: maxChecksConfig(),
-      });
-      cleanup.push(harness.cleanup);
-      const target =
-        targetType === "episode"
-          ? await harness.episodicRepository.createEpisode(createEpisodeFixture())
-          : await harness.semanticNodeRepository.insert(createSemanticNodeFixture());
-      const process = new OverseerProcess({
-        reviewQueueRepository: harness.reviewQueueRepository,
-        registry: harness.registry,
-      });
-      const result = await process.run(harness.createContext(), {});
-      expect(result.errors).toEqual([]);
-      const review = harness.reviewQueueRepository.getOpen()[0]!;
-      expect(review.refs).toMatchObject({ target_type: targetType, target_id: target.id });
-      expect(review.refs).not.toHaveProperty("suggested_valid_to");
-      await harness.reviewQueueRepository.resolve(review.id, "accept");
-      if (targetType === "episode") {
-        expect(await harness.episodicRepository.get(target.id as never)).toMatchObject({
-          start_time: 1_500,
-          end_time: 2_000,
-          narrative: "The incident followed rollback.",
-        });
-      } else {
-        expect(review.refs).not.toHaveProperty("corrected_start_time");
-        expect(await harness.semanticNodeRepository.get(target.id as never)).toMatchObject({
-          description: "The incident followed rollback.",
-        });
-      }
-    },
-  );
-
-  it("drops suggested_valid_to from a non-edge temporal drift flag so the review refs resolve", async () => {
-    const nowMs = 10 * 24 * 60 * 60 * 1_000;
+  it("round-trips episode drift timestamps without applying a patch description", async () => {
+    const start = 1_500;
+    const end = 2_000;
     const llm = new FakeLLMClient({
       responses: [
         createOverseerResponse([
           {
             kind: "temporal_drift",
-            reason: "The narrative gives a date the sources contradict.",
+            reason: "The recorded chronology needs repair.",
             confidence: 0.8,
-            patch_description: "Rollback completed on the following day.",
-            // Prod 2026-09-11: the model attached this edge-only field to a
-            // semantic_node target and the strict refs schema rejected the
-            // whole flag ("Unrecognized key: suggested_valid_to"). The node
-            // tool schema no longer offers the field; a stray one is dropped.
-            suggested_valid_to: new Date(nowMs - 500).toISOString(),
+            corrected_start_time: new Date(start).toISOString(),
+            corrected_end_time: new Date(end).toISOString(),
+            patch_description: "Narrow the window to the rollback session.",
+            suggested_valid_to: new Date(1_800).toISOString(),
           },
         ]),
       ],
     });
     const harness = await createOfflineTestHarness({
-      clock: new FixedClock(nowMs),
       llmClient: llm,
-      configOverrides: {
-        offline: {
-          ...DEFAULT_CONFIG.offline,
-          overseer: { ...DEFAULT_CONFIG.offline.overseer, maxChecksPerRun: 1 },
-        },
-      },
+      configOverrides: maxChecksConfig(),
     });
     cleanup.push(harness.cleanup);
-
-    const episodeId = createEpisodeFixture().id;
-    await harness.semanticNodeRepository.insert(
-      createSemanticNodeFixture(
-        {
-          label: "Atlas rollback",
-          description: "Atlas rolled back on Tuesday.",
-          source_episode_ids: [episodeId],
-          created_at: nowMs - 1_000,
-          updated_at: nowMs - 1_000,
+    const target = await harness.episodicRepository.createEpisode(
+      createEpisodeFixture({
+        emotional_arc: {
+          start: { valence: -0.4, arousal: 0.2 },
+          peak: { valence: 0.1, arousal: 0.5 },
+          end: { valence: 0.3, arousal: 0.2 },
+          dominant_emotion: "curiosity",
         },
-        [1, 0, 0, 0],
-      ),
+      }),
     );
-
     const process = new OverseerProcess({
       reviewQueueRepository: harness.reviewQueueRepository,
       registry: harness.registry,
     });
-    const result = await process.run(harness.createContext(), { dryRun: false });
-
+    const result = await process.run(harness.createContext(), {});
     expect(result.errors).toEqual([]);
-
-    const review = harness.reviewQueueRepository.getOpen()[0];
-
-    expect(review).toMatchObject({
-      kind: "temporal_drift",
-      refs: { target_type: "semantic_node" },
+    const review = harness.reviewQueueRepository.getOpen()[0]!;
+    expect(review.refs).toMatchObject({
+      target_type: "episode",
+      target_id: target.id,
+      corrected_start_time: start,
+      corrected_end_time: end,
     });
-    // The semantic_node tool never offers the field; a stray one is dropped from the refs.
-    expect(review?.refs).not.toHaveProperty("suggested_valid_to");
-    expect(review?.refs).not.toHaveProperty("by_edge_id");
-  });
+    expect(review.refs).not.toHaveProperty("suggested_valid_to");
+    expect(review.refs).not.toHaveProperty("patch_description");
+    expect(review.refs.overseer_flag).not.toHaveProperty("patch_description");
 
-  it("drops episode-only corrected timestamps from a semantic_node temporal drift flag", async () => {
-    const nowMs = 10 * 24 * 60 * 60 * 1_000;
-    const llm = new FakeLLMClient({
-      responses: [
-        createOverseerResponse([
-          {
-            kind: "temporal_drift",
-            reason: "The node dates the rollback a day early.",
-            confidence: 0.8,
-            patch_description: "Rollback completed on the following day.",
-            // Prod 2026-09-12 (team-agent-esb): the model attached the episode-only
-            // timestamp fields to a semantic_node target and the strict refs schema
-            // rejected the whole flag ("Unrecognized keys: corrected_start_time,
-            // corrected_end_time").
-            corrected_start_time: nowMs - 2_000,
-            corrected_end_time: nowMs - 1_000,
-          },
-        ]),
-      ],
+    await harness.reviewQueueRepository.resolve(review.id, "accept");
+    expect(await harness.episodicRepository.get(target.id)).toMatchObject({
+      start_time: start,
+      end_time: end,
+      narrative: target.narrative,
+      emotional_arc: target.emotional_arc,
     });
-    const harness = await createOfflineTestHarness({
-      clock: new FixedClock(nowMs),
-      llmClient: llm,
-      configOverrides: {
-        offline: {
-          ...DEFAULT_CONFIG.offline,
-          overseer: { ...DEFAULT_CONFIG.offline.overseer, maxChecksPerRun: 1 },
-        },
-      },
-    });
-    cleanup.push(harness.cleanup);
-
-    const episodeId = createEpisodeFixture().id;
-    await harness.semanticNodeRepository.insert(
-      createSemanticNodeFixture(
-        {
-          label: "Atlas rollback date",
-          description: "Atlas rolled back on Monday.",
-          source_episode_ids: [episodeId],
-          created_at: nowMs - 1_000,
-          updated_at: nowMs - 1_000,
-        },
-        [1, 0, 0, 0],
-      ),
-    );
-
-    const process = new OverseerProcess({
-      reviewQueueRepository: harness.reviewQueueRepository,
-      registry: harness.registry,
-    });
-    const result = await process.run(harness.createContext(), { dryRun: false });
-
-    expect(result.errors).toEqual([]);
-    const review = harness.reviewQueueRepository.getOpen()[0];
-    expect(review).toMatchObject({
-      kind: "temporal_drift",
-      refs: {
-        target_type: "semantic_node",
-        patch_description: "Rollback completed on the following day.",
-      },
-    });
-    expect(review?.refs).not.toHaveProperty("corrected_start_time");
-    expect(review?.refs).not.toHaveProperty("corrected_end_time");
   });
 
   it("tells the model how many flags it may emit for one target", async () => {
@@ -1963,7 +1843,6 @@ describe("overseer process", () => {
       "evidence_episode_ids",
       "kind",
       "patch",
-      "patch_description",
       "provenance_note",
       "quoted_span",
       "reason",
@@ -1982,7 +1861,10 @@ describe("overseer process", () => {
     expect(node.properties).not.toHaveProperty("corrected_start_time");
     expect(node.properties).not.toHaveProperty("corrected_end_time");
     expect(node.properties).toHaveProperty("patch");
-    expect(node.properties).toHaveProperty("patch_description");
+    expect(node.properties).not.toHaveProperty("patch_description");
+    expect(node.properties.kind).toMatchObject({
+      enum: ["misattribution", "identity_inconsistency"],
+    });
 
     const edge = flagProperties("semantic_edge");
     expect(Object.keys(edge.properties).sort()).toEqual([
@@ -2042,7 +1924,7 @@ describe("overseer process", () => {
     expect(prompt).toContain(`"end_time_iso":"${new Date(nowMs - 4_000).toISOString()}"`);
     expect(prompt).toContain(`timestamp_iso=${new Date(source.timestamp).toISOString()}`);
     expect(prompt).toContain("ISO-8601 date-time with a zone offset");
-    expect(prompt).toContain("corrected_start_time and/or corrected_end_time");
+    expect(prompt).toContain("provide corrected_start_time, corrected_end_time, or both.");
     expect(prompt).not.toContain("suggested_valid_to");
   });
 
@@ -2206,13 +2088,11 @@ describe("overseer process", () => {
     const nowMs = 10 * 24 * 60 * 60 * 1_000;
     const llm = new FakeLLMClient({
       responses: [
-        // Prod 2026-09-14: two node drift flags with neither patch_description
-        // nor any other repair field were lost at enqueue ("expected string,
-        // received undefined"). The plan now rejects them with the queue's own schema.
         createOverseerResponse([
           {
             kind: "temporal_drift",
-            reason: "The dates in this node no longer match its sources.",
+            reason: "The time range spans unrelated events.",
+            patch_description: "Use the date of the rollback session.",
             confidence: 0.8,
           },
         ]),
@@ -2225,22 +2105,10 @@ describe("overseer process", () => {
     });
     cleanup.push(harness.cleanup);
 
-    const episode = await harness.episodicRepository.createEpisode(
+    await harness.episodicRepository.createEpisode(
       createEpisodeFixture(
-        { title: "Drift source", created_at: nowMs - 3_000, updated_at: nowMs - 3_000 },
+        { title: "Drift target", created_at: nowMs - 3_000, updated_at: nowMs - 3_000 },
         [1, 0, 0, 0],
-      ),
-    );
-    await harness.semanticNodeRepository.insert(
-      createSemanticNodeFixture(
-        {
-          label: "Rollout date",
-          description: "The rollout happened on Monday.",
-          source_episode_ids: [episode.id],
-          created_at: nowMs - 1_000,
-          updated_at: nowMs - 1_000,
-        },
-        [0, 1, 0, 0],
       ),
     );
 
@@ -2254,7 +2122,9 @@ describe("overseer process", () => {
     expect(result.changes).toEqual([]);
     expect(result.candidate_stats).toMatchObject({ proposed: 1, accepted: 0, rejected: 1 });
     expect(harness.reviewQueueRepository.getOpen()).toEqual([]);
-    expect(requestPrompt(llm)).toContain("a temporal_drift flag without it is discarded");
+    expect(requestPrompt(llm)).toContain(
+      "A temporal_drift flag without a corrected timestamp is discarded",
+    );
   });
 
   async function identityFlagHarness(

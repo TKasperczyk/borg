@@ -175,18 +175,23 @@ describe("misattribution review handler", () => {
       resolution: { decision: "accept" },
       applyingState: null,
       ctx: ctxWith({
+        identityEventRepository: { record: vi.fn() } as never,
         semanticNodeRepository: {
           update,
         } as never,
       }),
     });
 
-    expect(update).toHaveBeenCalledWith("semn_aaaaaaaaaaaaaaaa", {
-      aliases: ["Atlas review"],
-      source_episode_ids: ["ep_aaaaaaaaaaaaaaaa"],
-      replace_aliases: true,
-      replace_source_episode_ids: true,
-    });
+    expect(update).toHaveBeenCalledWith(
+      "semn_aaaaaaaaaaaaaaaa",
+      {
+        aliases: ["Atlas review"],
+        source_episode_ids: ["ep_aaaaaaaaaaaaaaaa"],
+        replace_aliases: true,
+        replace_source_episode_ids: true,
+      },
+      { mutationRecorder: { nodeBefore: expect.any(Function) } },
+    );
   });
 
   it("keeps reject and dismiss sqlite scoped", () => {

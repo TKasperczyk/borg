@@ -50,13 +50,13 @@ const edge = {
 } as SemanticEdge;
 
 describe("temporal drift review handler", () => {
-  it("accepts episode timestamp and narrative repairs", async () => {
+  it("applies only the corrected timestamps from old episode refs", async () => {
     const refs = temporalDriftReviewRefsSchema.parse({
       target_type: "episode",
       target_id: "ep_aaaaaaaaaaaaaaaa",
       corrected_start_time: 2_000,
       corrected_end_time: 3_000,
-      patch_description: "The incident happened after the rollback.",
+      patch_description: "Narrow the window to the rollback session.",
     });
     const update = vi.fn(async () => ({}));
     const handler = createTemporalDriftReviewQueueHandler();
@@ -73,22 +73,18 @@ describe("temporal drift review handler", () => {
       }),
     });
 
-    expect(update).toHaveBeenCalledWith(
-      "ep_aaaaaaaaaaaaaaaa",
-      expect.objectContaining({
-        start_time: 2_000,
-        end_time: 3_000,
-        narrative: "The incident happened after the rollback.",
-      }),
-    );
+    expect(update).toHaveBeenCalledWith("ep_aaaaaaaaaaaaaaaa", {
+      start_time: 2_000,
+      end_time: 3_000,
+    });
   });
 
-  it("records the episode's replaced times and narrative on accept", async () => {
+  it("records the episode's replaced times on accept", async () => {
     const refs = temporalDriftReviewRefsSchema.parse({
       target_type: "episode",
       target_id: "ep_aaaaaaaaaaaaaaaa",
       corrected_start_time: 2_000,
-      patch_description: "The incident happened after the rollback.",
+      patch_description: "Narrow the window to the rollback session.",
     });
     const before = {
       id: "ep_aaaaaaaaaaaaaaaa",
@@ -99,7 +95,6 @@ describe("temporal drift review handler", () => {
     };
     const after = {
       ...before,
-      narrative: "The incident happened after the rollback.",
       start_time: 2_000,
       updated_at: 6_000,
     };
@@ -130,12 +125,10 @@ describe("temporal drift review handler", () => {
           review_item_id: 2,
           provenance: { kind: "manual" },
           old_value: {
-            narrative: "The incident happened before the rollback.",
             start_time: 1_500,
             updated_at: 1_000,
           },
           new_value: {
-            narrative: "The incident happened after the rollback.",
             start_time: 2_000,
             updated_at: 6_000,
           },
@@ -146,42 +139,32 @@ describe("temporal drift review handler", () => {
     }
   });
 
-  it("accepts semantic-node description repairs", async () => {
-    const refs = temporalDriftReviewRefsSchema.parse({
-      target_type: "semantic_node",
-      target_id: "semn_aaaaaaaaaaaaaaaa",
-      patch_description: "This happened after the rollback.",
-    });
-    const update = vi.fn(async () => ({}));
-    const handler = createTemporalDriftReviewQueueHandler();
-    const ctx = ctxWith({
-      semanticNodeRepository: {
-        update,
-      } as never,
-    });
+  it.each([
+    { target_type: "episode", target_id: "ep_aaaaaaaaaaaaaaaa" },
+    { target_type: "semantic_node", target_id: "semn_aaaaaaaaaaaaaaaa" },
+  ])(
+    "accepts old $target_type refs with only a patch description without a write",
+    async (target) => {
+      const refs = temporalDriftReviewRefsSchema.parse({
+        ...target,
+        patch_description: "Correct the memory's date.",
+      });
+      const update = vi.fn(async () => ({}));
 
-    expect(
-      handler.transactionScope({
+      await createTemporalDriftReviewQueueHandler().apply({
         item: itemFor(refs),
         refs,
         resolution: { decision: "accept" },
-        ctx,
-      }),
-    ).toBe("cross_store_applying_state");
+        applyingState: null,
+        ctx: ctxWith({
+          episodicRepository: { update } as never,
+          semanticNodeRepository: { update } as never,
+        }),
+      });
 
-    await handler.apply({
-      item: itemFor(refs),
-      refs,
-      resolution: { decision: "accept" },
-      applyingState: null,
-      ctx,
-    });
-
-    expect(update).toHaveBeenCalledWith("semn_aaaaaaaaaaaaaaaa", {
-      description: "This happened after the rollback.",
-      last_verified_at: 6_000,
-    });
-  });
+      expect(update).not.toHaveBeenCalled();
+    },
+  );
 
   it("closes semantic edges and records the identity audit", async () => {
     const refs = temporalDriftReviewRefsSchema.parse({

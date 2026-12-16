@@ -1363,7 +1363,7 @@ export class SemanticNodeRepository {
   async update(
     id: SemanticNodeId,
     patch: SemanticNodePatch,
-    options: SemanticMutationOptions = {},
+    options: { mutationRecorder?: Pick<SemanticMutationRecorder, "nodeBefore"> } = {},
   ): Promise<SemanticNode | null> {
     const current = await this.get(id);
 

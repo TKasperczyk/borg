@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { provenanceSchema } from "../../common/provenance.js";
+import { parseReviewProvenance, provenanceSchema } from "../../common/provenance.js";
 import { episodeIdSchema, episodePatchSchema } from "../../episodic/index.js";
 import { streamEntryIdSchema } from "../../../stream/index.js";
 import { SemanticError } from "../../../util/errors.js";
@@ -11,6 +11,7 @@ import {
   type ReviewResolution,
 } from "../review-queue.js";
 import { updateEpisodeFromReview } from "./episode-repair-event.js";
+import { updateSemanticNodeFromReview } from "./semantic-node-repair-event.js";
 
 const MISATTRIBUTION_REVIEW_RESOLUTIONS = new Set<ReviewResolution>([
   "accept",
@@ -165,12 +166,18 @@ export function createMisattributionReviewQueueHandler(): ReviewQueueHandler<
         });
       }
 
-      const updated = await ctx.semanticNodeRepository.update(refs.target_id, {
-        ...refs.patch,
-        ...(refs.patch.aliases === undefined ? {} : { replace_aliases: true }),
-        ...(refs.patch.source_episode_ids === undefined
-          ? {}
-          : { replace_source_episode_ids: true }),
+      const updated = await updateSemanticNodeFromReview({
+        ctx,
+        item,
+        nodeId: refs.target_id,
+        patch: {
+          ...refs.patch,
+          ...(refs.patch.aliases === undefined ? {} : { replace_aliases: true }),
+          ...(refs.patch.source_episode_ids === undefined
+            ? {}
+            : { replace_source_episode_ids: true }),
+        },
+        provenance: parseReviewProvenance(item.refs),
       });
 
       if (updated === null) {

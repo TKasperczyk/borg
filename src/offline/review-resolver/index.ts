@@ -1703,17 +1703,6 @@ function decisionFromVerdict(input: {
     };
   }
 
-  if (
-    input.item.kind === "temporal_drift" &&
-    temporalDriftReviewRefsSchema.safeParse(input.item.refs).success
-  ) {
-    const parsed = temporalDriftReviewRefsSchema.parse(input.item.refs);
-
-    if (parsed.target_type === "semantic_node") {
-      return needsManual("semantic_node temporal drift repair would rewrite embedded description");
-    }
-  }
-
   return {
     action: "resolve",
     verdict: input.verdict.verdict,

@@ -180,6 +180,7 @@ describe("review queue", () => {
     const queue = new ReviewQueueRepository({
       db: harness.db,
       semanticNodeRepository: harness.semanticNodeRepository,
+      identityEventRepository: harness.identityEventRepository,
       prepareSerializedEmbeddings: async (payload) => replaceEmbeddings(payload),
     });
     registerBuiltinReviewQueueHandlers(queue);
@@ -1034,7 +1035,7 @@ describe("review queue", () => {
     expect(updated?.tags).toEqual(["review", "alex"]);
   });
 
-  it("replaces semantic node source episodes when accepting misattribution repairs", async () => {
+  it("replaces misattributed semantic node text and sources and retains the prior text", async () => {
     const harness = await createOfflineTestHarness({
       clock: new FixedClock(5_500),
     });
@@ -1054,6 +1055,7 @@ describe("review queue", () => {
         target_type: "semantic_node",
         target_id: node.id,
         patch: {
+          description: "Corrected attribution.",
           source_episode_ids: [firstEpisodeId],
         },
         proposed_provenance: {
@@ -1064,14 +1066,39 @@ describe("review queue", () => {
       reason: "semantic node attribution includes the wrong episode",
     });
 
+    const auditError = "could not save prior text";
+    const record = vi.spyOn(harness.identityEventRepository, "record");
+    record.mockImplementationOnce(() => {
+      throw new Error(auditError);
+    });
+    try {
+      await expect(harness.reviewQueueRepository.resolve(item.id, "accept")).rejects.toThrow(
+        auditError,
+      );
+      expect(await harness.semanticNodeRepository.get(node.id)).toEqual(node);
+      expect(harness.reviewQueueRepository.get(item.id)?.resolved_at).toBeNull();
+    } finally {
+      record.mockRestore();
+    }
+
     await harness.reviewQueueRepository.resolve(item.id, "accept");
 
-    expect((await harness.semanticNodeRepository.get(node.id))?.source_episode_ids).toEqual([
-      firstEpisodeId,
-    ]);
+    expect(await harness.semanticNodeRepository.get(node.id)).toMatchObject({
+      description: "Corrected attribution.",
+      source_episode_ids: [firstEpisodeId],
+    });
+    expect(harness.identityEventRepository.list({ recordType: "semantic_node" })).toContainEqual(
+      expect.objectContaining({
+        review_item_id: item.id,
+        old_value: expect.objectContaining({
+          description: node.description,
+          source_episode_ids: node.source_episode_ids,
+        }),
+      }),
+    );
   });
 
-  it("applies temporal drift repairs to semantic nodes on accept", async () => {
+  it("resolves legacy semantic node drift reviews without editing the node", async () => {
     const harness = await createOfflineTestHarness({
       clock: new FixedClock(6_000),
     });
@@ -1107,8 +1134,8 @@ describe("review queue", () => {
     await harness.reviewQueueRepository.resolve(item.id, "accept");
     const updated = await harness.semanticNodeRepository.get(node.id);
 
-    expect(updated?.description).toBe("This happened after the rollback.");
-    expect(updated?.last_verified_at).toBe(6_000);
+    expect(updated).toEqual(node);
+    expect(harness.reviewQueueRepository.get(item.id)?.resolution).toBe("accept");
   });
 
   it("applies identity inconsistency reinforce, contradict, and patch repairs on accept", async () => {
@@ -1445,6 +1472,13 @@ describe("review queue", () => {
         last_verified_at: 8_000,
       }),
     );
+    expect(harness.identityEventRepository.list({ recordType: "semantic_node" })).toContainEqual(
+      expect.objectContaining({
+        review_item_id: newInsight.id,
+        old_value: expect.objectContaining({ description: freshNode.description }),
+      }),
+    );
+
     const invalidatedInsight = harness.reviewQueueRepository.enqueue({
       kind: "new_insight",
       refs: createPendingInsightRefs({

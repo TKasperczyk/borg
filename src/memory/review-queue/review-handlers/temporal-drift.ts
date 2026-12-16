@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { provenanceSchema } from "../../common/provenance.js";
-import { episodeIdSchema, episodePatchSchema } from "../../episodic/index.js";
+import { episodeIdSchema } from "../../episodic/index.js";
 import { SemanticError } from "../../../util/errors.js";
 import { semanticEdgeIdSchema, semanticNodeIdSchema } from "../../semantic/types.js";
 import {
@@ -24,6 +24,7 @@ const temporalDriftEpisodeRefsSchema = z
     target_id: episodeIdSchema,
     corrected_start_time: z.number().finite().optional(),
     corrected_end_time: z.number().finite().optional(),
+    // Historical review metadata. Only the corrected timestamps are writable.
     patch_description: z.string().min(1).optional(),
     proposed_provenance: provenanceSchema.optional(),
     overseer_flag: z.unknown().optional(),
@@ -35,12 +36,14 @@ const temporalDriftEpisodeRefsSchema = z
       refs.corrected_end_time !== undefined ||
       refs.patch_description !== undefined,
     {
-      message: "Temporal drift episode refs must include at least one repair field",
+      message:
+        "Temporal drift episode refs require a corrected timestamp or legacy patch_description",
     },
   );
 
 export const temporalDriftReviewRefsSchema = z.discriminatedUnion("target_type", [
   temporalDriftEpisodeRefsSchema,
+  // Legacy node reviews can still resolve, without a node mutation.
   z
     .object({
       target_type: z.literal("semantic_node"),
@@ -122,19 +125,22 @@ export function createTemporalDriftReviewQueueHandler(): ReviewQueueHandler<
       }
 
       if (refs.target_type === "episode") {
+        if (refs.corrected_start_time === undefined && refs.corrected_end_time === undefined) {
+          return;
+        }
+
         if (ctx.episodicRepository === undefined) {
           throw new SemanticError("Episode repository is required for temporal drift repair", {
             code: "REVIEW_QUEUE_REPAIR_UNSUPPORTED",
           });
         }
 
-        const patch = episodePatchSchema.parse({
+        const patch = {
           ...(refs.corrected_start_time === undefined
             ? {}
             : { start_time: refs.corrected_start_time }),
           ...(refs.corrected_end_time === undefined ? {} : { end_time: refs.corrected_end_time }),
-          ...(refs.patch_description === undefined ? {} : { narrative: refs.patch_description }),
-        });
+        };
         const updated = await updateEpisodeFromReview({
           ctx,
           item,
@@ -151,27 +157,6 @@ export function createTemporalDriftReviewQueueHandler(): ReviewQueueHandler<
             },
           );
         }
-        return;
-      }
-
-      if (ctx.semanticNodeRepository === undefined) {
-        throw new SemanticError("Semantic node repository is required for temporal drift repair", {
-          code: "REVIEW_QUEUE_REPAIR_UNSUPPORTED",
-        });
-      }
-
-      const updated = await ctx.semanticNodeRepository.update(refs.target_id, {
-        description: refs.patch_description,
-        last_verified_at: ctx.clock.now(),
-      });
-
-      if (updated === null) {
-        throw new SemanticError(
-          `Unknown semantic node id for temporal drift repair: ${refs.target_id}`,
-          {
-            code: "REVIEW_QUEUE_TARGET_NOT_FOUND",
-          },
-        );
       }
     },
   };

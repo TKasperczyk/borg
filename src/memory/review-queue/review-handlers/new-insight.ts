@@ -17,6 +17,7 @@ import {
   type ReviewQueueHandler,
   type ReviewResolution,
 } from "../review-queue.js";
+import { updateSemanticNodeFromReview } from "./semantic-node-repair-event.js";
 
 const NEW_INSIGHT_REVIEW_RESOLUTIONS = new Set<ReviewResolution>([
   "accept",
@@ -194,13 +195,12 @@ export function createNewInsightReviewQueueHandler(): ReviewQueueHandler<
       if (target.mode === "insert") {
         await ctx.semanticNodeRepository.insert(deserializeReviewSemanticNode(target.node));
       } else {
-        const updated = await ctx.semanticNodeRepository.update(target.node_id, {
-          description: target.patch.description,
-          confidence: target.patch.confidence,
-          source_episode_ids: target.patch.source_episode_ids,
-          last_verified_at: target.patch.last_verified_at,
-          embedding: Float32Array.from(target.patch.embedding),
-          archived: target.patch.archived,
+        const updated = await updateSemanticNodeFromReview({
+          ctx,
+          item,
+          nodeId: target.node_id,
+          patch: { ...target.patch, embedding: Float32Array.from(target.patch.embedding) },
+          provenance: { kind: "episodes", episode_ids: refs.episode_ids },
         });
 
         if (updated === null) {
