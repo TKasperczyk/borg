@@ -11,16 +11,22 @@ import {
   type RecordCorrectionResult,
 } from "../../memory/identity/annotations.js";
 import {
+  isMemoryDisclosureLabelVisibleToAnyAudience,
+  memoryDisclosureLabelFromEpisodeAccess,
+} from "../../memory/common/disclosure-label.js";
+import {
   EVIDENCE_GUIDANCE,
   episodeEvidencePromptRow,
   renderEvidencePromptJson,
   withEpisodeEvidenceContext,
   withSemanticNodeEvidenceContext,
 } from "../../memory/common/episode-evidence.js";
+import { SourceStreamAudienceDisclosureResolver } from "../../memory/common/source-stream-audience-disclosure.js";
 import { RecordCorrectionService } from "../../memory/lifecycle-ops/correct-record.js";
 import { MAX_RESOLUTION_CORRECTIONS } from "../../memory/self/resolution-corrections.js";
 import { recordTestAnnotation } from "../../offline/evidence-test-support.js";
 import { createOfflineTestHarness } from "../../offline/test-support.js";
+import { SessionsRepository } from "../../sessions/index.js";
 import { StreamReader, StreamWriter } from "../../stream/index.js";
 import { CallbackTracer, type CallbackTraceEntry } from "../../tracing/tracer.js";
 import { ManualClock } from "../../util/clock.js";
@@ -46,11 +52,13 @@ describe("record corrections from the autonomous tool", () => {
   let clock: ManualClock;
   let traces: CallbackTraceEntry[];
   let sessionId: ReturnType<typeof createSessionId>;
+  let sessionsRepository: SessionsRepository;
 
   beforeEach(async () => {
     clock = new ManualClock(1_700_000_000_123);
     h = await createOfflineTestHarness({ clock });
     fixture = createRecordEvidenceFixture();
+    sessionsRepository = new SessionsRepository({ db: h.db, clock });
     traces = [];
     sessionId = createSessionId();
     for (const { episode } of fixture.episodes) await h.episodicRepository.createEpisode(episode);
@@ -66,6 +74,12 @@ describe("record corrections from the autonomous tool", () => {
     service = new RecordCorrectionService({
       ...h,
       entryIndex,
+      sourceStreamAudienceDisclosureResolver: new SourceStreamAudienceDisclosureResolver({
+        dataDir: h.tempDir,
+        entryIndex,
+        sessionsRepository,
+        entityRepository: h.entityRepository,
+      }),
       tracer: new CallbackTracer({ sink: (entry) => traces.push(entry) }),
     });
     dispatcher = new ToolDispatcher({
@@ -197,6 +211,60 @@ describe("record corrections from the autonomous tool", () => {
       },
     });
     expect(annotations()[0]).toMatchObject({ text: note, self_correction: { seq: 1 } });
+  });
+
+  it.each([
+    { source: "target conversation", authorized: true },
+    { source: "different conversation", authorized: false, otherConversation: true },
+    { source: "unresolved audience", authorized: false, audience: "Unmapped historical room" },
+  ])("labels stream evidence from $source", async ({ authorized, otherConversation, audience }) => {
+    const targetAudience = h.entityRepository.add({ canonicalName: "Target room" });
+    const otherAudience = h.entityRepository.add({ canonicalName: "Other room" });
+    const targetAccess = {
+      origin_audience_entity_ids: [targetAudience.id],
+      shared: false,
+    };
+    await h.episodicRepository.update(target().id, targetAccess);
+    const otherSessionId = createSessionId();
+    for (const [id, audience] of [
+      [sessionId, targetAudience],
+      [otherSessionId, otherAudience],
+    ] as const) {
+      sessionsRepository.ensure({
+        session_id: id,
+        source_type: "demo",
+        label: audience.canonical_name,
+        audience_label: audience.canonical_name,
+        audience_entity_id: audience.id,
+        conversation_kind: "demo",
+      });
+    }
+    const writer = new StreamWriter({
+      sessionId: otherConversation ? otherSessionId : sessionId,
+      dataDir: h.tempDir,
+      entryIndex: h.createContext().entryIndex!,
+      clock,
+    });
+    const entry = await writer.append({
+      ...(audience === undefined ? { kind: "user_msg" } : { kind: "thought", audience }),
+      content: "Cited entry",
+    });
+    writer.close();
+
+    const label = authorized
+      ? memoryDisclosureLabelFromEpisodeAccess(targetAccess)
+      : expect.objectContaining({ disclosureClass: "unknown" });
+    expect(await dispatch({ evidence: [{ id: entry.id, basis: "own_read" }] })).toMatchObject({
+      ok: true,
+      output: { correction: { disclosure_label: label } },
+    });
+    const stored = annotations()[0]!.self_correction!.disclosure_label;
+    expect(stored).toEqual(label);
+    if (!authorized) {
+      expect(
+        isMemoryDisclosureLabelVisibleToAnyAudience(stored, [targetAudience.id, otherAudience.id]),
+      ).toBe(false);
+    }
   });
 
   it.each([

@@ -2,15 +2,18 @@ import type { TurnOrigin } from "../../contracts/cognitive-contracts.js";
 import type { StreamEntryIndexRepository, StreamWriter } from "../../stream/index.js";
 import type { TurnTracer } from "../../tracing/tracer.js";
 import { StorageError, ToolError } from "../../util/errors.js";
-import { episodeIdHelpers, type SessionId } from "../../util/ids.js";
+import { episodeIdHelpers, type SessionId, type StreamEntryId } from "../../util/ids.js";
 import {
   combineMemoryDisclosureLabels,
   memoryDisclosureLabelFromEpisodeAccess,
   renderMemoryDisclosureLabelForModel,
   resolveDisclosureLabelsByEpisodeId,
+  unknownMemoryDisclosureLabel,
+  type MemoryDisclosureLabel,
 } from "../common/disclosure-label.js";
 import { semanticNodeMemoryDisclosureLabel } from "../common/disclosure-serializers.js";
 import { annotationPromptFields } from "../common/episode-evidence.js";
+import type { SourceStreamAudienceDisclosureResolver } from "../common/source-stream-audience-disclosure.js";
 import type { EpisodicRepository } from "../episodic/repository.js";
 import {
   LEDGER_ANNOTATION_OPTIONS,
@@ -41,6 +44,52 @@ type RecordCorrectionContext = {
 
 export const RECORD_CORRECTION_IDENTITY_FAILED = "RECORD_CORRECTION_IDENTITY_FAILED";
 
+type CorrectionStreamDisclosure = Pick<
+  SourceStreamAudienceDisclosureResolver,
+  "readStreamEntries" | "resolveStreamEntryLabel"
+>;
+
+export function recordCorrectionDisclosureLabel(options: {
+  targetLabel: MemoryDisclosureLabel;
+  episodeLabels: readonly MemoryDisclosureLabel[];
+  streamEntryIds: readonly StreamEntryId[];
+  sourceStreamAudienceDisclosureResolver?: CorrectionStreamDisclosure;
+  earlierLabel?: MemoryDisclosureLabel;
+}): MemoryDisclosureLabel {
+  const resolver = options.sourceStreamAudienceDisclosureResolver;
+  const entries = resolver?.readStreamEntries(options.streamEntryIds);
+  const labels = [
+    options.targetLabel,
+    ...options.episodeLabels,
+    ...options.streamEntryIds.map((id) => {
+      const source = entries?.get(id);
+      const label =
+        source === undefined ? undefined : resolver?.resolveStreamEntryLabel(source.entry);
+      return label === undefined || label.originAudienceEntityIds.length === 0
+        ? unknownMemoryDisclosureLabel()
+        : label;
+    }),
+    ...(options.earlierLabel === undefined ? [] : [options.earlierLabel]),
+  ];
+  const combined = combineMemoryDisclosureLabels(labels);
+  // The combiner unions recipient sets. A correction cannot authorize a recipient
+  // excluded by any restricted input.
+  if (
+    combined.disclosureClass !== "unknown" &&
+    labels.some(
+      (label) =>
+        label.disclosureClass !== "public" &&
+        combined.privateToEntityIds.some((id) => !label.privateToEntityIds.includes(id)),
+    )
+  ) {
+    return {
+      ...unknownMemoryDisclosureLabel(),
+      originAudienceEntityIds: combined.originAudienceEntityIds,
+    };
+  }
+  return combined;
+}
+
 export class RecordCorrectionService {
   private readonly pending = new Map<string, Promise<void>>();
 
@@ -50,6 +99,7 @@ export class RecordCorrectionService {
       semanticNodeRepository: Pick<SemanticNodeRepository, "get">;
       entryIndex: Pick<StreamEntryIndexRepository, "lookupEntriesById">;
       identityEventRepository: IdentityEventRepository;
+      sourceStreamAudienceDisclosureResolver?: CorrectionStreamDisclosure;
       tracer?: TurnTracer;
     },
   ) {}
@@ -82,7 +132,7 @@ export class RecordCorrectionService {
       });
     }
     const { episodicRepository, semanticNodeRepository, identityEventRepository } = this.options;
-    const { writer, disclosureLabel } = await prepareCorrectionEvidence({
+    const { writer, episodeLabels } = await prepareCorrectionEvidence({
       ...context,
       episodicRepository,
       entryIndex: this.options.entryIndex,
@@ -173,11 +223,14 @@ export class RecordCorrectionService {
         targets_correction_seq: targetSeq,
         ...(input.corrects_span === undefined ? {} : { corrects_span: input.corrects_span }),
         evidence,
-        disclosure_label: combineMemoryDisclosureLabels([
+        disclosure_label: recordCorrectionDisclosureLabel({
           targetLabel,
-          disclosureLabel,
-          ...(earlier === undefined ? [] : [earlier.details.disclosure_label]),
-        ]),
+          episodeLabels,
+          streamEntryIds: writer.provenance.evidence_stream_entry_ids,
+          sourceStreamAudienceDisclosureResolver:
+            this.options.sourceStreamAudienceDisclosureResolver,
+          earlierLabel: earlier?.details.disclosure_label,
+        }),
       });
       const annotation = {
         event: "episode_annotation" as const,

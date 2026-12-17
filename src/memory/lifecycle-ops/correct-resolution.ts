@@ -65,10 +65,7 @@ export async function prepareCorrectionEvidence(options: {
         evidence_stream_entry_ids: streamEntryIds,
       },
     } satisfies ResolutionCorrectionWriter,
-    disclosureLabel: combineMemoryDisclosureLabels([
-      ...episodes.map(memoryDisclosureLabelFromEpisodeAccess),
-      ...streamEntryIds.map(() => unknownMemoryDisclosureLabel()),
-    ]),
+    episodeLabels: episodes.map(memoryDisclosureLabelFromEpisodeAccess),
   };
 }
 
@@ -103,7 +100,7 @@ export async function correctOpenQuestionResolutionThroughIdentityService(option
     }
     expectedResolution = openQuestionResolutionIdentity(target);
   }
-  const { writer, disclosureLabel } = await prepareCorrectionEvidence({
+  const { writer, episodeLabels } = await prepareCorrectionEvidence({
     ...options,
     evidence: correction.evidence,
     process: options.path === "tool" ? RESOLUTION_CORRECTION_TOOL_NAME : "reflector",
@@ -113,7 +110,10 @@ export async function correctOpenQuestionResolutionThroughIdentityService(option
     open_question_id,
     correction,
     writer,
-    disclosureLabel,
+    combineMemoryDisclosureLabels([
+      ...episodeLabels,
+      ...writer.provenance.evidence_stream_entry_ids.map(() => unknownMemoryDisclosureLabel()),
+    ]),
     { expectedResolution },
   );
 }
