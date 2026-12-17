@@ -13,8 +13,11 @@ import { LanceDbStore } from "../storage/lancedb/index.js";
 import { openDatabase } from "../storage/sqlite/index.js";
 import { EpisodicRepository, createEpisodesTableSchema } from "../memory/episodic/repository.js";
 import { maintenancePlanSchema } from "../offline/index.js";
-import { createTestConfig } from "../offline/test-support.js";
+import { AuditLog, ReverserRegistry } from "../offline/audit-log.js";
+import { registerConsolidationRelabelReverser } from "../offline/consolidator/relabel.js";
+import { createEpisodeFixture, createTestConfig } from "../offline/test-support.js";
 import { FixedClock } from "../util/clock.js";
+import { createConsolidationFamilyId, type EntityId } from "../util/ids.js";
 import { readJsonFile, writeFileAtomic, writeJsonFileAtomic } from "../util/atomic-write.js";
 import { createMigrations as createBorgMigrations } from "../borg/storage-setup.js";
 import { seedTestEmbeddingProfile } from "../test-support/embedding-profile.js";
@@ -1321,6 +1324,150 @@ describe("cli", () => {
       ]);
     } finally {
       await borg.close();
+    }
+  });
+
+  it("previews and audits disclosure repairs for current and archived family versions", async () => {
+    const tempDir = createCliTempDir(tempDirs);
+    const store = new LanceDbStore({ uri: join(tempDir, "lancedb") });
+    const db = openDatabase(join(tempDir, "borg.db"), { migrations: createBorgMigrations() });
+    const stdout = createOutputBuffer();
+    const stderr = createOutputBuffer();
+    const args = ["node", "borg", "dream", "relabel-mixed-families", "--data-dir", tempDir];
+    const cliOptions = {
+      stderr: stderr.stream,
+      env: {},
+      openBorg: async () => {
+        throw new Error("Disclosure repair must not start Borg");
+      },
+    };
+
+    try {
+      const table = await store.openTable({
+        name: "episodes",
+        schema: createEpisodesTableSchema(4),
+      });
+      const repo = new EpisodicRepository({ db, table });
+      const registry = new ReverserRegistry();
+      registerConsolidationRelabelReverser(registry, repo);
+      const audit = new AuditLog({ db, registry });
+      const entities = new EntityRepository({ db });
+      const alice = entities.resolve("Alice");
+      const bob = entities.resolve("Bob");
+
+      const seedFamily = async (rawAudiences: readonly EntityId[]) => {
+        const familyId = createConsolidationFamilyId();
+        const raws = [];
+        for (const audience_entity_id of rawAudiences) {
+          raws.push(await repo.createEpisode(createEpisodeFixture({ audience_entity_id })));
+        }
+        const sourceIds = raws.map((raw) => raw.id);
+        const coverageHash = "fixture-coverage";
+        const createVersion = (origins: EntityId[]) =>
+          repo.createEpisode({
+            ...createEpisodeFixture({
+              origin_audience_entity_ids: origins,
+              lineage: { derived_from: sourceIds, supersedes: sourceIds },
+            }),
+            episode_kind: "consolidation_version",
+            consolidation_family_id: familyId,
+            consolidation_coverage_hash: coverageHash,
+          });
+        const previous = await createVersion([rawAudiences[0]!]);
+        const current = await createVersion([...new Set(rawAudiences)]);
+        repo.createConsolidationFamily({
+          familyId,
+          currentVersionEpisodeId: current.id,
+          coverageHash,
+          policyVersion: 1,
+          members: raws.map((raw) => ({
+            raw_episode_id: raw.id,
+            source_stream_ids: raw.source_stream_ids,
+            added_by_version_episode_id: current.id,
+          })),
+        });
+        repo.archiveEpisode(previous.id, {
+          caller: "test",
+          reason: "Preserve a historical version in the fixture",
+          process: "episodic-repository",
+        });
+        return { familyId, versions: [previous, current] };
+      };
+      const mixed = await seedFamily([alice, bob]);
+      await seedFamily([alice, alice]);
+      const unknownAccess = {
+        audience_entity_id: null,
+        origin_audience_entity_ids: [],
+        shared: false,
+      };
+      const expectedVersions = mixed.versions.map(
+        ({ id, audience_entity_id, origin_audience_entity_ids, shared }) => ({
+          versionEpisodeId: id,
+          oldAccess: { audience_entity_id, origin_audience_entity_ids, shared },
+          newAccess: unknownAccess,
+        }),
+      );
+      const expectedFamilies = [
+        { familyId: mixed.familyId, versions: expect.arrayContaining(expectedVersions) },
+      ];
+      const readIndex = () =>
+        db
+          .prepare(
+            "SELECT episode_id, audience_entity_id, origin_audience_entity_ids, shared FROM episode_index ORDER BY episode_id",
+          )
+          .all();
+      const originalRows = await repo.listAll();
+      const originalIndex = readIndex();
+
+      expect(await runCli(args, { ...cliOptions, stdout: stdout.stream })).toBe(0);
+      expect(JSON.parse(stdout.read())).toMatchObject({ dryRun: true, families: expectedFamilies });
+      await table.checkoutLatest();
+      expect(await repo.listAll()).toEqual(originalRows);
+      expect(readIndex()).toEqual(originalIndex);
+      expect(audit.list({ process: "consolidator" })).toEqual([]);
+
+      const applyOut = createOutputBuffer();
+      expect(await runCli([...args, "--apply"], { ...cliOptions, stdout: applyOut.stream })).toBe(
+        0,
+      );
+      const applied = JSON.parse(applyOut.read());
+      expect(applied).toMatchObject({ dryRun: false, families: expectedFamilies });
+      await table.checkoutLatest();
+      const repairedIds = new Set<string>(mixed.versions.map(({ id }) => id));
+      expect(await repo.listAll()).toEqual(
+        originalRows.map((row) => (repairedIds.has(row.id) ? { ...row, ...unknownAccess } : row)),
+      );
+      expect(readIndex()).toEqual(
+        originalIndex.map((row) =>
+          repairedIds.has(String(row.episode_id))
+            ? { ...row, ...unknownAccess, origin_audience_entity_ids: "[]", shared: 0 }
+            : row,
+        ),
+      );
+      const records = audit.list({ run_id: applied.runId });
+      expect(records).toHaveLength(expectedVersions.length);
+      for (const { versionEpisodeId, oldAccess } of expectedVersions) {
+        expect(
+          records.find(({ targets }) => targets.versionEpisodeId === versionEpisodeId),
+        ).toMatchObject({
+          action: "relabel-mixed-version",
+          reversal: { versionEpisodeId, access: oldAccess },
+        });
+      }
+
+      const rerunOut = createOutputBuffer();
+      expect(await runCli([...args, "--apply"], { ...cliOptions, stdout: rerunOut.stream })).toBe(
+        0,
+      );
+      expect(JSON.parse(rerunOut.read()).families).toEqual([]);
+      expect(audit.list({ process: "consolidator" })).toEqual(records);
+      for (const { id } of records) await audit.revert(id);
+      expect(await repo.listAll()).toEqual(originalRows);
+      expect(readIndex()).toEqual(originalIndex);
+      expect(stderr.read()).toBe("");
+    } finally {
+      await store.close();
+      db.close();
     }
   });
 

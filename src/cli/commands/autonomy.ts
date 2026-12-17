@@ -1,13 +1,23 @@
 // Autonomy maintenance CLI commands for dream process runs and audit inspection.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { connect } from "@lancedb/lancedb";
 import type { CAC } from "cac";
 
+import { BANK_DB_FILENAME } from "../../borg/storage-setup.js";
+import { DEFAULT_CONFIG } from "../../config/index.js";
+import { EpisodicRepository } from "../../memory/episodic/index.js";
 import {
   maintenancePlanSchema,
   type MaintenancePlan,
   type OfflineProcessName,
 } from "../../offline/index.js";
+import { relabelMixedConsolidationVersions } from "../../offline/consolidator/relabel.js";
+import { LanceDbTable } from "../../storage/lancedb/index.js";
+import { openDatabase, openReadOnlyDatabase } from "../../storage/sqlite/index.js";
 import { readJsonFile, writeJsonFileAtomic } from "../../util/atomic-write.js";
 import { parseConsolidationFamilyId } from "../../util/ids.js";
+import { expandPath } from "../../util/path.js";
 import { withBorg } from "../helpers/borg.js";
 import { CliError } from "../helpers/errors.js";
 import { writeLine } from "../helpers/formatters.js";
@@ -23,6 +33,7 @@ import {
 import type { CliCommandDeps, CommandOptions } from "../types.js";
 
 const REMERGE_FAMILIES_FLAG = "--remerge-families";
+const RELABEL_MIXED_FAMILIES = "relabel-mixed-families";
 
 function readMaintenancePlan(planPath: string): MaintenancePlan {
   const rawPlan = readJsonFile<unknown>(planPath);
@@ -44,8 +55,38 @@ function readMaintenancePlan(planPath: string): MaintenancePlan {
   return parsed.data;
 }
 
+async function relabelMixedFamilies(dataDir: string, apply: boolean) {
+  const dbPath = join(dataDir, BANK_DB_FILENAME);
+  const lancePath = join(dataDir, "lancedb");
+  if (!existsSync(dbPath) || !existsSync(lancePath)) {
+    throw new CliError(`No existing Borg store at ${dataDir}`, { code: "CLI_NOT_FOUND" });
+  }
+
+  // Full Borg startup can backfill embeddings. This repair needs only the two stores.
+  const db = apply ? openDatabase(dbPath) : openReadOnlyDatabase(dbPath);
+  try {
+    const connection = await connect(lancePath);
+    try {
+      const table = new LanceDbTable(await connection.openTable("episodes"));
+      try {
+        return await relabelMixedConsolidationVersions(
+          db,
+          new EpisodicRepository({ db, table }),
+          apply,
+        );
+      } finally {
+        table.close();
+      }
+    } finally {
+      connection.close();
+    }
+  } finally {
+    db.close();
+  }
+}
+
 export function registerAutonomyCommands(cli: CAC, deps: CliCommandDeps): void {
-  const { stdout, options } = deps;
+  const { stdout, options, env } = deps;
 
   cli
     .command("dream [action]", "Run offline maintenance processes")
@@ -58,6 +99,8 @@ export function registerAutonomyCommands(cli: CAC, deps: CliCommandDeps): void {
     .option("--output <path>", "Write a generated dry-run plan to a file")
     .option("--plan <path>", "Maintenance plan file to apply")
     .option(`${REMERGE_FAMILIES_FLAG} <ids>`, "Plan a re-merge of these comma-separated family ids")
+    .option("--apply", `Write disclosure repairs for dream ${RELABEL_MIXED_FAMILIES}`)
+    .option("--data-dir <path>", `Select the store for dream ${RELABEL_MIXED_FAMILIES}`)
     .action(async (action: string | undefined, commandOptions: CommandOptions) => {
       const budget = parseBudget(commandOptions.budget);
       const processList = parseOfflineProcessList(commandOptions.process);
@@ -84,6 +127,32 @@ export function registerAutonomyCommands(cli: CAC, deps: CliCommandDeps): void {
         throw new CliError(
           `${REMERGE_FAMILIES_FLAG} requires dream consolidate --dry-run --output <path>`,
         );
+      }
+
+      if (action === RELABEL_MIXED_FAMILIES) {
+        const apply = commandOptions.apply === true;
+        if (apply && dryRun) throw new CliError("--apply cannot be combined with --dry-run");
+        if (
+          [budget, processList, maxQuestions, outputPath, planPath].some(
+            (value) => value !== undefined,
+          )
+        ) {
+          throw new CliError(
+            `Plan and process options do not apply to dream ${RELABEL_MIXED_FAMILIES}`,
+          );
+        }
+        const dataDir = expandPath(
+          parseOptionalPath(commandOptions.dataDir, "--data-dir") ??
+            options.dataDir ??
+            (env.BORG_DATA_DIR?.trim() || DEFAULT_CONFIG.dataDir),
+        );
+        const result = await relabelMixedFamilies(dataDir, apply);
+        writeLine(stdout, JSON.stringify(result, null, 2));
+        return;
+      }
+
+      if (commandOptions.apply !== undefined || commandOptions.dataDir !== undefined) {
+        throw new CliError(`--apply and --data-dir require dream ${RELABEL_MIXED_FAMILIES}`);
       }
 
       if (action === "apply") {

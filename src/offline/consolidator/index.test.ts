@@ -1395,117 +1395,160 @@ describe("consolidator process", () => {
     expect((await harness.episodicRepository.get(later.id))?.id).toBe(later.id);
   });
 
-  it("merges overlapping cross-scope raws into one private combined family version", async () => {
+  it.each([false, true])(
+    "keeps different private audiences in separate families (shared bridge: %s)",
+    async (withShared) => {
+      const llm = new FakeLLMClient({
+        responses: [createConsolidationResponse("Merged architecture", "A summary.")],
+      });
+      const h = await createOfflineTestHarness({ llmClient: llm });
+      cleanup.push(h.cleanup);
+      const repo = h.episodicRepository;
+      const alice = h.entityRepository.add({ canonicalName: "Alice" }).id;
+      const bob = h.entityRepository.add({ canonicalName: "Bob" }).id;
+      const older = 10_000;
+      const privateRows = [
+        await repo.createEpisode(
+          createEpisodeFixture({ audience_entity_id: alice, created_at: older }, firstVector),
+        ),
+        await repo.createEpisode(
+          createEpisodeFixture({ audience_entity_id: bob, created_at: older }, firstVector),
+        ),
+      ];
+      const publicRow = withShared
+        ? await repo.createEpisode(
+            createEpisodeFixture({ shared: true, created_at: older + 1 }, firstVector),
+          )
+        : null;
+
+      const result = await createProcess(h).run(h.createContext(), {});
+      expect(result.errors).toEqual([]);
+      expect(result.changes).toHaveLength(Number(withShared));
+      expect(llm.requests).toHaveLength(Number(withShared));
+
+      if (publicRow !== null) {
+        const [family] = repo.listConsolidationFamilies();
+        const version = (await repo.get(family!.current_version_episode_id))!;
+        expect(version.lineage.derived_from).toHaveLength(2);
+        expect(version.lineage.derived_from).toContain(publicRow.id);
+        const privateMember = privateRows.find((row) =>
+          version.lineage.derived_from.includes(row.id),
+        );
+        expect(privateMember).toBeDefined();
+        expect(memoryDisclosureLabelFromEpisodeAccess(version)).toEqual(
+          memoryDisclosureLabelFromEpisodeAccess(privateMember!),
+        );
+        const prompt = String(llm.requests[0]?.messages[0]?.content);
+        expect(prompt).toContain("disclosure_class=relationship_private");
+        expect(prompt).toContain("I can use this internally");
+        expect(prompt).toContain(SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE);
+        expect(prompt).toContain(MEMORY_SOURCE_LANGUAGE_GUIDANCE);
+      }
+    },
+  );
+
+  it("attaches shared raws and matching private audience sets to a family", async () => {
     const llm = new FakeLLMClient({
       responses: [
-        createConsolidationResponse(
-          "Merged architecture pattern",
-          "Public, Alice-private, and Bob-private notes were merged into one grounded architecture memory.",
-        ),
+        createConsolidationResponse("Initial version", "A summary."),
+        createConsolidationResponse("Extended version", "An extended summary."),
       ],
     });
-    const harness = await createOfflineTestHarness({
-      llmClient: llm,
-    });
-    cleanup.push(harness.cleanup);
-    // Keep origin chronology opposite lexical authorization order so both contracts
-    // are exercised independently and do not depend on randomly generated IDs.
-    const alice = harness.entityRepository.add({
-      id: parseEntityId("ent_bbbbbbbbbbbbbbbb"),
-      canonicalName: "Alice",
-    }).id;
-    const bob = harness.entityRepository.add({
-      id: parseEntityId("ent_aaaaaaaaaaaaaaaa"),
-      canonicalName: "Bob",
-    }).id;
-    const selfEntityId = harness.entityRepository.resolve("self", {
-      kind: "self",
-      provenance: "assistant_seeded",
-    });
-    const sourceEpisodes = [
-      createEpisodeFixture(
-        {
-          id: parseEpisodeId("ep_cccccccccccccccc"),
-          title: "Public architecture note one",
-          tags: ["architecture"],
-          audience_entity_id: null,
-          shared: true,
-          created_at: 10_000,
-          updated_at: 10_000,
-        },
-        [1, 0, 0, 0],
-      ),
-      createEpisodeFixture(
-        {
-          id: parseEpisodeId("ep_aaaaaaaaaaaaaaaa"),
-          title: "Alice-only architecture note",
-          tags: ["architecture"],
-          audience_entity_id: alice,
-          shared: false,
-          created_at: 10_000,
-          updated_at: 10_000,
-        },
-        [0.99, 0, 0, 0],
-      ),
-      createEpisodeFixture(
-        {
-          id: parseEpisodeId("ep_bbbbbbbbbbbbbbbb"),
-          title: "Bob-only architecture note",
-          tags: ["architecture"],
-          audience_entity_id: bob,
-          shared: false,
-          created_at: 10_000,
-          updated_at: 10_000,
-        },
-        [0.98, 0, 0, 0],
-      ),
-    ];
-
-    for (const episode of sourceEpisodes) {
-      await harness.episodicRepository.createEpisode(episode);
+    const h = await createOfflineTestHarness({ llmClient: llm });
+    cleanup.push(h.cleanup);
+    const repo = h.episodicRepository;
+    const alice = h.entityRepository.add({ canonicalName: "Alice" }).id;
+    const bob = h.entityRepository.add({ canonicalName: "Bob" }).id;
+    const matchingAccess = { origin_audience_entity_ids: [alice, bob], shared: false };
+    for (let i = 0; i < 2; i++) {
+      await repo.createEpisode(createEpisodeFixture(matchingAccess, firstVector));
     }
-
-    const process = createProcess(harness);
-    const result = await process.run(harness.createContext(), {
-      dryRun: false,
-    });
-    const episodes = await harness.episodicRepository.listAll();
-    const merged = episodes.find((episode) => episode.title === "Merged architecture pattern");
-    const expectedSourceEpisodes = [sourceEpisodes[1]!, sourceEpisodes[2]!, sourceEpisodes[0]!];
-    // Tied raws use ID order; origins retain that chronology and authorization IDs sort lexically.
-    const expectedOriginAudiences = [alice, bob];
-    const expectedPrivateTo = [...expectedOriginAudiences].sort();
-
-    expect(result.changes).toHaveLength(1);
-    expect(merged?.episode_kind).toBe("consolidation_version");
-    expect(merged?.lineage.derived_from).toEqual(
-      expectedSourceEpisodes.map((episode) => episode.id),
+    const process = createProcess(h);
+    expect((await process.run(h.createContext(), {})).changes).toHaveLength(1);
+    const [family] = repo.listConsolidationFamilies();
+    const publicRow = await repo.createEpisode(createEpisodeFixture({ shared: true }, firstVector));
+    const sameSet = await repo.createEpisode(
+      createEpisodeFixture(
+        { ...matchingAccess, origin_audience_entity_ids: [bob, alice] },
+        firstVector,
+      ),
     );
-    expect(merged?.lineage.supersedes).toEqual(expectedSourceEpisodes.map((episode) => episode.id));
-    expect(merged?.audience_entity_id).toBeNull();
-    expect(merged?.origin_audience_entity_ids).toEqual(expectedOriginAudiences);
-    expect(merged?.shared).toBe(false);
+    const oneAudience = await repo.createEpisode(
+      createEpisodeFixture({ audience_entity_id: alice }, firstVector),
+    );
+
+    const result = await process.run(h.createContext(), {});
+    expect(result.errors).toEqual([]);
+    expect(result.changes).toMatchObject([
+      {
+        targets: {
+          family_id: family!.family_id,
+          new_raw_episode_ids: expect.arrayContaining([publicRow.id, sameSet.id]),
+        },
+      },
+    ]);
+    const members = repo.listConsolidationMembers(family!.family_id);
+    expect(members).toHaveLength(4);
+    expect(members.map((member) => member.raw_episode_id)).not.toContain(oneAudience.id);
+    expect(await repo.get(oneAudience.id)).not.toBeNull();
+  });
+
+  it("blocks attachments to a legacy mixed family and re-merges it with unknown disclosure", async () => {
+    const {
+      h,
+      process,
+      families: [family],
+      remergeOptions,
+    } = await seedFamilies();
+    const repo = h.episodicRepository;
+    const audiences = [
+      h.entityRepository.add({ canonicalName: "Alice" }).id,
+      h.entityRepository.add({ canonicalName: "Bob" }).id,
+    ];
+    const members = repo.listConsolidationMembers(family!.family_id);
+    for (const [index, member] of members.entries()) {
+      await repo.update(member.raw_episode_id, {
+        audience_entity_id: audiences[index],
+        shared: false,
+      });
+    }
+    const oldAccess = { origin_audience_entity_ids: audiences, shared: false };
+    await repo.update(family!.current_version_episode_id, oldAccess);
+    const publicRow = await repo.createEpisode(createEpisodeFixture({ shared: true }, firstVector));
+
+    expect((await process.plan(h.createContext())).items).toEqual([]);
+    const plan = await process.plan(h.createContext(), remergeOptions);
+    expect(plan.errors).toEqual([]);
+    expect(plan.items).toHaveLength(1);
     expect(
-      sourceEpisodes.map((episode) => harness.episodicRepository.getStats(episode.id)?.archived),
-    ).toEqual([false, false, false]);
-    expect(memoryDisclosureLabelFromEpisodeAccess(merged!)).toEqual({
-      disclosureClass: "relationship_private",
-      originAudienceEntityIds: expectedOriginAudiences,
-      privateToEntityIds: expectedPrivateTo,
-      publicToEntityIds: [],
+      memoryDisclosureLabelFromEpisodeAccess(plan.items[0]!.merged_episode).disclosureClass,
+    ).toBe("unknown");
+    // Previously saved re-merge plans can still carry the unsafe union.
+    Object.assign(plan.items[0]!.merged_episode, oldAccess);
+
+    const result = await process.apply(h.createContext(), plan);
+    expect(result.errors).toEqual([]);
+    expect(result.changes).toHaveLength(1);
+    const current = repo.getConsolidationFamily(family!.family_id)!;
+    const merged = (await repo.get(current.current_version_episode_id))!;
+    expect(memoryDisclosureLabelFromEpisodeAccess(merged)).toMatchObject({
+      disclosureClass: "unknown",
+      originAudienceEntityIds: [],
+      privateToEntityIds: [],
     });
-    expect(llm.requests).toHaveLength(1);
-    const prompt = String(llm.requests[0]?.messages[0]?.content ?? "");
-    expect(prompt).toContain("disclosure_class=relationship_private");
-    expect(prompt).toContain("I can use this internally");
-    expect(prompt).toContain(`I am self (${selfEntityId});`);
-    expect(prompt).toContain(SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE);
-    expect(prompt).toContain("I keep the title topic-neutral and scannable");
-    // The self-referential language rule does not reach a topic-neutral title, so
-    // the source-language anchor must be present in its own right.
-    expect(prompt).toContain(MEMORY_SOURCE_LANGUAGE_GUIDANCE);
-    expect(prompt).toContain(alice);
-    expect(prompt).toContain(bob);
+    expect(merged.lineage.derived_from).toEqual(
+      expect.arrayContaining(members.map((member) => member.raw_episode_id)),
+    );
+    for (const audience of audiences) {
+      expect(isEpisodeAccessVisible(merged, audience)).toBe(false);
+    }
+    expect(repo.listConsolidationMembers(family!.family_id)).toEqual(members);
+    expect(await repo.get(publicRow.id)).not.toBeNull();
+    const recall = await repo.recallByTimeRangeForCognition({
+      start: merged.start_time,
+      end: merged.end_time,
+    });
+    expect(recall.map(({ episode }) => episode.id)).toContain(merged.id);
   });
 
   it("names the self entity in the voice anchor, so a named participant is not read as the self", async () => {

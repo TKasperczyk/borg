@@ -77,6 +77,8 @@ import type {
   OfflineProcessRunOptions,
   OfflineResult,
 } from "../types.js";
+import { FAIL_CLOSED_CONSOLIDATION_ACCESS, hasMixedPrivateEpisodeAudiences } from "./access.js";
+import { registerConsolidationRelabelReverser } from "./relabel.js";
 
 // Thinking shares the output allowance with the structured result.
 const CONSOLIDATOR_MAX_OUTPUT_TOKENS = 8_000;
@@ -189,6 +191,7 @@ type ActiveFamilyAnchor = {
   currentVersion: Episode;
   rawEpisodes: Episode[];
   rawEpisodeIdSet: ReadonlySet<EpisodeId>;
+  hasMixedPrivateAudiences: boolean;
 };
 
 type ConsolidationCandidate = {
@@ -264,6 +267,7 @@ function pairCohesion(
     eligible:
       similarity >= config.similarityThreshold &&
       diameter <= config.maxClusterDiameter &&
+      !hasMixedPrivateEpisodeAudiences([left, right]) &&
       passesTemporalSoftGuard(left, right, similarity, config),
     similarity,
   };
@@ -511,6 +515,7 @@ function attachmentCohesionAgainstRawMembers(
   config: ConsolidatorConfig,
 ): number | null {
   if (
+    family.hasMixedPrivateAudiences ||
     family.rawEpisodeIdSet.has(episode.id) ||
     family.rawEpisodes.length === 0 ||
     family.rawEpisodes.length >= config.maxFamilyRawMembers
@@ -637,6 +642,7 @@ async function loadActiveFamilyAnchors(
       currentVersion,
       rawEpisodes: familyRawEpisodes,
       rawEpisodeIdSet: new Set(familyRawEpisodeIds),
+      hasMixedPrivateAudiences: hasMixedPrivateEpisodeAudiences(familyRawEpisodes),
     });
   }
 
@@ -917,12 +923,14 @@ async function buildMergedEpisode(
       participants,
     }),
   );
-  const access = episodeAccessFromCombinedDisclosureLabel(
-    combineMemoryDisclosureLabels([
-      ...rawEpisodes.map(memoryDisclosureLabelFromEpisodeAccess),
-      ...correctionLabels,
-    ]),
-  );
+  const access = hasMixedPrivateEpisodeAudiences(rawEpisodes)
+    ? FAIL_CLOSED_CONSOLIDATION_ACCESS
+    : episodeAccessFromCombinedDisclosureLabel(
+        combineMemoryDisclosureLabels([
+          ...rawEpisodes.map(memoryDisclosureLabelFromEpisodeAccess),
+          ...correctionLabels,
+        ]),
+      );
   const rawEpisodeIds = rawEpisodes.map((episode) => episode.id);
 
   return {
@@ -1063,6 +1071,7 @@ export class ConsolidatorProcess implements OfflineProcess {
   readonly name = "consolidator" as const;
 
   constructor(private readonly options: ConsolidatorProcessOptions) {
+    registerConsolidationRelabelReverser(options.registry, options.episodicRepository);
     this.options.registry.register(this.name, "consolidate", async ({ reversal }) => {
       const parsed = consolidationReversalSchema.safeParse(reversal);
 
@@ -1220,13 +1229,23 @@ export class ConsolidatorProcess implements OfflineProcess {
         (episodeId) => !existingMemberRawIds.includes(episodeId),
       );
 
-      if (!sameEpisodeIdSet(newRawEpisodeIds, expectedNewRawEpisodeIds)) {
+      if (
+        !existingMemberRawIds.every((episodeId) => item.source_episode_ids.includes(episodeId)) ||
+        !sameEpisodeIdSet(newRawEpisodeIds, expectedNewRawEpisodeIds)
+      ) {
         throw new StorageError(
           "Consolidator plan new raw episode ids must equal source ids minus existing family members",
           {
             code: PLAN_INVALID,
           },
         );
+      }
+
+      const hasMixedPrivateAudiences = hasMixedPrivateEpisodeAudiences(rawEpisodes);
+      if (!isRemerge && hasMixedPrivateAudiences) {
+        throw new StorageError("Consolidator plan would group different private audiences", {
+          code: PLAN_INVALID,
+        });
       }
 
       if (
@@ -1262,6 +1281,7 @@ export class ConsolidatorProcess implements OfflineProcess {
       const previousPolicyVersion = family?.policy_version ?? null;
 
       const mergedEpisode = deserializeEpisode(item.merged_episode);
+      if (hasMixedPrivateAudiences) Object.assign(mergedEpisode, FAIL_CLOSED_CONSOLIDATION_ACCESS);
       const members: ConsolidationMemberInput[] = newRawEpisodes.map((episode) => ({
         raw_episode_id: episode.id,
         source_stream_ids: episode.source_stream_ids,
