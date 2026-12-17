@@ -13,20 +13,26 @@ import {
   MAX_EVIDENCE_ANNOTATIONS_PER_RECORD,
   withEpisodeEvidenceContext,
 } from "../../memory/common/episode-evidence.js";
+import { SourceStreamAudienceDisclosureResolver } from "../../memory/common/source-stream-audience-disclosure.js";
 import {
   buildConsolidationCoverageHash,
+  isEpisodeAccessVisible,
   type EpisodeStatsPatch,
 } from "../../memory/episodic/index.js";
 import { RecordCorrectionService } from "../../memory/lifecycle-ops/correct-record.js";
 import { memoryDisclosureLabelFromEpisodeAccess } from "../../retrieval/index.js";
+import { SessionsRepository } from "../../sessions/index.js";
+import { StreamWriter } from "../../stream/index.js";
 import { createEpisodicGetTool } from "../../tools/internal/episodic-get.js";
 import {
   createConsolidationFamilyId,
+  createSessionId,
   createStreamEntryId,
   DEFAULT_SESSION_ID,
   parseEntityId,
   parseEpisodeId,
   type EpisodeId,
+  type StreamEntryId,
 } from "../../util/ids.js";
 import { ManualClock } from "../../util/clock.js";
 import {
@@ -81,11 +87,21 @@ function createProcess(harness: OfflineTestHarness) {
 async function recordSelfCorrection(
   h: OfflineTestHarness,
   targetId: EpisodeId,
-  evidenceId: EpisodeId,
+  evidenceId: EpisodeId | StreamEntryId,
   note: string,
   span?: string,
 ) {
-  await new RecordCorrectionService({ ...h, entryIndex: h.createContext().entryIndex! }).correct(
+  const entryIndex = h.createContext().entryIndex!;
+  await new RecordCorrectionService({
+    ...h,
+    entryIndex,
+    sourceStreamAudienceDisclosureResolver: new SourceStreamAudienceDisclosureResolver({
+      dataDir: h.tempDir,
+      entryIndex,
+      entityRepository: h.entityRepository,
+      sessionsRepository: new SessionsRepository({ db: h.db }),
+    }),
+  }).correct(
     {
       target_id: targetId,
       correction_note: note,
@@ -331,6 +347,61 @@ describe("consolidator process", () => {
     expect(promptRows(prompt).find((row) => row.id === target.id)).toMatchObject({
       annotations: [{ text: note }],
     });
+  });
+
+  it("keeps a correction's outside stream audience out of a merge and re-merge", async () => {
+    const llm = new FakeLLMClient({
+      responses: [
+        createConsolidationResponse("Initial version", "A first consolidation."),
+        createConsolidationResponse("Revised version", "A revised consolidation."),
+      ],
+    });
+    const h = await createOfflineTestHarness({ llmClient: llm });
+    cleanup.push(h.cleanup);
+    const repo = h.episodicRepository;
+    const targetAudience = h.entityRepository.add({ canonicalName: "Target room" });
+    const outsideAudience = h.entityRepository.add({ canonicalName: "Outside room" });
+    const access = { origin_audience_entity_ids: [targetAudience.id], shared: false };
+    const target = await repo.createEpisode(createEpisodeFixture(access, firstVector));
+    await repo.createEpisode(createEpisodeFixture(access, firstVector));
+    const writer = new StreamWriter({
+      dataDir: h.tempDir,
+      entryIndex: h.createContext().entryIndex!,
+      sessionId: createSessionId(),
+      clock: h.clock,
+    });
+    const evidence = await writer.append({
+      kind: "user_msg",
+      audience: outsideAudience.canonical_name,
+      content: "An observation from another conversation.",
+    });
+    writer.close();
+    const note = "The observation needed qualification.";
+    await recordSelfCorrection(h, target.id, evidence.id, note);
+
+    const process = createProcess(h);
+    const initial = await process.run(h.createContext(), {});
+    expect(initial.errors).toEqual([]);
+    expect(initial.changes).toHaveLength(1);
+    const family = repo.listConsolidationFamilies()[0]!;
+    const remerge = await process.run(h.createContext(), {
+      params: { remergeFamilyIds: [family.family_id] },
+    });
+    expect(remerge.errors).toEqual([]);
+    expect(remerge.changes).toHaveLength(1);
+    const replacement = repo.getConsolidationFamily(family.family_id)!;
+    expect(replacement.current_version_episode_id).not.toBe(family.current_version_episode_id);
+    for (const version of [family, replacement]) {
+      const merged = (await repo.get(version.current_version_episode_id, {
+        includeArchived: true,
+      }))!;
+      expect(merged).toMatchObject(access);
+      expect(isEpisodeAccessVisible(merged, outsideAudience.id)).toBe(false);
+    }
+    expect(llm.requests).toHaveLength(2);
+    for (const request of llm.requests) {
+      expect(String(request.messages[0]?.content)).toContain(note);
+    }
   });
 
   it.each(["membership", "raw body"] as const)(

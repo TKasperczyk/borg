@@ -13,6 +13,7 @@ import {
 import {
   isMemoryDisclosureLabelVisibleToAnyAudience,
   memoryDisclosureLabelFromEpisodeAccess,
+  unknownMemoryDisclosureLabel,
 } from "../../memory/common/disclosure-label.js";
 import {
   EVIDENCE_GUIDANCE,
@@ -214,10 +215,13 @@ describe("record corrections from the autonomous tool", () => {
   });
 
   it.each([
-    { source: "target conversation", authorized: true },
-    { source: "different conversation", authorized: false, otherConversation: true },
-    { source: "unresolved audience", authorized: false, audience: "Unmapped historical room" },
-  ])("labels stream evidence from $source", async ({ authorized, otherConversation, audience }) => {
+    { source: "target conversation", kind: "user_msg", covered: true },
+    { source: "different conversation", kind: "user_msg", otherConversation: true },
+    { source: "unresolved audience", kind: "user_msg", audience: "Unmapped historical room" },
+    { source: "a thought in the target conversation", kind: "thought" },
+    { source: "a tool result in the target conversation", kind: "tool_result" },
+  ] as const)("labels stream evidence from $source", async (testCase) => {
+    const { kind } = testCase;
     const targetAudience = h.entityRepository.add({ canonicalName: "Target room" });
     const otherAudience = h.entityRepository.add({ canonicalName: "Other room" });
     const targetAccess = {
@@ -240,27 +244,29 @@ describe("record corrections from the autonomous tool", () => {
       });
     }
     const writer = new StreamWriter({
-      sessionId: otherConversation ? otherSessionId : sessionId,
+      sessionId: "otherConversation" in testCase ? otherSessionId : sessionId,
       dataDir: h.tempDir,
       entryIndex: h.createContext().entryIndex!,
       clock,
     });
     const entry = await writer.append({
-      ...(audience === undefined ? { kind: "user_msg" } : { kind: "thought", audience }),
+      kind,
+      ...("audience" in testCase ? { audience: testCase.audience } : {}),
       content: "Cited entry",
     });
     writer.close();
 
-    const label = authorized
+    const covered = "covered" in testCase;
+    const label = covered
       ? memoryDisclosureLabelFromEpisodeAccess(targetAccess)
-      : expect.objectContaining({ disclosureClass: "unknown" });
+      : unknownMemoryDisclosureLabel(targetAccess.origin_audience_entity_ids);
     expect(await dispatch({ evidence: [{ id: entry.id, basis: "own_read" }] })).toMatchObject({
       ok: true,
       output: { correction: { disclosure_label: label } },
     });
     const stored = annotations()[0]!.self_correction!.disclosure_label;
     expect(stored).toEqual(label);
-    if (!authorized) {
+    if (!covered) {
       expect(
         isMemoryDisclosureLabelVisibleToAnyAudience(stored, [targetAudience.id, otherAudience.id]),
       ).toBe(false);

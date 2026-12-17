@@ -8,7 +8,6 @@ import {
   memoryDisclosureLabelFromEpisodeAccess,
   renderMemoryDisclosureLabelForModel,
   resolveDisclosureLabelsByEpisodeId,
-  unknownMemoryDisclosureLabel,
   type MemoryDisclosureLabel,
 } from "../common/disclosure-label.js";
 import { semanticNodeMemoryDisclosureLabel } from "../common/disclosure-serializers.js";
@@ -49,45 +48,47 @@ type CorrectionStreamDisclosure = Pick<
   "readStreamEntries" | "resolveStreamEntryLabel"
 >;
 
-export function recordCorrectionDisclosureLabel(options: {
+function recordCorrectionDisclosureLabel({
+  targetLabel,
+  episodeLabels,
+  fallbackEvidenceLabel,
+  streamEntryIds,
+  sourceStreamAudienceDisclosureResolver: resolver,
+  earlierLabel,
+}: {
   targetLabel: MemoryDisclosureLabel;
   episodeLabels: readonly MemoryDisclosureLabel[];
+  fallbackEvidenceLabel: MemoryDisclosureLabel;
   streamEntryIds: readonly StreamEntryId[];
   sourceStreamAudienceDisclosureResolver?: CorrectionStreamDisclosure;
   earlierLabel?: MemoryDisclosureLabel;
 }): MemoryDisclosureLabel {
-  const resolver = options.sourceStreamAudienceDisclosureResolver;
-  const entries = resolver?.readStreamEntries(options.streamEntryIds);
-  const labels = [
-    options.targetLabel,
-    ...options.episodeLabels,
-    ...options.streamEntryIds.map((id) => {
-      const source = entries?.get(id);
-      const label =
-        source === undefined ? undefined : resolver?.resolveStreamEntryLabel(source.entry);
-      return label === undefined || label.originAudienceEntityIds.length === 0
-        ? unknownMemoryDisclosureLabel()
-        : label;
-    }),
-    ...(options.earlierLabel === undefined ? [] : [options.earlierLabel]),
-  ];
-  const combined = combineMemoryDisclosureLabels(labels);
-  // The combiner unions recipient sets. A correction cannot authorize a recipient
-  // excluded by any restricted input.
+  const earlierLabels = earlierLabel === undefined ? [] : [earlierLabel];
+  const isCovered = (label: MemoryDisclosureLabel) =>
+    label.disclosureClass === "public" ||
+    (label.disclosureClass === "relationship_private" &&
+      label.privateToEntityIds.every((id) => targetLabel.privateToEntityIds.includes(id)));
   if (
-    combined.disclosureClass !== "unknown" &&
-    labels.some(
-      (label) =>
-        label.disclosureClass !== "public" &&
-        combined.privateToEntityIds.some((id) => !label.privateToEntityIds.includes(id)),
-    )
+    targetLabel.disclosureClass !== "public" &&
+    episodeLabels.every(isCovered) &&
+    earlierLabels.every(isCovered)
   ) {
-    return {
-      ...unknownMemoryDisclosureLabel(),
-      originAudienceEntityIds: combined.originAudienceEntityIds,
-    };
+    const entries = resolver?.readStreamEntries(streamEntryIds);
+    const streamsCovered = streamEntryIds.every((id) => {
+      const entry = entries?.get(id)?.entry;
+      return (
+        resolver !== undefined &&
+        (entry?.kind === "user_msg" ||
+          entry?.kind === "agent_msg" ||
+          entry?.kind === "user_image_attachment") &&
+        isCovered(resolver.resolveStreamEntryLabel(entry))
+      );
+    });
+    if (streamsCovered) return targetLabel;
   }
-  return combined;
+  // Only the original evidence label participates in the fallback. In particular,
+  // no stream audience is introduced as an origin that consolidation could inherit.
+  return combineMemoryDisclosureLabels([targetLabel, fallbackEvidenceLabel, ...earlierLabels]);
 }
 
 export class RecordCorrectionService {
@@ -132,7 +133,7 @@ export class RecordCorrectionService {
       });
     }
     const { episodicRepository, semanticNodeRepository, identityEventRepository } = this.options;
-    const { writer, episodeLabels } = await prepareCorrectionEvidence({
+    const { writer, episodeLabels, disclosureLabel } = await prepareCorrectionEvidence({
       ...context,
       episodicRepository,
       entryIndex: this.options.entryIndex,
@@ -226,6 +227,7 @@ export class RecordCorrectionService {
         disclosure_label: recordCorrectionDisclosureLabel({
           targetLabel,
           episodeLabels,
+          fallbackEvidenceLabel: disclosureLabel,
           streamEntryIds: writer.provenance.evidence_stream_entry_ids,
           sourceStreamAudienceDisclosureResolver:
             this.options.sourceStreamAudienceDisclosureResolver,
