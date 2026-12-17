@@ -396,12 +396,142 @@ describe("consolidator process", () => {
         includeArchived: true,
       }))!;
       expect(merged).toMatchObject(access);
+      expect(memoryDisclosureLabelFromEpisodeAccess(merged).disclosureClass).toBe(
+        "relationship_private",
+      );
       expect(isEpisodeAccessVisible(merged, outsideAudience.id)).toBe(false);
     }
     expect(llm.requests).toHaveLength(2);
     for (const request of llm.requests) {
       expect(String(request.messages[0]?.content)).toContain(note);
     }
+    expect(promptRows(String(llm.requests[0]?.messages[0]?.content))).toContainEqual(
+      expect.objectContaining({
+        id: target.id,
+        annotations: [
+          expect.objectContaining({
+            disclosure_label: expect.objectContaining({
+              disclosure_class: "unknown",
+              origin_audience_entity_ids: [targetAudience.id],
+            }),
+          }),
+        ],
+      }),
+    );
+  });
+
+  it.each(["origin", "private-to"] as const)(
+    "fails closed when a correction names an outside %s audience in planning and apply",
+    async (field) => {
+      const llm = new FakeLLMClient({
+        responses: [createConsolidationResponse("Corrected version", "A corrected consolidation.")],
+      });
+      const h = await createOfflineTestHarness({ llmClient: llm });
+      cleanup.push(h.cleanup);
+      const repo = h.episodicRepository;
+      const audience = h.entityRepository.add({ canonicalName: "Family audience" }).id;
+      const outsider = h.entityRepository.add({ canonicalName: "Outside audience" }).id;
+      const access = { audience_entity_id: audience, shared: false };
+      const target = await repo.createEpisode(createEpisodeFixture(access, firstVector));
+      await repo.createEpisode(createEpisodeFixture(access, firstVector));
+      const evidence = await repo.createEpisode(
+        createEpisodeFixture({ ...access, audience_entity_id: outsider }, secondVector),
+      );
+      await recordSelfCorrection(h, target.id, evidence.id, "A correction from another room.");
+
+      const fieldWithoutOutsider =
+        field === "origin" ? "privateToEntityIds" : "originAudienceEntityIds";
+      const annotations = h.identityEventRepository.listAnnotationsForTargets.bind(
+        h.identityEventRepository,
+      );
+      const readAnnotations = vi
+        .spyOn(h.identityEventRepository, "listAnnotationsForTargets")
+        .mockImplementation((targets) =>
+          annotations(targets).map((record) => ({
+            ...record,
+            annotations: record.annotations.map((annotation) => {
+              const correction = annotation.self_correction;
+              if (correction === undefined) return annotation;
+              return {
+                ...annotation,
+                self_correction: {
+                  ...correction,
+                  disclosure_label: {
+                    ...correction.disclosure_label,
+                    [fieldWithoutOutsider]: [audience],
+                  },
+                },
+              };
+            }),
+          })),
+        );
+
+      const process = createProcess(h);
+      const plan = await process.plan(h.createContext());
+      expect(plan.errors).toEqual([]);
+      expect(plan.items).toHaveLength(1);
+      const item = plan.items[0]!;
+      expect(memoryDisclosureLabelFromEpisodeAccess(item.merged_episode).disclosureClass).toBe(
+        "unknown",
+      );
+      // Older plans converted the combined label using only its origins.
+      item.merged_episode.origin_audience_entity_ids =
+        field === "origin" ? [audience, outsider] : [audience];
+      if (field === "origin") readAnnotations.mockReturnValue([]);
+
+      const result = await process.apply(h.createContext(), plan);
+      expect(result.errors).toEqual([]);
+      expect(result.changes).toHaveLength(1);
+      const merged = (await repo.get(item.merged_episode.id))!;
+      expect(memoryDisclosureLabelFromEpisodeAccess(merged).disclosureClass).toBe("unknown");
+      expect(isEpisodeAccessVisible(merged, audience)).toBe(false);
+      expect(isEpisodeAccessVisible(merged, outsider)).toBe(false);
+    },
+  );
+
+  it("reports a mixed family in a saved plan and applies the families before and after it", async () => {
+    const vectors = [firstVector, secondVector, thirdVector];
+    const llm = new FakeLLMClient({
+      responses: vectors.map((_, index) =>
+        createConsolidationResponse(`Version ${index}`, `Synthetic narrative ${index}.`),
+      ),
+    });
+    const h = await createOfflineTestHarness({
+      llmClient: llm,
+      configOverrides: { offline: { consolidator: { maxClustersPerRun: vectors.length } } },
+    });
+    cleanup.push(h.cleanup);
+    const repo = h.episodicRepository;
+    const audience = h.entityRepository.add({ canonicalName: "Audience one" }).id;
+    const outsider = h.entityRepository.add({ canonicalName: "Audience two" }).id;
+    for (const vector of vectors) {
+      const access = { audience_entity_id: audience, shared: false };
+      await repo.createEpisode(createEpisodeFixture(access, vector));
+      await repo.createEpisode(createEpisodeFixture(access, vector));
+    }
+    const process = createProcess(h);
+    const plan = await process.plan(h.createContext());
+    expect(plan.items).toHaveLength(vectors.length);
+    const [first, mixed, last] = plan.items;
+    // Reproduce an older plan that admitted both audiences without changing its lineage.
+    await repo.update(mixed!.source_episode_ids[0]!, { origin_audience_entity_ids: [outsider] });
+    mixed!.merged_episode.origin_audience_entity_ids = [audience, outsider];
+
+    const context = h.createContext();
+    const result = await process.apply(context, plan);
+    expect(result.errors).toMatchObject([
+      { code: "CONSOLIDATOR_PLAN_INVALID", target_id: mixed!.family_id },
+    ]);
+    expect(result.changes.map((change) => change.targets.family_id)).toEqual([
+      first!.family_id,
+      last!.family_id,
+    ]);
+    expect(h.auditLog.list({ run_id: context.runId }).map((row) => row.targets.familyId)).toEqual([
+      last!.family_id,
+      first!.family_id,
+    ]);
+    expect(repo.getConsolidationFamily(mixed!.family_id)).toBeNull();
+    expect(await repo.get(mixed!.merged_episode.id, { includeArchived: true })).toBeNull();
   });
 
   it.each(["membership", "raw body"] as const)(

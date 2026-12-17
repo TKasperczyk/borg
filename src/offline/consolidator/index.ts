@@ -43,6 +43,7 @@ import {
   createConsolidationFamilyId,
   createEpisodeId,
   type ConsolidationFamilyId,
+  type EntityId,
   type EpisodeId,
 } from "../../util/ids.js";
 import { BudgetExceededError, StorageError } from "../../util/errors.js";
@@ -64,6 +65,7 @@ import type { EpisodeWithEvidenceContext } from "../../memory/common/episode-evi
 import {
   memoryDisclosureLabelFromMetadata,
   unknownMemoryDisclosureLabel,
+  type MemoryDisclosureLabel,
 } from "../../memory/common/disclosure-label.js";
 import { memoryDisclosurePayloadFields } from "../../memory/common/disclosure-serializers.js";
 import { readRecordEvidenceContexts } from "../../memory/common/record-evidence.js";
@@ -78,7 +80,6 @@ import type {
   OfflineResult,
 } from "../types.js";
 import { FAIL_CLOSED_CONSOLIDATION_ACCESS, hasMixedPrivateEpisodeAudiences } from "./access.js";
-import { registerConsolidationRelabelReverser } from "./relabel.js";
 
 // Thinking shares the output allowance with the structured result.
 const CONSOLIDATOR_MAX_OUTPUT_TOKENS = 8_000;
@@ -322,8 +323,24 @@ function sameEpisodeIdSet(left: readonly EpisodeId[], right: readonly EpisodeId[
   return leftSet.size === rightSet.size && [...leftSet].every((id) => rightSet.has(id));
 }
 
+function privateRawAudience(rawLabels: readonly MemoryDisclosureLabel[]) {
+  return rawLabels.find((label) => label.disclosureClass !== "public")?.originAudienceEntityIds;
+}
+
+function namesOutsideAudience(
+  label: MemoryDisclosureLabel,
+  audience: readonly EntityId[] | undefined,
+): boolean {
+  return (
+    audience !== undefined &&
+    [...label.originAudienceEntityIds, ...label.privateToEntityIds].some(
+      (id) => !audience.includes(id),
+    )
+  );
+}
+
 function episodeAccessFromCombinedDisclosureLabel(
-  label: ReturnType<typeof combineMemoryDisclosureLabels>,
+  label: MemoryDisclosureLabel,
 ): Pick<Episode, "audience_entity_id" | "origin_audience_entity_ids" | "shared"> {
   return normalizeEpisodeAccess({
     origin_audience_entity_ids: [...label.originAudienceEntityIds],
@@ -796,14 +813,12 @@ async function collectConsolidationCandidates(
     .slice(0, config.maxClustersPerRun);
 }
 
-async function buildMergedEpisode(
+async function readConsolidationEvidence(
   ctx: OfflineContext,
-  llmClient: LLMClient,
-  candidate: ConsolidationCandidate,
-): Promise<{ episode: Episode; inheritedTier: EpisodeTier }> {
-  const selfEntity = ctx.entityRepository.getSelf();
-  const previous = candidate.previousCurrentVersion;
-  const promptEpisodes = [...candidate.rawEpisodes, ...(previous === null ? [] : [previous])];
+  rawEpisodes: readonly Episode[],
+  previous: Episode | null,
+) {
+  const promptEpisodes = [...rawEpisodes, ...(previous === null ? [] : [previous])];
   const promptEpisodesById = new Map(promptEpisodes.map((episode) => [episode.id, episode]));
   const relatedIds =
     previous === null
@@ -819,7 +834,7 @@ async function buildMergedEpisode(
     readLoadedText: (target) => promptEpisodesById.get(target.record_id as EpisodeId)?.narrative,
   });
   const evidenceContext = (target: AnnotationTarget) => contexts.get(annotationTargetKey(target));
-  const correctionLabels: ReturnType<typeof memoryDisclosureLabelFromEpisodeAccess>[] = [];
+  const correctionLabels: MemoryDisclosureLabel[] = [];
   if (previous !== null) {
     const annotatedPredecessors = targets
       .filter(
@@ -844,14 +859,23 @@ async function buildMergedEpisode(
         ? unknownMemoryDisclosureLabel()
         : memoryDisclosureLabelFromEpisodeAccess(origin);
     correctionLabels.push(originLabel);
-    return [
-      {
-        original_record: target,
-        ...evidencePromptFields(corrections),
-        ...memoryDisclosurePayloadFields(originLabel),
-      },
-    ];
+    return [{ target, corrections, originLabel }];
   });
+  return { evidenceContext, correctionLabels, familyCorrections };
+}
+
+async function buildMergedEpisode(
+  ctx: OfflineContext,
+  llmClient: LLMClient,
+  candidate: ConsolidationCandidate,
+): Promise<{ episode: Episode; inheritedTier: EpisodeTier }> {
+  const selfEntity = ctx.entityRepository.getSelf();
+  const previous = candidate.previousCurrentVersion;
+  const { evidenceContext, correctionLabels, familyCorrections } = await readConsolidationEvidence(
+    ctx,
+    candidate.rawEpisodes,
+    previous,
+  );
   const withEvidence = (episode: Episode): EpisodeWithEvidenceContext => {
     const context = evidenceContext({ record_type: "episode", record_id: episode.id });
     const evidence_context =
@@ -882,7 +906,15 @@ async function buildMergedEpisode(
           messages: [
             {
               role: "user",
-              content: buildMergePrompt(promptCandidate, selfEntity, familyCorrections),
+              content: buildMergePrompt(
+                promptCandidate,
+                selfEntity,
+                familyCorrections.map(({ target, corrections, originLabel }) => ({
+                  original_record: target,
+                  ...evidencePromptFields(corrections),
+                  ...memoryDisclosurePayloadFields(originLabel),
+                })),
+              ),
             },
           ],
           tools: [MERGE_TOOL],
@@ -923,14 +955,13 @@ async function buildMergedEpisode(
       participants,
     }),
   );
-  const access = hasMixedPrivateEpisodeAudiences(rawEpisodes)
-    ? FAIL_CLOSED_CONSOLIDATION_ACCESS
-    : episodeAccessFromCombinedDisclosureLabel(
-        combineMemoryDisclosureLabels([
-          ...rawEpisodes.map(memoryDisclosureLabelFromEpisodeAccess),
-          ...correctionLabels,
-        ]),
-      );
+  const rawLabels = rawEpisodes.map(memoryDisclosureLabelFromEpisodeAccess);
+  const combinedLabel = combineMemoryDisclosureLabels([...rawLabels, ...correctionLabels]);
+  const access =
+    hasMixedPrivateEpisodeAudiences(rawEpisodes) ||
+    namesOutsideAudience(combinedLabel, privateRawAudience(rawLabels))
+      ? FAIL_CLOSED_CONSOLIDATION_ACCESS
+      : episodeAccessFromCombinedDisclosureLabel(combinedLabel);
   const rawEpisodeIds = rawEpisodes.map((episode) => episode.id);
 
   return {
@@ -1071,7 +1102,6 @@ export class ConsolidatorProcess implements OfflineProcess {
   readonly name = "consolidator" as const;
 
   constructor(private readonly options: ConsolidatorProcessOptions) {
-    registerConsolidationRelabelReverser(options.registry, options.episodicRepository);
     this.options.registry.register(this.name, "consolidate", async ({ reversal }) => {
       const parsed = consolidationReversalSchema.safeParse(reversal);
 
@@ -1243,9 +1273,13 @@ export class ConsolidatorProcess implements OfflineProcess {
 
       const hasMixedPrivateAudiences = hasMixedPrivateEpisodeAudiences(rawEpisodes);
       if (!isRemerge && hasMixedPrivateAudiences) {
-        throw new StorageError("Consolidator plan would group different private audiences", {
+        errors.push({
+          process: this.name,
           code: PLAN_INVALID,
+          target_id: familyId,
+          message: `Consolidation family ${familyId}: plan would group different private audiences`,
         });
+        continue;
       }
 
       if (
@@ -1256,9 +1290,8 @@ export class ConsolidatorProcess implements OfflineProcess {
         continue;
       }
 
-      const previousVersion = isRemerge
-        ? await ctx.episodicRepository.get(previousVersionId)
-        : null;
+      const previousVersion =
+        previousVersionId === null ? null : await ctx.episodicRepository.get(previousVersionId);
       const previousStats = isRemerge ? ctx.episodicRepository.getStats(previousVersionId) : null;
       if (
         isRemerge &&
@@ -1281,7 +1314,20 @@ export class ConsolidatorProcess implements OfflineProcess {
       const previousPolicyVersion = family?.policy_version ?? null;
 
       const mergedEpisode = deserializeEpisode(item.merged_episode);
-      if (hasMixedPrivateAudiences) Object.assign(mergedEpisode, FAIL_CLOSED_CONSOLIDATION_ACCESS);
+      const audience = privateRawAudience(rawEpisodes.map(memoryDisclosureLabelFromEpisodeAccess));
+      let failClosed =
+        hasMixedPrivateAudiences ||
+        namesOutsideAudience(memoryDisclosureLabelFromEpisodeAccess(mergedEpisode), audience);
+      if (!failClosed && audience !== undefined) {
+        // Legacy plan rows store origins only. Recheck correction labels for private-to IDs.
+        const { correctionLabels } = await readConsolidationEvidence(
+          ctx,
+          rawEpisodes,
+          previousVersion,
+        );
+        failClosed = correctionLabels.some((label) => namesOutsideAudience(label, audience));
+      }
+      if (failClosed) Object.assign(mergedEpisode, FAIL_CLOSED_CONSOLIDATION_ACCESS);
       const members: ConsolidationMemberInput[] = newRawEpisodes.map((episode) => ({
         raw_episode_id: episode.id,
         source_stream_ids: episode.source_stream_ids,
