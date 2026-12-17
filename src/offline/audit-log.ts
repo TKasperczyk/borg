@@ -49,6 +49,7 @@ export type MaintenanceAuditRecord = z.infer<typeof maintenanceAuditSchema>;
 type AuditListOptions = {
   run_id?: MaintenanceRunId;
   process?: MaintenanceAuditProcessName;
+  action?: string;
   reverted?: boolean;
 };
 
@@ -196,6 +197,11 @@ export class AuditLog {
     if (options.process !== undefined) {
       filters.push("process = ?");
       values.push(maintenanceAuditProcessNameSchema.parse(options.process));
+    }
+
+    if (options.action !== undefined) {
+      filters.push("action = ?");
+      values.push(options.action);
     }
 
     if (options.reverted === true) {

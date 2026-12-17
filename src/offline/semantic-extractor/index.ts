@@ -19,7 +19,7 @@ import { StreamReader } from "../../stream/index.js";
 import { SystemClock, type Clock } from "../../util/clock.js";
 import { BudgetExceededError, StorageError } from "../../util/errors.js";
 
-import type { ReverserRegistry } from "../audit-log.js";
+import type { AuditLog, ReverserRegistry } from "../audit-log.js";
 import { getBudgetErrorTokens, withBudget } from "../budget.js";
 import { extractedEpisodeIds } from "../extracted-episodes.js";
 import {
@@ -185,8 +185,31 @@ function emitSemanticInsertSkipped(
 const ESTIMATED_INPUT_TOKENS_PER_NARRATIVE_CHAR = 1 / 4;
 const ESTIMATED_INPUT_TOKENS_PER_EPISODE_OVERHEAD = 256;
 
-async function processedEpisodeIds(ctx: OfflineContext): Promise<Set<Episode["id"]>> {
-  return extractedEpisodeIds(ctx);
+export function repairRemergeVersionIds(auditLog: AuditLog): Set<Episode["id"]> {
+  const ids = new Set<Episode["id"]>();
+
+  for (const {
+    versionEpisodeId,
+    previousCurrentVersionEpisodeId,
+    newRawEpisodeIds,
+  } of auditLog.listTargets({
+    process: "consolidator",
+    action: "consolidate",
+    reverted: false,
+  })) {
+    if (
+      !Array.isArray(newRawEpisodeIds) ||
+      newRawEpisodeIds.length !== 0 ||
+      !episodeIdSchema.safeParse(previousCurrentVersionEpisodeId).success
+    ) {
+      continue;
+    }
+
+    const version = episodeIdSchema.safeParse(versionEpisodeId);
+    if (version.success) ids.add(version.data);
+  }
+
+  return ids;
 }
 
 function compareEpisodesOldestFirst(left: Episode, right: Episode): number {
@@ -220,7 +243,8 @@ async function selectEpisodesForExtraction(
 ): Promise<EpisodeExtractionSelection> {
   const maxEpisodesPerRun = ctx.config.offline.semanticExtractor.maxEpisodesPerRun;
   const maxInputTokensPerRun = ctx.config.offline.semanticExtractor.maxInputTokensPerRun;
-  const processed = await processedEpisodeIds(ctx);
+  const processed = await extractedEpisodeIds(ctx);
+  const repairVersions = repairRemergeVersionIds(ctx.auditLog);
   const episodes = (
     await withEpisodeEvidenceContext(ctx, await ctx.episodicRepository.listEffectivelyVisible())
   ).sort(compareEpisodesOldestFirst);
@@ -230,7 +254,7 @@ async function selectEpisodesForExtraction(
   let selectionClosed = false;
 
   for (const episode of episodes) {
-    if (processed.has(episode.id)) {
+    if (processed.has(episode.id) || repairVersions.has(episode.id)) {
       continue;
     }
 

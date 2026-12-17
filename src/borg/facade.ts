@@ -36,6 +36,7 @@ import {
   runStorageOptimization,
 } from "../offline/index.js";
 import type { MaintenancePlan, OfflineProcessName, OrchestratorResult } from "../offline/index.js";
+import { repairRemergeVersionIds } from "../offline/semantic-extractor/index.js";
 import type { DisclosureRetrievalOptions, RetrievalSharedOptions } from "../retrieval/pipeline.js";
 import {
   mapWithDisclosureConcurrency,
@@ -233,8 +234,10 @@ async function countPendingSemanticExtractionEpisodes(
     }
   }
 
+  const repairVersions = repairRemergeVersionIds(deps.auditLog);
   return episodeIds.reduce(
-    (pending, episodeId) => pending + (processedEpisodeIds.has(episodeId) ? 0 : 1),
+    (pending, episodeId) =>
+      pending + (processedEpisodeIds.has(episodeId) || repairVersions.has(episodeId) ? 0 : 1),
     0,
   );
 }

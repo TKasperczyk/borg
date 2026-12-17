@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createBorgFacades } from "../../borg/facade.js";
+import type { BorgDependencies } from "../../borg/types.js";
 import type { TurnTraceData, TurnTraceEventName, TurnTracer } from "../../tracing/tracer.js";
 import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
 import { episodeParticipantEntityIdTerm } from "../../memory/episodic/index.js";
 import { RecordCorrectionService } from "../../memory/lifecycle-ops/correct-record.js";
 import { StreamWriter, type StreamWatermarkRepository } from "../../stream/index.js";
+import { ConsolidatorProcess } from "../consolidator/index.js";
+import { isEpisodeExtracted } from "../extracted-episodes.js";
 import {
   createEpisodeFixture,
   createOfflineTestHarness,
@@ -616,6 +620,79 @@ describe("semantic extractor process", () => {
     expect(plan.run_capped).toBe(true);
     expect(result.pending_episode_count).toBe(1);
     expect(result.run_capped).toBe(true);
+  });
+
+  it("skips repair re-merge versions and selects versions that add raw episodes", async () => {
+    const mergeResponse = {
+      text: "",
+      input_tokens: 20,
+      output_tokens: 15,
+      stop_reason: "tool_use" as const,
+      tool_calls: [
+        {
+          id: "toolu_merge",
+          name: "EmitConsolidation",
+          input: { title: "Merged planning notes", narrative: "The team planned a release." },
+        },
+      ],
+    };
+    const harness = await createOfflineTestHarness({
+      llmClient: new FakeLLMClient({ responses: [mergeResponse, mergeResponse, mergeResponse] }),
+    });
+    cleanup.push(harness.cleanup);
+    const { episodicRepository } = harness;
+    const ctx = harness.createContext();
+    const extractor = createProcess(harness);
+    const consolidator = new ConsolidatorProcess({
+      episodicRepository,
+      registry: harness.registry,
+    });
+    const rawEpisodes = Array.from({ length: 2 }, () => createEpisodeFixture());
+    for (const episode of rawEpisodes) {
+      await episodicRepository.createEpisode(episode);
+    }
+
+    const applyOptions = { dryRun: false };
+    const noBacklog = { errors: [], pending_episode_count: 0, run_capped: false };
+    await consolidator.run(ctx, applyOptions);
+    const family = episodicRepository.listConsolidationFamilies()[0]!;
+    const firstVersionId = family.current_version_episode_id;
+    expect(await extractor.plan(ctx)).toMatchObject({
+      ...noBacklog,
+      episode_ids: [firstVersionId],
+    });
+    ctx.auditLog.record({
+      run_id: ctx.runId,
+      process: "semantic-extractor",
+      action: "extract",
+      targets: { episode_ids: [...rawEpisodes.map((episode) => episode.id), firstVersionId] },
+      reversal: {},
+    });
+
+    await consolidator.run(ctx, {
+      ...applyOptions,
+      params: { remergeFamilyIds: [family.family_id] },
+    });
+    const repairVersionId = episodicRepository.getConsolidationFamily(
+      family.family_id,
+    )!.current_version_episode_id;
+    expect(repairVersionId).not.toBe(firstVersionId);
+    expect(episodicRepository.isEpisodeEffectivelyVisible(repairVersionId)).toBe(true);
+    expect(await extractor.plan(ctx)).toMatchObject({ ...noBacklog, episode_ids: [] });
+    expect(await isEpisodeExtracted(ctx, repairVersionId)).toBe(false);
+    const { maintenance } = createBorgFacades(harness as unknown as BorgDependencies);
+    expect(await maintenance.countPendingSemanticExtractionEpisodes()).toBe(0);
+
+    await episodicRepository.createEpisode(createEpisodeFixture({ title: "Another raw note" }));
+    await consolidator.run(ctx, applyOptions);
+    const extendedVersionId = episodicRepository.getConsolidationFamily(
+      family.family_id,
+    )!.current_version_episode_id;
+    expect(extendedVersionId).not.toBe(repairVersionId);
+    expect(await extractor.plan(ctx)).toMatchObject({
+      ...noBacklog,
+      episode_ids: [extendedVersionId],
+    });
   });
 
   it("drains unprocessed episodes oldest-first across repeated extraction runs", async () => {
