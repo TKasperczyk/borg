@@ -10,6 +10,7 @@ import {
 import { revalidateReviewQueue } from "./revalidate.js";
 
 type OfflineHarness = Awaited<ReturnType<typeof createOfflineTestHarness>>;
+const INVALID_CITATION = "INVALID-CITATION";
 
 async function appendSourceEntry(harness: OfflineHarness, content: string) {
   return harness.streamWriter.append({
@@ -23,11 +24,6 @@ function overseerPayload(input: {
   sourceEpisodeIds?: readonly EpisodeId[];
   sourceStreamIds?: readonly StreamEntryId[];
   quotedSpan: string;
-  audienceEntities?: Array<{
-    entity_id: string;
-    display_name: string;
-    source_episode_ids: EpisodeId[];
-  }>;
 }) {
   return {
     flag_kind: "misattribution",
@@ -40,7 +36,7 @@ function overseerPayload(input: {
     source_assessment: "supports_flag",
     cited_stream_ids: [...input.citedStreamIds],
     quoted_span: input.quotedSpan,
-    audience_entities: input.audienceEntities ?? [],
+    audience_entities: [],
     source_episode_ids: [...(input.sourceEpisodeIds ?? [])],
     source_stream_ids: [...(input.sourceStreamIds ?? input.citedStreamIds)],
   };
@@ -55,37 +51,32 @@ describe("review queue revalidation", () => {
     }
   });
 
-  it("dismisses audience-name false positives, keeps real flags, and skips legacy rows", async () => {
+  it("dismisses flags with invalid citations, keeps supported flags, and skips legacy rows", async () => {
     const nowMs = 10 * 24 * 60 * 60 * 1_000;
     const harness = await createOfflineTestHarness({
       clock: new FixedClock(nowMs),
     });
     cleanup.push(harness.cleanup);
 
-    const audienceEntityId = harness.entityRepository.resolve("Tom", {
-      provenance: "transport_audience_label",
-    });
-    const audienceSource = await appendSourceEntry(harness, "Otto is my dog.");
-    const audienceEpisode = await harness.episodicRepository.createEpisode(
+    const dogSource = await appendSourceEntry(harness, "Otto is my dog.");
+    const dogEpisode = await harness.episodicRepository.createEpisode(
       createEpisodeFixture(
         {
-          title: "Audience source",
+          title: "Otto source",
           narrative: "The user said Otto is their dog.",
-          source_stream_ids: [audienceSource.id],
-          audience_entity_id: audienceEntityId,
-          shared: false,
+          source_stream_ids: [dogSource.id],
           created_at: nowMs - 3_000,
           updated_at: nowMs - 3_000,
         },
         [1, 0, 0, 0],
       ),
     );
-    const audienceNode = await harness.semanticNodeRepository.insert(
+    const dogNode = await harness.semanticNodeRepository.insert(
       createSemanticNodeFixture(
         {
           label: "Otto as Tom's dog",
           description: "Otto is Tom's dog.",
-          source_episode_ids: [audienceEpisode.id],
+          source_episode_ids: [dogEpisode.id],
           created_at: nowMs - 2_000,
           updated_at: nowMs - 2_000,
           last_verified_at: nowMs - 2_000,
@@ -121,29 +112,23 @@ describe("review queue revalidation", () => {
       ),
     );
 
-    const falsePositive = harness.reviewQueueRepository.enqueue({
+    const invalidCitation = harness.reviewQueueRepository.enqueue({
       kind: "misattribution",
       refs: {
         target_type: "semantic_node",
-        target_id: audienceNode.id,
+        target_id: dogNode.id,
         patch: {
           description: "Corrected description.",
         },
-        evidence_stream_ids: [audienceSource.id],
+        evidence_stream_ids: [realSource.id],
         overseer_flag: overseerPayload({
-          citedStreamIds: [audienceSource.id],
-          sourceEpisodeIds: [audienceEpisode.id],
+          citedStreamIds: [realSource.id],
+          sourceEpisodeIds: [dogEpisode.id],
+          sourceStreamIds: [dogSource.id],
           quotedSpan: "Tom",
-          audienceEntities: [
-            {
-              entity_id: audienceEntityId,
-              display_name: "Tom",
-              source_episode_ids: [audienceEpisode.id],
-            },
-          ],
         }),
       },
-      reason: "The source text does not literally name Tom.",
+      reason: "The flag cites an unrelated workshop source.",
     });
     const real = harness.reviewQueueRepository.enqueue({
       kind: "misattribution",
@@ -185,13 +170,13 @@ describe("review queue revalidation", () => {
       skipped_legacy: 1,
       unchanged: 1,
       diagnostics: {
-        "AUDIENCE-NAME-GROUNDED": 1,
+        [INVALID_CITATION]: 1,
       },
     });
     expect(result.warnings).toEqual([
       `review ${legacy.id} skipped: legacy item has no overseer_flag payload`,
     ]);
-    expect(harness.reviewQueueRepository.get(falsePositive.id)).toMatchObject({
+    expect(harness.reviewQueueRepository.get(invalidCitation.id)).toMatchObject({
       resolution: "dismiss",
       refs: {
         review_resolution: {
@@ -202,9 +187,9 @@ describe("review queue revalidation", () => {
         },
       },
     });
-    expect(harness.reviewQueueRepository.get(falsePositive.id)?.refs.review_resolution).toEqual(
+    expect(harness.reviewQueueRepository.get(invalidCitation.id)?.refs.review_resolution).toEqual(
       expect.objectContaining({
-        reason: expect.stringContaining("AUDIENCE-NAME-GROUNDED"),
+        reason: expect.stringContaining(INVALID_CITATION),
       }),
     );
     expect(harness.reviewQueueRepository.get(real.id)).toMatchObject({
@@ -215,16 +200,13 @@ describe("review queue revalidation", () => {
     });
   });
 
-  it("uses persisted enqueue-time audience inputs when live target sources change", async () => {
+  it("checks citations against persisted enqueue-time sources when live target sources change", async () => {
     const nowMs = 15 * 24 * 60 * 60 * 1_000;
     const harness = await createOfflineTestHarness({
       clock: new FixedClock(nowMs),
     });
     cleanup.push(harness.cleanup);
 
-    const audienceEntityId = harness.entityRepository.resolve("Tom", {
-      provenance: "transport_audience_label",
-    });
     const persistedSource = await appendSourceEntry(harness, "Otto is my dog.");
     const persistedEpisode = await harness.episodicRepository.createEpisode(
       createEpisodeFixture(
@@ -232,8 +214,6 @@ describe("review queue revalidation", () => {
           title: "Persisted enqueue source",
           narrative: "The user said Otto is their dog.",
           source_stream_ids: [persistedSource.id],
-          audience_entity_id: audienceEntityId,
-          shared: false,
           created_at: nowMs - 4_000,
           updated_at: nowMs - 4_000,
         },
@@ -253,12 +233,12 @@ describe("review queue revalidation", () => {
         [0, 1, 0, 0],
       ),
     );
-    const liveSource = await appendSourceEntry(harness, "Riley led the workshop, not Tom.");
+    const liveSource = await appendSourceEntry(harness, "Riley owns Otto.");
     const liveEpisode = await harness.episodicRepository.createEpisode(
       createEpisodeFixture(
         {
           title: "Changed live source",
-          narrative: "The user said Riley led the workshop.",
+          narrative: "The user said Riley owns Otto.",
           source_stream_ids: [liveSource.id],
           created_at: nowMs - 2_000,
           updated_at: nowMs - 2_000,
@@ -275,21 +255,15 @@ describe("review queue revalidation", () => {
         patch: {
           description: "Corrected description.",
         },
-        evidence_stream_ids: [persistedSource.id],
+        evidence_stream_ids: [liveSource.id],
         overseer_flag: overseerPayload({
-          citedStreamIds: [persistedSource.id],
+          citedStreamIds: [liveSource.id],
           sourceEpisodeIds: [persistedEpisode.id],
+          sourceStreamIds: [persistedSource.id],
           quotedSpan: "Tom",
-          audienceEntities: [
-            {
-              entity_id: audienceEntityId,
-              display_name: "Tom",
-              source_episode_ids: [persistedEpisode.id],
-            },
-          ],
         }),
       },
-      reason: "The source text does not literally name Tom.",
+      reason: "The cited source names Riley as Otto's owner.",
     });
 
     await harness.semanticNodeRepository.update(node.id, {
@@ -313,7 +287,7 @@ describe("review queue revalidation", () => {
       skipped_legacy: 0,
       unchanged: 0,
       diagnostics: {
-        "AUDIENCE-NAME-GROUNDED": 1,
+        [INVALID_CITATION]: 1,
       },
     });
     expect(result.warnings).toEqual([
@@ -332,7 +306,7 @@ describe("review queue revalidation", () => {
     });
     expect(harness.reviewQueueRepository.get(review.id)?.refs.review_resolution).toEqual(
       expect.objectContaining({
-        reason: expect.stringContaining("AUDIENCE-NAME-GROUNDED"),
+        reason: expect.stringContaining(INVALID_CITATION),
       }),
     );
   });
@@ -345,17 +319,13 @@ describe("review queue revalidation", () => {
     });
     cleanup.push(harness.cleanup);
 
-    const audienceEntityId = harness.entityRepository.resolve("Tom", {
-      provenance: "transport_audience_label",
-    });
     const source = await appendSourceEntry(harness, "Otto is my dog.");
+    const unrelatedSource = await appendSourceEntry(harness, "Riley led the workshop.");
     const episode = await harness.episodicRepository.createEpisode(
       createEpisodeFixture(
         {
-          title: "Audience source",
+          title: "Otto source",
           source_stream_ids: [source.id],
-          audience_entity_id: audienceEntityId,
-          shared: false,
           created_at: nowMs - 9 * 24 * 60 * 60 * 1_000,
           updated_at: nowMs - 9 * 24 * 60 * 60 * 1_000,
         },
@@ -381,18 +351,12 @@ describe("review queue revalidation", () => {
       patch: {
         description: "Corrected description.",
       },
-      evidence_stream_ids: [source.id],
+      evidence_stream_ids: [unrelatedSource.id],
       overseer_flag: overseerPayload({
-        citedStreamIds: [source.id],
+        citedStreamIds: [unrelatedSource.id],
         sourceEpisodeIds: [episode.id],
+        sourceStreamIds: [source.id],
         quotedSpan: "Tom",
-        audienceEntities: [
-          {
-            entity_id: audienceEntityId,
-            display_name: "Tom",
-            source_episode_ids: [episode.id],
-          },
-        ],
       }),
     };
 
@@ -400,13 +364,13 @@ describe("review queue revalidation", () => {
     const oldReview = harness.reviewQueueRepository.enqueue({
       kind: "misattribution",
       refs,
-      reason: "Old audience-name false positive.",
+      reason: "Old flag with an invalid citation.",
     });
     clock.set(nowMs - 1 * 24 * 60 * 60 * 1_000);
     const youngReview = harness.reviewQueueRepository.enqueue({
       kind: "misattribution",
       refs,
-      reason: "Young audience-name false positive.",
+      reason: "Young flag with an invalid citation.",
     });
     clock.set(nowMs);
 

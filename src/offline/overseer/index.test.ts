@@ -887,7 +887,7 @@ describe("overseer process", () => {
     expect(harness.reviewQueueRepository.getOpen()).toEqual([]);
   });
 
-  it("suppresses audience display-name misattribution flags when source episodes are audience-tagged", async () => {
+  it("queues supported misattribution flags that quote an audience display name", async () => {
     const nowMs = 10 * 24 * 60 * 60 * 1_000;
     const llm = new FakeLLMClient();
     const harness = await createOfflineTestHarness({
@@ -948,23 +948,25 @@ describe("overseer process", () => {
     const plan = await process.plan(ctx, {});
     const result = await process.apply(ctx, plan);
 
-    expect(plan.items).toEqual([]);
-    expect(plan.suppressed_flags).toEqual([
-      expect.objectContaining({
-        reason: "AUDIENCE-NAME-GROUNDED",
-        cited_ids: [source.id],
-        flag: expect.objectContaining({
-          quoted_span: "Tom",
-          source_assessment: "supports_flag",
-        }),
-      }),
-    ]);
+    expect(plan.items).toHaveLength(1);
+    expect(plan.suppressed_flags).toEqual([]);
     expect(result.candidate_stats).toEqual({
       proposed: 1,
-      accepted: 0,
-      rejected: 1,
+      accepted: 1,
+      rejected: 0,
     });
-    expect(harness.reviewQueueRepository.getOpen()).toEqual([]);
+    expect(harness.reviewQueueRepository.getOpen()).toMatchObject([
+      {
+        kind: "misattribution",
+        refs: {
+          evidence_stream_ids: [source.id],
+          overseer_flag: {
+            quoted_span: "Tom",
+            source_assessment: "supports_flag",
+          },
+        },
+      },
+    ]);
   });
 
   it("suppresses misattribution flags without cited stream IDs", async () => {

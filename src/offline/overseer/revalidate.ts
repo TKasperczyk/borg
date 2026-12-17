@@ -210,7 +210,7 @@ async function buildPersistedSourceBundle(
     source_assessment: NonNullable<OverseerFlagAuditPayload["source_assessment"]>;
   },
   warnings: string[],
-): Promise<OverseerSourceBundle | null> {
+): Promise<Pick<OverseerSourceBundle, "entries"> | null> {
   const targetRefs = parseRevalidationTargetRefs(item, warnings);
 
   if (targetRefs === null) {
@@ -222,12 +222,6 @@ async function buildPersistedSourceBundle(
   recordArchivedPersistedSourceEpisodes(ctx, item, sourceEpisodeIds, warnings);
 
   return {
-    target_type: targetRefs.target_type,
-    target_id: targetRefs.target_id,
-    source_episode_ids: sourceEpisodeIds,
-    source_stream_ids: sourceStreamIds,
-    source_episodes: [],
-    audience_entities: payload.audience_entities,
     entries: await resolvePersistedSourceEntries(
       ctx,
       item,
@@ -235,8 +229,6 @@ async function buildPersistedSourceBundle(
       sourceEpisodeIds,
       warnings,
     ),
-    missing_episode_ids: [],
-    missing_stream_ids: [],
   };
 }
 

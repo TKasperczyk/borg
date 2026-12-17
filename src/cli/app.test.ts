@@ -1951,6 +1951,7 @@ describe("cli", () => {
     const tempDir = createCliTempDir(tempDirs);
     const stdout = createOutputBuffer();
     const stderr = createOutputBuffer();
+    const diagnostics = { "INVALID-CITATION": 1 };
     let receivedDataDir: string | undefined;
     let receivedMaxAgeDays: number | undefined;
 
@@ -1982,9 +1983,7 @@ describe("cli", () => {
                   dismissed_as_suppressed: 1,
                   skipped_legacy: 0,
                   unchanged: 0,
-                  diagnostics: {
-                    "AUDIENCE-NAME-GROUNDED": 1,
-                  },
+                  diagnostics,
                   warnings: ["review 4 skipped: legacy item has no overseer_flag payload"],
                 };
               },
@@ -2004,9 +2003,7 @@ describe("cli", () => {
     expect(JSON.parse(stdout.read())).toMatchObject({
       revalidated: 1,
       dismissed_as_suppressed: 1,
-      diagnostics: {
-        "AUDIENCE-NAME-GROUNDED": 1,
-      },
+      diagnostics,
     });
   });
 
