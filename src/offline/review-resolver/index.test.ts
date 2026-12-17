@@ -1543,6 +1543,7 @@ describe("review resolver process", () => {
     ).toMatchObject({
       review_id: item.id,
       reason: REVIEW_RESOLVER_REASON_SENTINEL,
+      sampled_episode_ids: sampledEpisodeIds,
     });
     expect(llm.requests[0]?.tools?.[0]?.inputSchema.properties?.reason).toMatchObject({
       description: expect.stringContaining("audit rationale"),
@@ -1557,6 +1558,109 @@ describe("review resolver process", () => {
     expect(promptPayload.evidence_cluster?.disclosure).toContain(
       "disclosure_class=relationship_private",
     );
+  });
+
+  it("reserves a sample across event time before sizing cited new insight evidence", async () => {
+    const llm = new FakeLLMClient();
+    const tracer = new ArrayTracer();
+    const harness = await createOfflineTestHarness({
+      llmClient: llm,
+      tracer,
+      reviewOpenQuestionExtractor: null,
+    });
+    cleanup.push(harness.cleanup);
+    const citedEpisodeIds: Episode["id"][] = [];
+    for (const length of [
+      135_000, // Fits on its own and leaves no room for a reserved sample.
+      30_000, // Fits with five uncited episodes, but not with six.
+      10_000, // Fits after the floor is filled.
+    ]) {
+      const episode = await harness.episodicRepository.createEpisode(
+        createEpisodeFixture({ narrative: "x".repeat(length) }),
+      );
+      citedEpisodeIds.push(episode.id);
+    }
+
+    const startTime = 1_000_000;
+    const rewrittenOffset = 4_000;
+    const fillerOffsets = [20_000, 28_000];
+    // Most episodes fall near the start. Bisecting by ordinal would sample that dense stretch.
+    const offsets = [
+      ...Array.from({ length: 25 }, (_, index) => index * 100),
+      rewrittenOffset,
+      12_000,
+      16_000,
+      24_000,
+      32_000,
+    ];
+    const uncitedFixtures = [
+      ...offsets.map((offset) => ({ offset, length: 19_000 })),
+      { offset: 8_000, length: 160_000 }, // The first quarter is too large to reserve.
+      ...fillerOffsets.map((offset) => ({ offset, length: 7_000 })),
+    ];
+    const uncitedByOffset = new Map<number, Episode>();
+    for (const { offset, length } of uncitedFixtures) {
+      const endTime = startTime + offset;
+      const episode = await harness.episodicRepository.createEpisode(
+        createEpisodeFixture({
+          narrative: "x".repeat(length),
+          end_time: endTime,
+          updated_at: offset === rewrittenOffset ? startTime + 100_000 : endTime,
+        }),
+      );
+      uncitedByOffset.set(offset, episode);
+    }
+    const uncitedEpisodeIds = [...uncitedByOffset.values()]
+      .sort((left, right) => right.updated_at - left.updated_at)
+      .map((episode) => episode.id);
+    const suppliedCitedEpisodeIds = citedEpisodeIds.slice(-1);
+    const suppliedUncitedEpisodeIds = [
+      0,
+      rewrittenOffset,
+      12_000,
+      16_000,
+      20_000,
+      24_000,
+      32_000,
+    ].map((offset) => uncitedByOffset.get(offset)!.id);
+    const item = harness.reviewQueueRepository.enqueue({
+      kind: "new_insight",
+      reason: "New low-confidence insight from a cluster spanning a time range",
+      refs: {
+        ...pendingNewInsightInsertRefs({ episodeIds: [...uncitedEpisodeIds, ...citedEpisodeIds] }),
+        cited_episode_ids: citedEpisodeIds,
+      },
+    });
+    llm.pushResponse(newInsightResolverResponse({ verdict: "needs_manual", confidence: "high" }));
+
+    const result = await runResolver(harness);
+    const prompt = String(llm.requests[0]?.messages[0]?.content);
+    const packet = JSON.parse(prompt);
+    const citedEvidence = {
+      supplied_cited_episode_ids: suppliedCitedEpisodeIds,
+      omitted_cited_episode_count: citedEpisodeIds.length - suppliedCitedEpisodeIds.length,
+    };
+
+    expect(result.errors).toEqual([]);
+    expect(estimatePromptTokens(prompt)).toBeLessThanOrEqual(
+      packet.evidence_prompt_estimated_token_limit,
+    );
+    expect(packet.evidence_episodes.map((episode: Episode) => episode.id)).toEqual([
+      ...suppliedCitedEpisodeIds,
+      ...suppliedUncitedEpisodeIds,
+    ]);
+    expect(packet.evidence_cluster).toMatchObject({
+      ...citedEvidence,
+      supplied_uncited_episode_count: suppliedUncitedEpisodeIds.length,
+    });
+    expect(
+      tracer.events.find((event) => event.event === "review_resolver.decision.completed"),
+    ).toMatchObject({
+      review_id: item.id,
+      verdict: "needs_manual",
+      ...citedEvidence,
+      supplied_uncited_episode_ids: suppliedUncitedEpisodeIds,
+    });
   });
 
   it("reports cited episodes omitted from the sized new insight packet", async () => {
@@ -1598,6 +1702,7 @@ describe("review resolver process", () => {
     expect(packet.evidence_episodes).toMatchObject(suppliedEpisodeIds.map((id) => ({ id })));
     expect(packet.evidence_cluster).toMatchObject({
       supplied_cited_episode_ids: suppliedEpisodeIds,
+      supplied_uncited_episode_count: 0,
       omitted_cited_episode_count: 2,
       missing_episode_ids: [missingId],
     });
