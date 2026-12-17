@@ -37,7 +37,6 @@ import { streamEntryIdSchema, type StreamEntry } from "../../stream/index.js";
 import { dedupePreservingOrder } from "../../util/collections.js";
 import type { EntityId, EpisodeId, StreamEntryId } from "../../util/ids.js";
 import { isoInstantEpochMsSchema } from "../../util/iso-instant.js";
-import { valueAppearsIn } from "../../util/text-presence.js";
 import type { OfflineContext } from "../types.js";
 
 export type OverseerSourceGroundingContext = Pick<
@@ -186,7 +185,6 @@ export const suppressedFlagReasonSchema = z.enum([
   "PROVENANCE-INSUFFICIENT",
   "INVALID-CITATION",
   "SOURCE-CONTRADICTS",
-  "AUDIENCE-NAME-GROUNDED",
   "PATCH-NOT-APPLICABLE",
   "REPAIR-NOT-RESOLVABLE",
 ]);
@@ -252,26 +250,6 @@ function suppressFlag(
   };
 }
 
-function gateAudienceNameGrounding(
-  flag: OverseerFlagPayload,
-  sourceBundle: OverseerSourceBundle,
-): SuppressedOverseerFlag | null {
-  if (flag.quoted_span === undefined) {
-    return null;
-  }
-
-  for (const audience of sourceBundle.audience_entities) {
-    if (
-      audience.source_episode_ids.length > 0 &&
-      valueAppearsIn(flag.quoted_span, audience.display_name)
-    ) {
-      return suppressFlag(flag, "AUDIENCE-NAME-GROUNDED", flag.cited_stream_ids ?? []);
-    }
-  }
-
-  return null;
-}
-
 // A well-grounded flag can still be unrepairable: the model invents domain-shaped
 // patch keys ({business_owner: ...}) that no target accepts. Refs are validated at
 // RESOLVE time, so such a flag enters the queue and then throws unrecognized_keys
@@ -325,19 +303,13 @@ export type MisattributionTargetType = "episode" | "semantic_node";
 
 export function gateMisattributionFlag(
   flag: OverseerFlagPayload,
-  sourceBundle: OverseerSourceBundle,
+  sourceBundle: Pick<OverseerSourceBundle, "entries">,
   targetType: MisattributionTargetType,
 ): SuppressedOverseerFlag | null {
   const patchSuppression = gatePatchApplicability(flag, targetType);
 
   if (patchSuppression !== null) {
     return patchSuppression;
-  }
-
-  const audienceNameSuppression = gateAudienceNameGrounding(flag, sourceBundle);
-
-  if (audienceNameSuppression !== null) {
-    return audienceNameSuppression;
   }
 
   const citedIds = flag.cited_stream_ids ?? [];
