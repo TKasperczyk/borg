@@ -10,8 +10,8 @@ exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic
 
 exports[`stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line > extractor: ordinary bytes are identical; added context is measured against dev 1`] = `
 {
-  "after": 7142,
-  "before": 6888,
+  "after": 7340,
+  "before": 7086,
   "delta": 254,
 }
 `;

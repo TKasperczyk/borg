@@ -23,7 +23,8 @@ type Renderer = (...args: unknown[]) => string;
 
 // Execute the actual renderer declarations, including their private helper dependencies.
 // The dev declarations are frozen from b480dee9, plus one mirrored line: the semantic extractor's
-// guidance that my private reasoning for a choice is not a fact about another participant. No
+// guidance that my private reasoning for a choice is not a fact about another participant and
+// stays marked private and never sent on a node. No
 // rendered fields are stripped.
 function rendererSource(path: string, source: string, names: string[]): string {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
