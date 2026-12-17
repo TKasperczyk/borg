@@ -196,17 +196,18 @@ async function renderSurface(
 }
 
 describe("stage 2b prompt envelopes", () => {
-  it.each(surfaces.filter((surface) => surface !== "ruminator" && surface !== "overseer"))(
-    "%s ordinary empty and populated prompts are byte-identical to cc7877c4",
-    async (surface) => {
-      for (const episodes of [[], originals]) {
-        const actual = await renderSurface(surface, episodes);
-        expect(actual).toBe(await renderSurface(surface, episodes, true));
-        expect(actual).not.toContain("annotations");
-        expect(actual).not.toContain("__borg_evidence");
-      }
-    },
-  );
+  it.each(
+    surfaces.filter(
+      (surface) => surface !== "reflector" && surface !== "ruminator" && surface !== "overseer",
+    ),
+  )("%s ordinary empty and populated prompts are byte-identical to cc7877c4", async (surface) => {
+    for (const episodes of [[], originals]) {
+      const actual = await renderSurface(surface, episodes);
+      expect(actual).toBe(await renderSurface(surface, episodes, true));
+      expect(actual).not.toContain("annotations");
+      expect(actual).not.toContain("__borg_evidence");
+    }
+  });
   it("preserves the ruminator's question, candidates and evidence bytes from cc7877c4", async () => {
     const start = "\n\nOpen question:\n\n";
     const recordSections = (prompt: string, notesHeading: string) => {
@@ -380,20 +381,44 @@ describe("stage 2b prompt envelopes", () => {
     const full = r.buildObservationPrompt!(episodes, 2, 3, null, [], 1100, 100, 10000);
     expect(estimatePromptTokens(full.prompt)).toBeLessThanOrEqual(1100);
   });
-  it("reflector keeps ordinary selection identical and charges envelopes to its cluster estimate", async () => {
+  it("reflector adds event times to the baseline rows and counts them and envelopes toward the cluster limit", async () => {
     const r = await loadStageTwoBRenderers("src/offline/reflector/index.ts", false);
-    const dev = await loadStageTwoBRenderers("src/offline/reflector/index.ts", true);
-    for (const allowance of [1, 200, 400, 600, 1000]) {
-      expect(r.boundClusterEpisodes!(originals, 1, 100, allowance)).toEqual(
-        dev.boundClusterEpisodes!(originals, 1, 100, allowance),
-      );
-    }
+    const episodeHeading = "\nEpisodes:\n";
+    const baseline = await renderSurface("reflector", originals, true);
+    const [header, baselineRows] = baseline.split(episodeHeading);
+    const timedRows = baselineRows!.split("\n").map((row, index) => {
+      const { id, title, narrative, ...fields } = JSON.parse(row);
+      const episode = originals[index]!;
+      return JSON.stringify({
+        id,
+        title,
+        narrative,
+        start_time: new Date(episode.start_time).toISOString(),
+        end_time: new Date(episode.end_time).toISOString(),
+        ...fields,
+      });
+    });
+    expect(await renderSurface("reflector", originals)).toBe(
+      [header, timedRows.join("\n")].join(episodeHeading),
+    );
+    expect(await renderSurface("reflector", [])).toBe(await renderSurface("reflector", [], true));
+
+    const minSupport = 1;
+    const maxEpisodes = originals.length;
+    const allowance = timedRows.reduce((tokens, row) => tokens + estimatePromptTokens(row), 0);
+    expect(r.boundClusterEpisodes!(originals, minSupport, maxEpisodes, allowance).episodes).toEqual(
+      originals,
+    );
+    expect(
+      r.boundClusterEpisodes!(originals, minSupport, maxEpisodes, allowance - 1)
+        .omittedEpisodeCount,
+    ).toBe(1);
     const decorated = originals.map((episode) => ({
       ...episode,
       evidence_context: { annotations: [{ text: "x".repeat(1200), authority: "operator" }] },
     }));
-    expect(r.boundClusterEpisodes!(decorated, 1, 100, 700).episodes.length).toBeLessThan(
-      dev.boundClusterEpisodes!(originals, 1, 100, 700).episodes.length,
-    );
+    expect(
+      r.boundClusterEpisodes!(decorated, minSupport, maxEpisodes, allowance).omittedEpisodeCount,
+    ).toBeGreaterThan(0);
   });
 });

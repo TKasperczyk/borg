@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../../config/index.js";
 import { type LLMCompleteOptions } from "../../llm/index.js";
 import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
-import { createEntityId } from "../../util/ids.js";
+import { createEntityId, parseEpisodeId } from "../../util/ids.js";
 
 import { ReviewResolverProcess } from "../review-resolver/index.js";
 import {
@@ -432,40 +432,51 @@ describe("reflector process", () => {
     );
   });
 
-  it("bounds each cluster prompt to the newest episodes and says how many were omitted", async () => {
+  it.each([
+    { bound: "episode count", limits: { maxEpisodesPerCluster: 3 } },
+    { bound: "input tokens", limits: { maxClusterInputTokens: 600 } },
+  ])("keeps the most recent event ends when $bound caps the prompt", async ({ limits }) => {
     const llm = new FakeLLMClient();
+    const insightLabel = "Cap insight";
+    const insightDescription = "Only the newest evidence was read.";
+    const capTag = "cap-tag";
     const harness = await createOfflineTestHarness({
       llmClient: llm,
       embeddingClient: new TestEmbeddingClient(
         new Map([
-          ["cap-tag", [1, 0, 0, 0]],
-          ["Cap insight", [1, 0, 0, 0]],
-          ["Cap insight\nOnly the newest evidence was read.", [1, 0, 0, 0]],
+          [capTag, [1, 0, 0, 0]],
+          [insightLabel, [1, 0, 0, 0]],
+          [`${insightLabel}\n${insightDescription}`, [1, 0, 0, 0]],
         ]),
       ),
       configOverrides: {
-        offline: { reflector: { minSupport: 2, maxEpisodesPerCluster: 3 } },
+        offline: { reflector: { minSupport: 2, ...limits } },
       },
     });
     cleanup.push(harness.cleanup);
-    const episodes = [10_000, 20_000, 30_000, 40_000, 50_000].map((timestamp, index) =>
+    const latestEnd = 40_000;
+    const eventEnds = [10_000, 20_000, 30_000, latestEnd, latestEnd];
+    const episodes = eventEnds.map((timestamp, index) =>
       createEpisodeFixture(
         {
+          id: parseEpisodeId(`ep_${String(eventEnds.length - index).padStart(16, "0")}`),
           title: `Cap episode ${index}`,
-          narrative: `Cap evidence ${index}.`,
-          tags: ["cap-tag"],
+          narrative: index === 1 ? "Long evidence. ".repeat(200) : `Cap evidence ${index}.`,
+          tags: [capTag],
           created_at: timestamp,
-          updated_at: timestamp,
+          updated_at: index === 0 ? 90_000 : timestamp + index,
         },
         [1, 0, 0, 0],
       ),
     );
+    const mostRecent = [episodes[3]!, episodes[4]!, episodes[2]!];
+    const mostRecentIds = mostRecent.map((episode) => episode.id);
     llm.pushResponse(
       createReflectorResponse({
-        label: "Cap insight",
-        description: "Only the newest evidence was read.",
+        label: insightLabel,
+        description: insightDescription,
         confidence: 0.6,
-        source_episode_ids: episodes.slice(2).map((episode) => episode.id),
+        source_episode_ids: mostRecentIds,
       }),
     );
     for (const episode of episodes) {
@@ -477,17 +488,24 @@ describe("reflector process", () => {
       reviewQueueRepository: harness.reviewQueueRepository,
       registry: harness.registry,
     });
-    await process.plan(harness.createContext());
+    const plan = await process.plan(harness.createContext());
     const prompt = String(llm.requests[0]?.messages[0]?.content ?? "");
 
-    // Newest three present, oldest two absent.
-    expect(prompt).toContain('"title":"Cap episode 4"');
-    expect(prompt).toContain('"title":"Cap episode 3"');
-    expect(prompt).toContain('"title":"Cap episode 2"');
-    expect(prompt).not.toContain('"title":"Cap episode 1"');
-    expect(prompt).not.toContain('"title":"Cap episode 0"');
+    expect(plan.errors).toEqual([]);
+    expect(plan.items[0]?.episode_ids).toEqual(mostRecentIds);
+    const rows = prompt
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => JSON.parse(line));
+    expect(rows).toMatchObject(
+      mostRecent.map((episode) => ({
+        id: episode.id,
+        start_time: new Date(episode.start_time).toISOString(),
+        end_time: new Date(episode.end_time).toISOString(),
+      })),
+    );
     expect(prompt).toContain(
-      "These are the 3 most recent episodes of this cluster; 2 older episodes are omitted for length.",
+      "These are the 3 most recent episodes of this cluster by event end time. 2 older episodes are omitted for length.",
     );
   });
 
@@ -1008,7 +1026,7 @@ describe("reflector process", () => {
           audience_entity_id: shared ? null : sam,
           shared,
           created_at: timestamp,
-          updated_at: timestamp,
+          updated_at: index === 0 ? harness.clock.now() : timestamp,
         },
         [1, 0, 0, 0],
       );

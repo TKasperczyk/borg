@@ -32,6 +32,7 @@ import { SystemClock, type Clock } from "../../util/clock.js";
 import { dedupePreservingOrder } from "../../util/collections.js";
 import { createSemanticEdgeId, createSemanticNodeId } from "../../util/ids.js";
 import { BudgetExceededError, SemanticError } from "../../util/errors.js";
+import { epochMsToIso } from "../../util/iso-instant.js";
 
 import type { ReverserRegistry } from "../audit-log.js";
 import { getBudgetErrorTokens, withBudget } from "../budget.js";
@@ -217,12 +218,14 @@ function renderActiveGoalPromptRow(goal: GoalRecord): string {
 
 function reflectionEpisodePromptRow(episode: Episode): Record<string, unknown> {
   return episodeEvidencePromptRow(episode, {
+    start_time: epochMsToIso(episode.start_time),
+    end_time: epochMsToIso(episode.end_time),
     tags: episode.tags,
     participants: episode.participants,
   });
 }
 
-// Clusters arrive newest-first, so truncation keeps the most recent evidence.
+// Clusters arrive in descending event-end order, so truncation keeps the most recent evidence.
 // The estimate is over the row that actually enters the prompt. At least
 // minSupport episodes are always kept so a qualifying cluster stays qualified.
 function boundClusterEpisodes(
@@ -262,7 +265,7 @@ function buildPrompt(cluster: ReflectionCluster, activeGoals: readonly GoalRecor
     `Unfinished goals (including blocked): ${goals}`,
     ...(cluster.omittedEpisodeCount > 0
       ? [
-          `These are the ${cluster.episodes.length} most recent episodes of this cluster; ${cluster.omittedEpisodeCount} older episodes are omitted for length.`,
+          `These are the ${cluster.episodes.length} most recent episodes of this cluster by event end time. ${cluster.omittedEpisodeCount} older episodes are omitted for length.`,
         ]
       : []),
     "Episodes:",
@@ -336,7 +339,7 @@ function collectReflectionClusters(
     .map(([key, clusterEpisodes]) => ({
       key,
       episodes: clusterEpisodes
-        .sort((left, right) => right.updated_at - left.updated_at)
+        .sort((left, right) => right.end_time - left.end_time || right.id.localeCompare(left.id))
         .filter(
           (episode, index, items) => items.findIndex((item) => item.id === episode.id) === index,
         ),
