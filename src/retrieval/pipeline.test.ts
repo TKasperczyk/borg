@@ -2211,7 +2211,7 @@ describe("retrieval pipeline", () => {
     expect(defaultResult.open_questions).toEqual([]);
   });
 
-  it.each(["throwing", "unresolved", "rejecting"] as const)(
+  it.each(["throwing", "unresolved", "rejecting", "plain value"] as const)(
     "forwards isolated open-question search degradation while preserving fallback with a %s observer",
     async (observerKind) => {
       const tempDir = mkdtempSync(join(tmpdir(), "borg-open-question-degraded-"));
@@ -2263,6 +2263,8 @@ describe("retrieval pipeline", () => {
         traceTurnId: "open-question-helper-failure",
         onDegraded: () => {
           if (observerKind === "unresolved") return new Promise<void>(() => {});
+          // A synchronous observer may return a value, as Array.push does; that is not a failure.
+          if (observerKind === "plain value") return 1 as unknown as void;
           if (observerKind === "rejecting")
             return Promise.reject(new Error("private observer detail"));
           throw new Error("private observer detail");
@@ -2273,7 +2275,8 @@ describe("retrieval pipeline", () => {
       expect(
         vi.mocked(tracer.emit).mock.calls.filter(([event]) => event === "retrieval.degraded"),
       ).toHaveLength(1);
-      if (observerKind === "unresolved") expect(log).not.toHaveBeenCalled();
+      if (observerKind === "unresolved" || observerKind === "plain value")
+        expect(log).not.toHaveBeenCalled();
       else expect(log).toHaveBeenCalledWith(expect.any(String), { error_name: "Error" });
       expect(JSON.stringify(log.mock.calls)).not.toContain("private observer detail");
       searchByVector.mockClear();

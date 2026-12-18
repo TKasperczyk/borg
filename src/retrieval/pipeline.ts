@@ -500,7 +500,8 @@ export class RetrievalPipeline {
             // Lane bookkeeping happens during this call. Async observers never
             // become part of the fallback's completion dependency.
             const observed = options.onDegraded?.(reason, error);
-            if (observed !== undefined) void observed.catch(reportObserverError);
+            // Only a promise can fail later; a synchronous observer may return any value.
+            if (observed !== undefined) void Promise.resolve(observed).catch(reportObserverError);
           } catch (observerError) {
             reportObserverError(observerError);
           }
