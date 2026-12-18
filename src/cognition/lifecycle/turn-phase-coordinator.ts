@@ -541,10 +541,7 @@ export class TurnPhaseCoordinator {
   constructor(private readonly options: TurnPhaseCoordinatorOptions) {}
 
   async run(input: RunTurnPhasesInput): Promise<TurnPhaseResult> {
-    const rawTurnInput: TurnPhaseCoordinatorInput = {
-      ...input.input,
-      globalTurnCounter: input.globalTurnCounter,
-    };
+    const rawTurnInput = input.input;
     const sessionId = input.sessionId;
     const turnId = input.turnId;
     const streamWriter = input.streamWriter;
@@ -672,9 +669,7 @@ export class TurnPhaseCoordinator {
       ...(scalarSenderEntityId === undefined ? {} : { senderEntityId: scalarSenderEntityId }),
       ...(rawTurnInput.stakes === undefined ? {} : { stakes: rawTurnInput.stakes }),
       sessionId,
-      ...(rawTurnInput.globalTurnCounter === undefined
-        ? {}
-        : { globalTurnCounter: rawTurnInput.globalTurnCounter }),
+      globalTurnCounter: input.globalTurnCounter,
       ...(rawTurnInput.origin === undefined ? {} : { origin: rawTurnInput.origin }),
       ...(rawTurnInput.autonomyTrigger === undefined
         ? {}

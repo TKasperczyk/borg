@@ -87,7 +87,7 @@ export type TurnPhaseInput = {
   senderEntityId?: EntityId;
   stakes?: TurnStakes;
   sessionId?: SessionId;
-  globalTurnCounter?: number;
+  globalTurnCounter: number;
   origin?: TurnOrigin;
   autonomyTrigger?: AutonomyTriggerContext | null;
 };
@@ -237,7 +237,7 @@ export type TurnPhaseCoordinatorOptions = {
 
 export type RunTurnPhasesInput = {
   input: TurnPhaseCoordinatorInput;
-  globalTurnCounter?: number;
+  globalTurnCounter: number;
   sessionId: SessionId;
   turnId: string;
   streamWriter: StreamWriter;

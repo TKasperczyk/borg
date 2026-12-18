@@ -9,7 +9,6 @@ export {
 export {
   ACTION_ARCHIVE_ACTIVE_STATES,
   classifyActionArchiveCandidate,
-  isParticipantOwnedAction,
   lastReferencedActionLifecycleTurn,
   type ActionArchiveCandidateClassification,
   type ActionArchiveSkipReason,

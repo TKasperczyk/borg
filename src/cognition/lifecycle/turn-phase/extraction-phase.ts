@@ -254,7 +254,7 @@ export async function runExtractionPhase(input: {
         participantEntityIds: input.participantRoster?.participants.map(
           (participant) => participant.entity_id,
         ),
-        turnCounter: input.turnInput.globalTurnCounter ?? input.workingMemory.turn_counter,
+        turnCounter: input.turnInput.globalTurnCounter,
         frameAnomaly: input.currentTurnFrameAnomaly,
         frameAnomalyDisposition: input.frameAnomalyDisposition,
       }),

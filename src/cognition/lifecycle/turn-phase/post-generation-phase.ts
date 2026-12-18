@@ -102,10 +102,6 @@ function currentTurnSharedStateEntries(input: {
   );
 }
 
-function actionLifecycleTurnCounter(input: TurnPhaseInput, workingMemory: WorkingMemory): number {
-  return input.globalTurnCounter ?? workingMemory.turn_counter;
-}
-
 function actionArchiveAfterInactiveTurns(options: TurnPhaseCoordinatorOptions): number {
   return (
     options.config.cognition.actionLifecycle.archiveStaleAfterInactiveTurns ??
@@ -406,9 +402,7 @@ async function compilePostResponseSharedState(input: {
     currentUserMessage: input.turnInput.userMessage,
     ...(currentUserEntry === undefined ? {} : { currentUserEntry }),
     ...(currentUserEntries === undefined ? {} : { currentUserEntries }),
-    ...(input.turnInput.globalTurnCounter === undefined
-      ? {}
-      : { globalTurnCounter: input.turnInput.globalTurnCounter }),
+    globalTurnCounter: input.turnInput.globalTurnCounter,
     workingMemory: input.workingMemory,
     applicableCommitments: input.retrievalPhase.applicableCommitments ?? [],
     retrievedEvidence: input.retrievalPhase.retrieval.evidence ?? [],
@@ -464,15 +458,7 @@ function archiveInactiveParticipantActions(input: {
   audienceEntityId: EntityId | null;
   turnInput: TurnPhaseInput;
 }): void {
-  const lifecycleTurn = input.turnInput.globalTurnCounter;
-  if (lifecycleTurn === undefined) {
-    return;
-  }
-
   const { actionRepository, tracer } = input.options;
-  actionRepository.recordActionArchiveConversationTurn(lifecycleTurn, input.audienceEntityId);
-  const countInactiveTurns =
-    actionRepository.countActionArchiveInactiveTurns.bind(actionRepository);
   const archiveAfterTurns = actionArchiveAfterInactiveTurns(input.options);
   const skippedByReason: Record<string, number> = {};
   let scannedCount = 0;
@@ -481,58 +467,67 @@ function archiveInactiveParticipantActions(input: {
   let oldestInactiveTurns = 0;
   let oldestEligibleInactiveTurns = 0;
 
-  // Only this audience gained a turn, so only its rows can reach the threshold here.
-  for (const action of actionRepository.scanActionArchiveCandidates(input.audienceEntityId)) {
-    scannedCount += 1;
-    const classification = classifyActionArchiveCandidate(action, {
-      countInactiveTurns,
-      archiveAfterTurns,
-    });
-
-    if (classification.status === "skipped") {
-      incrementSkippedReason(skippedByReason, classification.reason);
-      if (classification.inactiveTurns !== undefined) {
-        oldestInactiveTurns = Math.max(oldestInactiveTurns, classification.inactiveTurns);
-      }
-      continue;
-    }
-
-    const inactiveTurns = classification.inactiveTurns;
-    oldestInactiveTurns = Math.max(oldestInactiveTurns, inactiveTurns);
-    oldestEligibleInactiveTurns = Math.max(oldestEligibleInactiveTurns, inactiveTurns);
-    eligibleCount += 1;
-
-    const result = archiveStaleAction({
-      actionId: action.id,
-      repository: actionRepository,
-      nowMs: input.options.clock.now(),
-      tracer,
-      turnId: input.turnId,
-      traceSource: "post_generation_inactivity_scan",
-    });
-
-    if (result.status === "success") {
-      archivedCount += 1;
-      if (tracer.enabled) {
-        tracer.emit("action_archive.completed", {
-          turnId: input.turnId,
-          session_id: input.sessionId,
-          action_id: action.id,
-          audience_entity_id: action.audience_entity_id,
-          source: "post_generation_inactivity_scan",
-          inactive_turns: inactiveTurns,
-          last_referenced_turn_counter: action.last_referenced_turn_counter,
-          last_referenced_turn_global: action.last_referenced_turn_global ?? null,
-          archive_after_turns: archiveAfterTurns,
-        });
-      }
-      continue;
-    }
-
-    incrementSkippedReason(
-      skippedByReason,
-      result.status === "conflict" ? "archive_conflict" : `archive_no_op_${result.reason}`,
+  if (input.turnInput.origin !== "autonomous") {
+    actionRepository.recordActionArchiveConversationTurn(
+      input.turnInput.globalTurnCounter,
+      input.audienceEntityId,
     );
+    const countInactiveTurns =
+      actionRepository.countActionArchiveInactiveTurns.bind(actionRepository);
+
+    // Only this audience gained a turn, so only its rows can reach the threshold here.
+    for (const action of actionRepository.scanActionArchiveCandidates(input.audienceEntityId)) {
+      scannedCount += 1;
+      const classification = classifyActionArchiveCandidate(action, {
+        countInactiveTurns,
+        archiveAfterTurns,
+      });
+
+      if (classification.status === "skipped") {
+        incrementSkippedReason(skippedByReason, classification.reason);
+        if (classification.inactiveTurns !== undefined) {
+          oldestInactiveTurns = Math.max(oldestInactiveTurns, classification.inactiveTurns);
+        }
+        continue;
+      }
+
+      const inactiveTurns = classification.inactiveTurns;
+      oldestInactiveTurns = Math.max(oldestInactiveTurns, inactiveTurns);
+      oldestEligibleInactiveTurns = Math.max(oldestEligibleInactiveTurns, inactiveTurns);
+      eligibleCount += 1;
+
+      const result = archiveStaleAction({
+        actionId: action.id,
+        repository: actionRepository,
+        nowMs: input.options.clock.now(),
+        tracer,
+        turnId: input.turnId,
+        traceSource: "post_generation_inactivity_scan",
+      });
+
+      if (result.status === "success") {
+        archivedCount += 1;
+        if (tracer.enabled) {
+          tracer.emit("action_archive.completed", {
+            turnId: input.turnId,
+            session_id: input.sessionId,
+            action_id: action.id,
+            audience_entity_id: action.audience_entity_id,
+            source: "post_generation_inactivity_scan",
+            inactive_turns: inactiveTurns,
+            last_referenced_turn_counter: action.last_referenced_turn_counter,
+            last_referenced_turn_global: action.last_referenced_turn_global ?? null,
+            archive_after_turns: archiveAfterTurns,
+          });
+        }
+        continue;
+      }
+
+      incrementSkippedReason(
+        skippedByReason,
+        result.status === "conflict" ? "archive_conflict" : `archive_no_op_${result.reason}`,
+      );
+    }
   }
 
   if (tracer.enabled) {
@@ -605,7 +600,7 @@ export async function runPostGenerationPhase(input: {
     ...input.workingMemory,
     updated_at: input.options.clock.now(),
   };
-  const lifecycleTurnCounter = actionLifecycleTurnCounter(input.turnInput, input.workingMemory);
+  const lifecycleTurnCounter = input.turnInput.globalTurnCounter;
   const actionCoordinatorResult = await input.options.turnActionCoordinator.run({
     llmClient: input.llmClient,
     turnId: input.turnId,

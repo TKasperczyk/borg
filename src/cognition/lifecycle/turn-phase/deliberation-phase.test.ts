@@ -111,6 +111,7 @@ function makeInput(origin: "user" | "autonomous", setStopState: ReturnType<typeo
     turnId: "turn_1",
     turnInput: {
       userMessage: "reflect",
+      globalTurnCounter: 1,
       origin,
       autonomyTrigger: null,
     },

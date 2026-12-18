@@ -32,10 +32,24 @@ import {
 } from "../../../util/ids.js";
 import { StreamReader, StreamWriter, type StreamResponseTo } from "../../../stream/index.js";
 import { SHARED_STATE_TOOL_NAME } from "../../shared-state/constants.js";
-import type { PerceptionResult } from "../../types.js";
+import type { PerceptionResult, TurnOrigin } from "../../types.js";
 import { compileSharedStateArtifactForEvidenceLedgerResult } from "./retrieval-phase.js";
 import { runPostGenerationPhase } from "./post-generation-phase.js";
 import type { TurnPhaseCoordinatorOptions } from "./types.js";
+
+const TEST_GLOBAL_TURN = 1;
+const ARCHIVE_SCAN_COMPLETED = "action_archive_scan.completed";
+const EMPTY_ARCHIVE_SCAN = {
+  event: ARCHIVE_SCAN_COMPLETED,
+  data: {
+    scanned_count: 0,
+    eligible_count: 0,
+    archived_count: 0,
+    oldest_inactive_turns: 0,
+    oldest_eligible_inactive_turns: 0,
+    skipped_by_reason: {},
+  },
+};
 
 function makeAction(overrides: Partial<ActionRecord> = {}): ActionRecord {
   const nowMs = overrides.created_at ?? 1_000;
@@ -207,6 +221,7 @@ describe("runPostGenerationPhase", () => {
         userMessage: "",
         audience: "self",
         origin: "autonomous",
+        globalTurnCounter: TEST_GLOBAL_TURN,
       },
       streamWriter: writer,
       lifecycleTracker: {
@@ -832,6 +847,7 @@ describe("runPostGenerationPhase", () => {
       turnInput: {
         userMessage: "Directed outbound instruction",
         origin: "directed_outbound",
+        globalTurnCounter: TEST_GLOBAL_TURN,
       },
       streamWriter: writer,
       lifecycleTracker: {
@@ -963,7 +979,7 @@ describe("runPostGenerationPhase", () => {
       sessionSourceType: null,
       sessionAudienceRole: "participant" as const,
       turnId,
-      turnInput: { userMessage: "Caught-up batch" },
+      turnInput: { userMessage: "Caught-up batch", globalTurnCounter: TEST_GLOBAL_TURN },
       streamWriter: { append: vi.fn(async () => agentEntry) } as never,
       lifecycleTracker: {
         trackCreatedActionIds: vi.fn(),
@@ -1090,6 +1106,7 @@ describe("runPostGenerationPhase", () => {
     const runArchiveTurn = (
       globalTurnCounter: number,
       audienceEntityId: EntityId | null,
+      origin: TurnOrigin = "user",
       turnSessionId = sessionId,
     ) =>
       runPostGenerationPhase({
@@ -1151,6 +1168,7 @@ describe("runPostGenerationPhase", () => {
         turnInput: {
           userMessage: "Observation turn",
           globalTurnCounter,
+          origin,
         },
         streamWriter: {} as never,
         lifecycleTracker: {
@@ -1188,7 +1206,7 @@ describe("runPostGenerationPhase", () => {
           proceduralContext: null,
           evidenceLedgerContext: { ledger: null },
         } as never,
-        origin: audienceEntityId === null ? "autonomous" : "user",
+        origin,
         autonomyTrigger: undefined,
         closureLoopCurrentUserAct: null,
         audienceEntityId,
@@ -1197,7 +1215,7 @@ describe("runPostGenerationPhase", () => {
         socialInteractionEntityId: null,
         pendingSocialAttribution: null,
         suppressionSet: null as never,
-        isUserTurn: audienceEntityId !== null,
+        isUserTurn: origin === "user",
         currentTurnFrameAnomaly: null,
       });
 
@@ -1210,7 +1228,7 @@ describe("runPostGenerationPhase", () => {
     let turn = referenceTurn;
     for (let index = 0; index <= archiveAfterTurns; index += 1) {
       await runArchiveTurn(++turn, otherAudienceId);
-      await runArchiveTurn(++turn, null);
+      await runArchiveTurn(++turn, null, "autonomous");
     }
     expect(events.filter(({ event }) => event === "action_archive.completed")).toEqual([]);
 
@@ -1221,12 +1239,21 @@ describe("runPostGenerationPhase", () => {
       }
     }
     expect(events.at(-1)).toMatchObject({
-      event: "action_archive_scan.completed",
+      event: ARCHIVE_SCAN_COMPLETED,
       data: { eligible_count: 0, oldest_inactive_turns: archiveAfterTurns - 1 },
     });
 
+    await runArchiveTurn(++turn, audienceId, "autonomous");
+    expect(events.at(-1)).toMatchObject(EMPTY_ARCHIVE_SCAN);
+    expect(actionRepository.countActionArchiveInactiveTurns(audienceId, referenceTurn)).toBe(
+      archiveAfterTurns - 1,
+    );
+    for (const action of promises) {
+      expect(actionRepository.get(action.id)?.state).toBe(action.state);
+    }
+
     const rotatedSessionId = createSessionId();
-    await runArchiveTurn(++turn, audienceId, rotatedSessionId);
+    await runArchiveTurn(++turn, audienceId, "user", rotatedSessionId);
 
     for (const action of promises) {
       expect(actionRepository.get(action.id)).toMatchObject({
@@ -1253,7 +1280,7 @@ describe("runPostGenerationPhase", () => {
       expect(actionRepository.get(action.id)?.state).toBe(action.state);
     }
     expect(events.at(-1)).toMatchObject({
-      event: "action_archive_scan.completed",
+      event: ARCHIVE_SCAN_COMPLETED,
       data: {
         scanned_count: skippedGroupCount + 4,
         eligible_count: promises.length,
@@ -1269,7 +1296,7 @@ describe("runPostGenerationPhase", () => {
     });
   });
 
-  it("runs the action archive scan on suppressed no-output turns", async () => {
+  it("ages null-audience rows on suppressed user turns and skips autonomous wakes", async () => {
     const db = openDatabase(":memory:", { migrations: actionMigrations });
     cleanup.push(() => db.close());
     const sessionId = createSessionId();
@@ -1278,7 +1305,7 @@ describe("runPostGenerationPhase", () => {
     const referenceTurn = 1;
     const archiveAfterTurns =
       DEFAULT_CONFIG.cognition.actionLifecycle.archiveStaleAfterInactiveTurns;
-    const archiveTurn = referenceTurn + archiveAfterTurns;
+    const wakeTurn = referenceTurn + archiveAfterTurns;
     const staleParticipantAction = makeAction({
       actor: participantId,
       state: "committed_to_do",
@@ -1286,7 +1313,7 @@ describe("runPostGenerationPhase", () => {
     });
     const actionRepository = new ActionRepository({ db });
     actionRepository.add(staleParticipantAction);
-    for (let turn = referenceTurn + 1; turn < archiveTurn; turn += 1) {
+    for (let turn = referenceTurn + 1; turn < wakeTurn; turn += 1) {
       actionRepository.recordActionArchiveConversationTurn(turn, null);
     }
     const workingMemory = {
@@ -1305,121 +1332,133 @@ describe("runPostGenerationPhase", () => {
     };
     const appendSuppressionMarker = vi.fn(async () => suppressedEntry);
 
-    const result = await runPostGenerationPhase({
-      options: {
-        config: DEFAULT_CONFIG,
-        clock: { now: () => archiveAt },
-        actionRepository,
-        tracer: {
-          enabled: true,
-          includePayloads: true,
-          emit: (event: string, data: Record<string, unknown>) => events.push({ event, data }),
-        },
-        turnActionCoordinator: {
-          run: vi.fn(async () => ({
-            actionResult: {
-              response: "",
-              tool_calls: [],
-              intents: [],
-              workingMemory,
-              pending_action_merge_count: 0,
-            },
-            actionEmission: {
-              kind: "suppressed",
-              reason: "finalizer_no_output",
-              no_output_categories: ["closure", "with_open_question"],
-              primary_no_output_reason: "closure",
-              structural_no_output_flags: ["with_open_question", "open_question_rendered"],
-              undelivered_draft: undeliveredDraft,
-            },
-            deliberation: {
-              path: "system_1",
-              thoughts: [],
-              usage: {
-                input_tokens: 0,
-                output_tokens: 0,
-                stop_reason: "suppressed",
+    const runSuppressedTurn = (globalTurnCounter: number, origin: TurnOrigin) =>
+      runPostGenerationPhase({
+        options: {
+          config: DEFAULT_CONFIG,
+          clock: { now: () => archiveAt },
+          actionRepository,
+          tracer: {
+            enabled: true,
+            includePayloads: true,
+            emit: (event: string, data: Record<string, unknown>) => events.push({ event, data }),
+          },
+          turnActionCoordinator: {
+            run: vi.fn(async () => ({
+              actionResult: {
+                response: "",
+                tool_calls: [],
+                intents: [],
+                workingMemory,
+                pending_action_merge_count: 0,
               },
-              retrievedEpisodes: [],
-              referencedEpisodeIds: [],
-            },
-          })),
+              actionEmission: {
+                kind: "suppressed",
+                reason: "finalizer_no_output",
+                no_output_categories: ["closure", "with_open_question"],
+                primary_no_output_reason: "closure",
+                structural_no_output_flags: ["with_open_question", "open_question_rendered"],
+                undelivered_draft: undeliveredDraft,
+              },
+              deliberation: {
+                path: "system_1",
+                thoughts: [],
+                usage: {
+                  input_tokens: 0,
+                  output_tokens: 0,
+                  stop_reason: "suppressed",
+                },
+                retrievedEpisodes: [],
+                referencedEpisodeIds: [],
+              },
+            })),
+          },
+          discourseStateService: {
+            appendSuppressionMarker,
+            applySuppressedEmissionState: vi.fn(({ workingMemory: memory }) => memory),
+          },
+          workingMemoryStore: {
+            save: vi.fn(),
+          },
+          correctivePreferenceTurnService: {
+            persistCommitment: vi.fn(async () => undefined),
+          },
+          streamIngestionCoordinator: undefined,
+        } as never,
+        appendHookFailureEvent: vi.fn(async () => undefined),
+        llmClient: new FakeLLMClient({ responses: [] }),
+        sessionId,
+        sessionSourceType: null,
+        sessionAudienceRole: "participant" as const,
+        turnId: "turn_post_generation_suppressed_archive",
+        turnInput: {
+          userMessage: "No output needed",
+          globalTurnCounter,
+          origin,
         },
-        discourseStateService: {
-          appendSuppressionMarker,
-          applySuppressedEmissionState: vi.fn(({ workingMemory: memory }) => memory),
-        },
-        workingMemoryStore: {
-          save: vi.fn(),
-        },
-        correctivePreferenceTurnService: {
-          persistCommitment: vi.fn(async () => undefined),
-        },
-        streamIngestionCoordinator: undefined,
-      } as never,
-      appendHookFailureEvent: vi.fn(async () => undefined),
-      llmClient: new FakeLLMClient({ responses: [] }),
-      sessionId,
-      sessionSourceType: null,
-      sessionAudienceRole: "participant" as const,
-      turnId: "turn_post_generation_suppressed_archive",
-      turnInput: {
-        userMessage: "No output needed",
-        globalTurnCounter: archiveTurn,
-      },
-      streamWriter: {} as never,
-      lifecycleTracker: {
-        trackCreatedActionIds: vi.fn(),
-        trackPendingActionMerges: vi.fn(),
-        trackReflectionEffects: vi.fn(),
-      } as never,
-      cognitionInput: "No output needed",
-      perception: {
-        mode: "conversational",
-        entities: [],
-      } as never,
-      workingMemory,
-      workingMood: null as never,
-      persistedPerceptionEntry: null as never,
-      persistedUserEntryId: createStreamEntryId(),
-      correctiveCommitment: null,
-      correctiveCommitmentSupersession: null,
-      correctiveCommitmentRetirement: null,
-      deliberation: {
-        path: "system1",
-        thoughts: [],
-        usage: {
-          input_tokens: 0,
-          output_tokens: 0,
-          stop_reason: "suppressed",
-        },
-        retrievedEpisodes: [],
-        referencedEpisodeIds: [],
-      } as never,
-      retrievalPhase: {
-        applicableCommitments: [],
-        actionApplicableCommitments: [],
-        retrievedEpisodes: [],
-        selfSnapshot: null,
-        retrieval: { confidence: 1 },
-        executiveFocusWithStep: null,
-        selectedSkill: null,
-        proceduralContext: null,
-        evidenceLedgerContext: { ledger: null },
-      } as never,
-      origin: "user",
-      autonomyTrigger: undefined,
-      closureLoopCurrentUserAct: null,
-      audienceEntityId: null,
-      audienceIsGroup: false,
-      senderEntityId: participantId,
-      socialInteractionEntityId: null,
-      pendingSocialAttribution: null,
-      suppressionSet: null as never,
-      isUserTurn: true,
-      currentTurnFrameAnomaly: null,
-    });
+        streamWriter: {} as never,
+        lifecycleTracker: {
+          trackCreatedActionIds: vi.fn(),
+          trackPendingActionMerges: vi.fn(),
+          trackReflectionEffects: vi.fn(),
+        } as never,
+        cognitionInput: "No output needed",
+        perception: {
+          mode: "conversational",
+          entities: [],
+        } as never,
+        workingMemory,
+        workingMood: null as never,
+        persistedPerceptionEntry: null as never,
+        persistedUserEntryId: createStreamEntryId(),
+        correctiveCommitment: null,
+        correctiveCommitmentSupersession: null,
+        correctiveCommitmentRetirement: null,
+        deliberation: {
+          path: "system1",
+          thoughts: [],
+          usage: {
+            input_tokens: 0,
+            output_tokens: 0,
+            stop_reason: "suppressed",
+          },
+          retrievedEpisodes: [],
+          referencedEpisodeIds: [],
+        } as never,
+        retrievalPhase: {
+          applicableCommitments: [],
+          actionApplicableCommitments: [],
+          retrievedEpisodes: [],
+          selfSnapshot: null,
+          retrieval: { confidence: 1 },
+          executiveFocusWithStep: null,
+          selectedSkill: null,
+          proceduralContext: null,
+          evidenceLedgerContext: { ledger: null },
+        } as never,
+        origin,
+        autonomyTrigger: undefined,
+        closureLoopCurrentUserAct: null,
+        audienceEntityId: null,
+        audienceIsGroup: false,
+        senderEntityId: participantId,
+        socialInteractionEntityId: null,
+        pendingSocialAttribution: null,
+        suppressionSet: null as never,
+        isUserTurn: origin === "user",
+        currentTurnFrameAnomaly: null,
+      });
 
+    await runSuppressedTurn(wakeTurn, "autonomous");
+    expect(events.at(-1)).toMatchObject(EMPTY_ARCHIVE_SCAN);
+    expect(actionRepository.countActionArchiveInactiveTurns(null, referenceTurn)).toBe(
+      archiveAfterTurns - 1,
+    );
+    expect(actionRepository.get(staleParticipantAction.id)?.state).toBe(
+      staleParticipantAction.state,
+    );
+
+    const result = await runSuppressedTurn(wakeTurn + 1, "user");
     expect(actionRepository.get(staleParticipantAction.id)).toMatchObject({
       state: "archived",
       archived_at: archiveAt,
@@ -1433,7 +1472,7 @@ describe("runPostGenerationPhase", () => {
       }),
     });
     expect(events).toContainEqual({
-      event: "action_archive_scan.completed",
+      event: ARCHIVE_SCAN_COMPLETED,
       data: expect.objectContaining({
         scanned_count: 1,
         eligible_count: 1,
@@ -1479,6 +1518,7 @@ describe("runPostGenerationPhase outbound activity gate", () => {
     const senderId = createEntityId();
     const turnId = "turn_outbound_activity_gate";
     const workingMemory = createWorkingMemory(sessionId, 2_000);
+    const actionRepository = makeEmptyActionRepository();
     const record = vi.fn();
     const agentEntry = {
       id: createStreamEntryId(),
@@ -1515,7 +1555,7 @@ describe("runPostGenerationPhase outbound activity gate", () => {
           },
         },
         clock: { now: () => 10_000 },
-        actionRepository: makeEmptyActionRepository(),
+        actionRepository,
         tracer: { enabled: false, includePayloads: false, emit: vi.fn() },
         activityRepository: { record },
         sessionsRepository: { get: () => targetSession },
@@ -1558,7 +1598,11 @@ describe("runPostGenerationPhase outbound activity gate", () => {
       sessionSourceType: null,
       sessionAudienceRole: "participant" as const,
       turnId,
-      turnInput: { userMessage: "Directed outbound instruction", origin: "directed_outbound" },
+      turnInput: {
+        userMessage: "Directed outbound instruction",
+        origin: "directed_outbound",
+        globalTurnCounter: TEST_GLOBAL_TURN,
+      },
       streamWriter: { append: vi.fn(async () => agentEntry) } as never,
       lifecycleTracker: {
         trackCreatedActionIds: vi.fn(),
@@ -1605,6 +1649,10 @@ describe("runPostGenerationPhase outbound activity gate", () => {
       currentTurnFrameAnomaly: null,
     });
 
+    expect(actionRepository.recordActionArchiveConversationTurn).toHaveBeenCalledExactlyOnceWith(
+      TEST_GLOBAL_TURN,
+      audienceId,
+    );
     return { record, deliver };
   }
 
@@ -1751,7 +1799,7 @@ describe("runPostGenerationPhase regeneration record", () => {
       sessionSourceType: null,
       sessionAudienceRole: "participant" as const,
       turnId,
-      turnInput: { userMessage: "Instruction", origin },
+      turnInput: { userMessage: "Instruction", origin, globalTurnCounter: TEST_GLOBAL_TURN },
       streamWriter: { append: vi.fn(async () => agentEntry) } as never,
       lifecycleTracker: {
         trackCreatedActionIds,

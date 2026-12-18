@@ -10,7 +10,6 @@ export const ACTION_ARCHIVE_ACTIVE_STATES: readonly ActionState[] = [
 export type ActionArchiveSkipReason =
   | "borg_owned"
   | "group_owned"
-  | "non_participant_owned"
   | "missing_reference_turn"
   | "below_inactive_threshold";
 
@@ -24,12 +23,6 @@ export type ActionArchiveCandidateClassification =
       reason: ActionArchiveSkipReason;
       inactiveTurns?: number;
     };
-
-export function isParticipantOwnedAction(
-  action: Pick<ActionRecord, "actor" | "audience_entity_id">,
-): boolean {
-  return action.actor === "user" || action.actor !== action.audience_entity_id;
-}
 
 export function lastReferencedActionLifecycleTurn(
   action: Pick<ActionRecord, "last_referenced_turn_counter" | "last_referenced_turn_global">,
@@ -50,10 +43,6 @@ export function classifyActionArchiveCandidate(
 
   if (action.actor !== "user" && action.actor === action.audience_entity_id) {
     return { status: "skipped", reason: "group_owned" };
-  }
-
-  if (!isParticipantOwnedAction(action)) {
-    return { status: "skipped", reason: "non_participant_owned" };
   }
 
   const lastReferencedTurn = action.last_referenced_turn_global ?? null;

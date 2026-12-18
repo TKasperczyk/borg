@@ -36,6 +36,7 @@ import { SESSION_REENTRY_CONTINUITY_TAG } from "./session-reentry-continuity.js"
 import type { PerceptionResult } from "./types.js";
 
 const tempDirs: string[] = [];
+const TEST_GLOBAL_TURN = 1;
 
 afterEach(() => {
   while (tempDirs.length > 0) {
@@ -277,6 +278,7 @@ async function runRetrievalFixture(input: {
     turnId: "turn-session-reentry-continuity",
     turnInput: {
       userMessage,
+      globalTurnCounter: TEST_GLOBAL_TURN,
       audience: "incident-team",
       origin: "user",
     },
@@ -395,6 +397,7 @@ async function runDeliberationFixture(input: {
     turnId: "turn-session-reentry-continuity",
     turnInput: {
       userMessage: String(input.currentUserEntry.content),
+      globalTurnCounter: TEST_GLOBAL_TURN,
       audience: "incident-team",
       origin: "user",
       stakes: "high",

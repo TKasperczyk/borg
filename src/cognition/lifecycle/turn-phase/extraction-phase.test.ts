@@ -18,6 +18,8 @@ import { TurnActionStateService } from "../../actions/turn-action-state-service.
 
 import { runExtractionPhase } from "./extraction-phase.js";
 
+const TEST_GLOBAL_TURN = 1;
+
 function firstMockCallInput(mock: { mock: { calls: unknown[][] } }): unknown {
   return mock.mock.calls[0]?.[0];
 }
@@ -53,7 +55,7 @@ function baseExtractionPhaseInput(input: {
     llmClient: {} as never,
     turnId: "turn-speaker",
     sessionId: input.sessionId,
-    turnInput: { userMessage: "message", origin: "user" } as never,
+    turnInput: { userMessage: "message", origin: "user", globalTurnCounter: TEST_GLOBAL_TURN },
     isUserTurn: true,
     cognitionInput: "message",
     perception: {
@@ -207,6 +209,7 @@ describe("runExtractionPhase", () => {
       turnId: "turn-directed-outbound",
       sessionId,
       turnInput: {
+        globalTurnCounter: TEST_GLOBAL_TURN,
         userMessage: "Internal outbound composition instruction",
         origin: "directed_outbound",
       },
@@ -300,6 +303,7 @@ describe("runExtractionPhase", () => {
       turnId: "turn-multi-sender",
       sessionId,
       turnInput: {
+        globalTurnCounter: TEST_GLOBAL_TURN,
         userMessage: "<inbound_batch>...</inbound_batch>",
         origin: "user",
       },
@@ -594,6 +598,7 @@ describe("runExtractionPhase", () => {
       turnId: "turn-single-creator",
       sessionId,
       turnInput: {
+        globalTurnCounter: TEST_GLOBAL_TURN,
         userMessage: "<inbound_batch>...</inbound_batch>",
         origin: "user",
       },

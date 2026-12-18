@@ -60,6 +60,8 @@ import {
 } from "./retrieval-phase.js";
 import type { TurnPhaseCoordinatorOptions } from "./types.js";
 
+const TEST_GLOBAL_TURN = 1;
+
 function disclosurePolicy(overrides: Partial<DisclosurePolicy> = {}): DisclosurePolicy {
   return {
     content_scope: "public" as const,
@@ -200,6 +202,7 @@ function runMinimalRetrievalPhase(options: TurnPhaseCoordinatorOptions, turnId: 
     sessionId: DEFAULT_SESSION_ID,
     turnId,
     turnInput: {
+      globalTurnCounter: TEST_GLOBAL_TURN,
       userMessage: "Inspect the current mechanism state.",
       audience: "operator",
       origin: "user",
@@ -627,6 +630,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-self-operator-only-directive",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "",
           audience: "self",
           origin: "autonomous",
@@ -689,6 +693,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-user-origin-self-operator-only-directive",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "Can you see your private directives?",
           audience: "self",
           origin: "user",
@@ -736,6 +741,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-external-operator-only-directive",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "Hi",
           audience: "botarena",
           origin: "user",
@@ -828,6 +834,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-self-allow-list-activation-directive",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "",
           audience: "self",
           origin: "autonomous",
@@ -891,6 +898,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-external-allow-list-activation-directive",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "Hi",
           audience: "botarena",
           origin: "user",
@@ -967,6 +975,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-observed-event-present-participants",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "Hi",
           audience: "group",
           origin: "user",
@@ -1129,6 +1138,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-observed-event-embedding-degraded",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "What social pattern matters?",
           audience: "operator",
           origin: "user",
@@ -1363,6 +1373,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-autobiographical-recall",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "Status check.",
           audience: "operator",
           origin: "user",
@@ -2077,6 +2088,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-creator-directive-rendered",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "Hi",
           origin: "user",
         },
@@ -2302,6 +2314,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-mixed-sender-operator-only",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "mixed sender batch",
           origin: "user",
         },
@@ -2386,6 +2399,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-private-self-introspection",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "",
           audience: "self",
           origin: "autonomous",
@@ -2447,6 +2461,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-participant-introspection-closed",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "Hi",
           audience: "participant",
           origin: "user",
@@ -2513,6 +2528,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-operator-introspection",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "Status",
           audience: "operator",
           origin: "user",
@@ -2689,6 +2705,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-current-time-lived-experience-gap-gated",
         turnInput: {
+          globalTurnCounter: 2,
           userMessage: "Current same-session turn.",
           audience: "operator",
           origin: "user",
@@ -2773,6 +2790,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-autonomous-lived-experience-renders",
         turnInput: {
+          globalTurnCounter: 3,
           userMessage: "Autonomous wake.",
           audience: "operator",
           origin: "autonomous",
@@ -2928,6 +2946,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-current-time-entry-index",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "Current indexed turn.",
           audience: "operator",
           origin: "user",
@@ -3082,6 +3101,7 @@ describe("creator directive retrieval briefing", () => {
         sessionId: DEFAULT_SESSION_ID,
         turnId: "turn-current-time-aborted-fallback",
         turnInput: {
+          globalTurnCounter: TEST_GLOBAL_TURN,
           userMessage: "Current user message.",
           audience: "operator",
           origin: "user",
@@ -5218,6 +5238,7 @@ describe("runRetrievalPhase session re-entry continuity", () => {
       sessionId: DEFAULT_SESSION_ID,
       turnId: "turn-first-user-after-autonomous",
       turnInput: {
+        globalTurnCounter: 2,
         userMessage: "Start a decision log for the project.",
         audience: "project-team",
         origin: "user",
