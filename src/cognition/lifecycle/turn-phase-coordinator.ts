@@ -1165,6 +1165,7 @@ export class TurnPhaseCoordinator {
       return suppressFromClosureLoopPhase({
         turnId,
         sessionId,
+        audienceEntityId,
         turnInput,
         streamWriter,
         appendHookFailureEvent: appendHookFailure,
@@ -1249,6 +1250,7 @@ export class TurnPhaseCoordinator {
       return suppressFromGenerationGatePhase({
         turnId,
         sessionId,
+        audienceEntityId,
         turnInput,
         streamWriter,
         appendHookFailureEvent: appendHookFailure,

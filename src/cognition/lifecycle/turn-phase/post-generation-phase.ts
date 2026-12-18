@@ -35,8 +35,6 @@ import type { SharedStateEntry } from "../../../memory/shared-state/index.js";
 import type { OutboundDeliveryReceipt, OutboundDeliveryResult } from "../../../outbound/types.js";
 import type { SessionAudienceRole, SessionSourceType } from "../../../sessions/index.js";
 import {
-  ACTION_ARCHIVE_ACTIVE_STATES,
-  ACTION_ARCHIVE_SCAN_LIMIT,
   classifyActionArchiveCandidate,
   type ActionRecord,
 } from "../../../memory/actions/index.js";
@@ -74,15 +72,6 @@ const DEFAULT_ACTION_ARCHIVE_AFTER_INACTIVE_TURNS = 20;
 type MessageStopStateApplication = {
   provenance: DiscourseStopProvenance;
   reason: string;
-};
-
-type ActionArchiveScanResult = {
-  scannedCount: number;
-  eligibleCount: number;
-  archivedCount: number;
-  skippedByReason: Record<string, number>;
-  oldestInactiveTurns: number;
-  oldestEligibleInactiveTurns: number;
 };
 
 type PersistedMessageEmission = {
@@ -472,22 +461,31 @@ function archiveInactiveParticipantActions(input: {
   options: TurnPhaseCoordinatorOptions;
   turnId: string;
   sessionId: SessionId;
-  turnCounter: number;
-}): ActionArchiveScanResult {
-  const candidates = input.options.actionRepository.list({
-    states: ACTION_ARCHIVE_ACTIVE_STATES,
-    limit: ACTION_ARCHIVE_SCAN_LIMIT,
-  });
+  audienceEntityId: EntityId | null;
+  turnInput: TurnPhaseInput;
+}): void {
+  const lifecycleTurn = input.turnInput.globalTurnCounter;
+  if (lifecycleTurn === undefined) {
+    return;
+  }
+
+  const { actionRepository, tracer } = input.options;
+  actionRepository.recordActionArchiveConversationTurn(lifecycleTurn, input.audienceEntityId);
+  const countInactiveTurns =
+    actionRepository.countActionArchiveInactiveTurns.bind(actionRepository);
   const archiveAfterTurns = actionArchiveAfterInactiveTurns(input.options);
   const skippedByReason: Record<string, number> = {};
+  let scannedCount = 0;
   let eligibleCount = 0;
   let archivedCount = 0;
   let oldestInactiveTurns = 0;
   let oldestEligibleInactiveTurns = 0;
 
-  for (const action of candidates) {
+  // Only this audience gained a turn, so only its rows can reach the threshold here.
+  for (const action of actionRepository.scanActionArchiveCandidates(input.audienceEntityId)) {
+    scannedCount += 1;
     const classification = classifyActionArchiveCandidate(action, {
-      turnCounter: input.turnCounter,
+      countInactiveTurns,
       archiveAfterTurns,
     });
 
@@ -506,20 +504,21 @@ function archiveInactiveParticipantActions(input: {
 
     const result = archiveStaleAction({
       actionId: action.id,
-      repository: input.options.actionRepository,
+      repository: actionRepository,
       nowMs: input.options.clock.now(),
-      tracer: input.options.tracer,
+      tracer,
       turnId: input.turnId,
       traceSource: "post_generation_inactivity_scan",
     });
 
     if (result.status === "success") {
       archivedCount += 1;
-      if (input.options.tracer.enabled) {
-        input.options.tracer.emit("action_archive.completed", {
+      if (tracer.enabled) {
+        tracer.emit("action_archive.completed", {
           turnId: input.turnId,
           session_id: input.sessionId,
           action_id: action.id,
+          audience_entity_id: action.audience_entity_id,
           source: "post_generation_inactivity_scan",
           inactive_turns: inactiveTurns,
           last_referenced_turn_counter: action.last_referenced_turn_counter,
@@ -536,30 +535,19 @@ function archiveInactiveParticipantActions(input: {
     );
   }
 
-  const scanResult: ActionArchiveScanResult = {
-    scannedCount: candidates.length,
-    eligibleCount,
-    archivedCount,
-    skippedByReason,
-    oldestInactiveTurns,
-    oldestEligibleInactiveTurns,
-  };
-
-  if (input.options.tracer.enabled) {
-    input.options.tracer.emit("action_archive_scan.completed", {
+  if (tracer.enabled) {
+    tracer.emit("action_archive_scan.completed", {
       turnId: input.turnId,
       session_id: input.sessionId,
-      scanned_count: scanResult.scannedCount,
-      eligible_count: scanResult.eligibleCount,
-      archived_count: scanResult.archivedCount,
-      skipped_by_reason: scanResult.skippedByReason,
-      oldest_inactive_turns: scanResult.oldestInactiveTurns,
-      oldest_eligible_inactive_turns: scanResult.oldestEligibleInactiveTurns,
+      scanned_count: scannedCount,
+      eligible_count: eligibleCount,
+      archived_count: archivedCount,
+      skipped_by_reason: skippedByReason,
+      oldest_inactive_turns: oldestInactiveTurns,
+      oldest_eligible_inactive_turns: oldestEligibleInactiveTurns,
       archive_after_turns: archiveAfterTurns,
     });
   }
-
-  return scanResult;
 }
 
 export async function runPostGenerationPhase(input: {
@@ -779,6 +767,7 @@ export async function runPostGenerationPhase(input: {
       appendHookFailureEvent: input.appendHookFailureEvent,
       turnId: input.turnId,
       sessionId: input.sessionId,
+      audienceEntityId: input.audienceEntityId,
       turnInput: input.turnInput,
       actionResult,
       actionEmission,
@@ -1009,12 +998,7 @@ export async function runPostGenerationPhase(input: {
       });
     input.lifecycleTracker.trackCreatedActionIds(postTurnActionIds);
   }
-  archiveInactiveParticipantActions({
-    options: input.options,
-    turnId: input.turnId,
-    sessionId: input.sessionId,
-    turnCounter: lifecycleTurnCounter,
-  });
+  archiveInactiveParticipantActions(input);
   await persistCorrectiveCommitment({
     service: input.options.correctivePreferenceTurnService,
     streamWriter: input.streamWriter,
@@ -1060,8 +1044,8 @@ async function finalizeSuppressedTurn(input: {
   appendHookFailureEvent: AppendHookFailureEvent;
   turnId: string;
   sessionId: SessionId;
+  audienceEntityId: EntityId | null;
   turnInput: TurnPhaseInput;
-  archiveWorkingMemory: WorkingMemory;
   sourceUserEntryIds: readonly StreamEntryId[] | undefined;
   responseTo: StreamResponseTo | undefined;
   correctiveCommitment: CorrectiveCommitment;
@@ -1111,12 +1095,7 @@ async function finalizeSuppressedTurn(input: {
     retirement: input.correctiveCommitmentRetirement,
     appendHookFailureEvent: input.appendHookFailureEvent,
   });
-  archiveInactiveParticipantActions({
-    options: input.options,
-    turnId: input.turnId,
-    sessionId: input.sessionId,
-    turnCounter: actionLifecycleTurnCounter(input.turnInput, input.archiveWorkingMemory),
-  });
+  archiveInactiveParticipantActions(input);
   if (input.responseTo !== undefined) {
     startTerminalLiveIngestion({
       options: input.options,
@@ -1149,6 +1128,7 @@ export async function suppressFromClosureLoopPhase(input: {
   appendHookFailureEvent: AppendHookFailureEvent;
   turnId: string;
   sessionId: SessionId;
+  audienceEntityId: EntityId | null;
   turnInput: TurnPhaseInput;
   workingMemory: WorkingMemory;
   persistedUserEntryId?: StreamEntry["id"];
@@ -1227,7 +1207,7 @@ export async function suppressFromClosureLoopPhase(input: {
     turnId: input.turnId,
     sessionId: input.sessionId,
     turnInput: input.turnInput,
-    archiveWorkingMemory: input.workingMemory,
+    audienceEntityId: input.audienceEntityId,
     sourceUserEntryIds: input.sourceUserEntryIds,
     responseTo: input.responseTo,
     correctiveCommitment: input.correctiveCommitment,
@@ -1250,6 +1230,7 @@ export async function suppressFromGenerationGatePhase(input: {
   appendHookFailureEvent: AppendHookFailureEvent;
   turnId: string;
   sessionId: SessionId;
+  audienceEntityId: EntityId | null;
   turnInput: TurnPhaseInput;
   workingMemory: WorkingMemory;
   persistedUserEntryId?: StreamEntry["id"];
@@ -1327,7 +1308,7 @@ export async function suppressFromGenerationGatePhase(input: {
     turnId: input.turnId,
     sessionId: input.sessionId,
     turnInput: input.turnInput,
-    archiveWorkingMemory: input.workingMemory,
+    audienceEntityId: input.audienceEntityId,
     sourceUserEntryIds: input.sourceUserEntryIds,
     responseTo: input.responseTo,
     correctiveCommitment: input.correctiveCommitment,
@@ -1350,6 +1331,7 @@ async function suppressFromActionPhase(input: {
   appendHookFailureEvent: AppendHookFailureEvent;
   turnId: string;
   sessionId: SessionId;
+  audienceEntityId: EntityId | null;
   turnInput: TurnPhaseInput;
   actionResult: Awaited<ReturnType<TurnActionCoordinator["run"]>>["actionResult"];
   actionEmission: Extract<PendingTurnEmission, { kind: "suppressed" }>;
@@ -1438,12 +1420,7 @@ async function suppressFromActionPhase(input: {
     retirement: input.correctiveCommitmentRetirement,
     appendHookFailureEvent: input.appendHookFailureEvent,
   });
-  archiveInactiveParticipantActions({
-    options: input.options,
-    turnId: input.turnId,
-    sessionId: input.sessionId,
-    turnCounter: actionLifecycleTurnCounter(input.turnInput, input.actionResult.workingMemory),
-  });
+  archiveInactiveParticipantActions(input);
   if (input.responseTo !== undefined) {
     startTerminalLiveIngestion({
       options: input.options,

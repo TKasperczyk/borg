@@ -674,6 +674,7 @@ export type BorgActionDescriptionSimilarityPair = {
 export type BorgActionsFacade = {
   nextLifecycleTurnGlobal(): number;
   ensureLifecycleTurnGlobal(value: number): number;
+  countActionArchiveInactiveTurns(audienceEntityId: EntityId | null, afterTurn: number): number;
   waitForPendingEmbeddings(): Promise<void>;
   add(record: ActionRecord, options?: BorgActionAddOptions): void;
   update(id: ActionId, patch: ActionRecordPatch, options?: BorgActionUpdateOptions): void;

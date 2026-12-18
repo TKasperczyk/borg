@@ -541,8 +541,12 @@ describe("model-selected action identity", () => {
       last_referenced_turn_global: 30,
     });
     expect(actionActivityTier(referenced, nowMs)).toBe(0);
+    f.repository.recordActionArchiveConversationTurn(31, referenced.audience_entity_id);
     expect(
-      classifyActionArchiveCandidate(referenced, { turnCounter: 31, archiveAfterTurns: 10 }),
+      classifyActionArchiveCandidate(referenced, {
+        countInactiveTurns: f.repository.countActionArchiveInactiveTurns.bind(f.repository),
+        archiveAfterTurns: 10,
+      }),
     ).toEqual({
       status: "skipped",
       reason: "below_inactive_threshold",

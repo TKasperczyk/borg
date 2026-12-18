@@ -8,7 +8,6 @@ export {
 } from "./activity.js";
 export {
   ACTION_ARCHIVE_ACTIVE_STATES,
-  ACTION_ARCHIVE_SCAN_LIMIT,
   classifyActionArchiveCandidate,
   isParticipantOwnedAction,
   lastReferencedActionLifecycleTurn,

@@ -558,44 +558,6 @@ function fakeBorg(
   } as unknown as Borg;
 }
 
-function fakeBorgWithActions(actions: readonly ActionRecord[]): Borg {
-  const activeStates = new Set(["considering", "committed_to_do", "scheduled", "unknown"]);
-  const countByState = () => {
-    const counts = zeroCounts(ACTION_STATES);
-
-    for (const action of actions) {
-      counts[action.state] += 1;
-    }
-
-    return counts;
-  };
-
-  return {
-    ...fakeBorg(),
-    actions: {
-      count: () => actions.length,
-      countByState,
-      countCanonicalized: () => 0,
-      countActive: () => actions.filter((action) => activeStates.has(action.state)).length,
-      getCreationCountsBySource: () => ({
-        extractor: 0,
-        reflector: 0,
-        api: 0,
-        tool: 0,
-        unknown: 0,
-      }),
-      countCompletedSince: () => 0,
-      latestCompletedAt: () => null,
-      listCompletedIds: () => [],
-      list: (filter: { states?: readonly ActionRecord["state"][] } = {}) =>
-        actions.filter(
-          (action) => filter.states === undefined || filter.states.includes(action.state),
-        ),
-      findSimilarDescriptionPairs: async () => [],
-    },
-  } as unknown as Borg;
-}
-
 function createIdentityHarness(db: ReturnType<typeof openDatabase>, clock: ManualClock) {
   const identityEvents = new IdentityEventRepository({ db, clock });
   const valuesRepository = new ValuesRepository({
@@ -2392,6 +2354,7 @@ describe("MetricsCapture", () => {
       const borg = {
         ...fakeBorg(),
         actions: {
+          countActionArchiveInactiveTurns: () => 0,
           count: () => actions.length,
           countByState,
           countCanonicalized: () => 0,
@@ -2437,110 +2400,111 @@ describe("MetricsCapture", () => {
     },
   );
 
-  it("captures dormant/archive eligibility and inactive turn distributions", async () => {
+  it("uses conversation turns for both archive trace buckets and the open-action histogram", async () => {
     const dir = tempDir();
     const tracePath = join(dir, "trace.jsonl");
     const metricsPath = join(dir, "metrics.jsonl");
     const sessionId = createSessionId();
     const audience = createEntityId();
-    const actions = [
-      makeAction({
-        actor: "user",
-        audience_entity_id: audience,
-        state: "committed_to_do",
-        last_referenced_turn_counter: 40,
-      }),
-      makeAction({
-        actor: "user",
-        audience_entity_id: audience,
-        state: "committed_to_do",
-        last_referenced_turn_counter: 25,
-      }),
-      makeAction({
-        actor: "user",
-        audience_entity_id: audience,
-        state: "considering",
-        last_referenced_turn_counter: 21,
-      }),
-      makeAction({
-        actor: "borg",
-        audience_entity_id: audience,
-        state: "committed_to_do",
-        last_referenced_turn_counter: 20,
-      }),
-      makeAction({
-        actor: "user",
-        audience_entity_id: audience,
-        state: "scheduled",
-        scheduled_at: 1_000,
-        last_referenced_turn_counter: 10,
-      }),
-      makeAction({
-        actor: "user",
-        audience_entity_id: audience,
-        state: "committed_to_do",
-        last_referenced_turn_counter: 5,
-      }),
-      makeAction({
-        actor: "user",
-        audience_entity_id: audience,
-        state: "completed",
-        completed_at: 1_000,
-        last_referenced_turn_counter: 0,
-      }),
-      makeAction({
-        actor: "user",
-        audience_entity_id: audience,
-        state: "unknown",
-        last_referenced_turn_counter: null,
-      }),
-    ];
+    const otherAudience = createEntityId();
+    const turnAudiences = [audience, otherAudience, null];
+    const participant = { actor: "user" as const, audience_entity_id: audience };
+    const lifecycleTurn = 100;
+    const turnId = "turn-archive-visibility";
+    const archiveAfterTurns = 20;
+    const oldestInactiveTurns = 32;
+    const db = openDatabase(":memory:", { migrations: actionMigrations });
 
-    writeFileSync(
-      tracePath,
-      `${JSON.stringify({
-        event: "action_archive_scan.completed",
-        turnId: "turn-archive-visibility",
-        scanned_count: 6,
-        eligible_count: 2,
-        archived_count: 2,
-        skipped_by_reason: {
-          below_inactive_threshold: 3,
-          borg_owned: 1,
-        },
-        oldest_inactive_turns: 35,
-        oldest_eligible_inactive_turns: 35,
-        archive_after_turns: 20,
-      })}\n`,
-    );
+    try {
+      const actions = new ActionRepository({ db });
+      const borg = { ...fakeBorg(), actions } as unknown as Borg;
+      for (let turn = 1; turn <= lifecycleTurn; turn += 1) {
+        actions.recordActionArchiveConversationTurn(
+          turn,
+          turnAudiences[turn % turnAudiences.length]!,
+        );
+      }
+      const eligibleActions = [
+        makeAction({
+          ...participant,
+          state: "scheduled",
+          scheduled_at: 1_000,
+          last_referenced_turn_global: 24,
+        }),
+        makeAction({ ...participant, last_referenced_turn_global: 3 }),
+      ];
+      for (const action of [
+        ...eligibleActions,
+        makeAction({ ...participant, last_referenced_turn_global: 70 }),
+        makeAction({ ...participant, last_referenced_turn_global: 50 }),
+        makeAction({ ...participant, last_referenced_turn_global: 45 }),
+        makeAction({
+          actor: "borg",
+          audience_entity_id: audience,
+          last_referenced_turn_global: 20,
+        }),
+        makeAction({ audience_entity_id: audience, state: "completed", completed_at: 1_000 }),
+        makeAction({ audience_entity_id: audience, state: "unknown" }),
+      ]) {
+        actions.add(action);
+      }
 
-    const row = await new MetricsCapture(metricsPath, { tracePath }).capture(
-      fakeBorgWithActions(actions),
-      "turn-archive-visibility",
-      40,
-      {
-        sessionId,
-        sessionIds: [sessionId],
-        transportChatAttempts: 1,
-      },
-    );
+      const context = { sessionId, sessionIds: [sessionId], transportChatAttempts: 1 };
+      const beforeScan = await new MetricsCapture(metricsPath).capture(
+        borg,
+        turnId,
+        lifecycleTurn,
+        context,
+      );
+      const expectedArchiveBuckets = {
+        dormant_not_archive_eligible_count: 3,
+        dormant_archive_eligible_count: eligibleActions.length,
+        archive_archivable_count: eligibleActions.length,
+        archive_skipped_borg_owned: 1,
+        archive_skipped_due_date: 0,
+        archive_skipped_below_threshold: 3,
+        archive_skipped_other: 0,
+        archive_oldest_inactive_turns: oldestInactiveTurns,
+        archive_oldest_archivable_inactive_turns: oldestInactiveTurns,
+      };
+      expect(beforeScan).toMatchObject({
+        ...expectedArchiveBuckets,
+        archive_inactive_turn_distribution: { "0-15": 1, "15-20": 2, "20-30": 1, "30+": 1 },
+      });
 
-    expect(row.dormant_not_archive_eligible_count).toBe(3);
-    // Scheduled rows use the same inactive-turn threshold as commitments.
-    expect(row.dormant_archive_eligible_count).toBe(2);
-    expect(row.archive_archivable_count).toBe(2);
-    expect(row.archive_skipped_borg_owned).toBe(1);
-    expect(row.archive_skipped_due_date).toBe(0);
-    expect(row.archive_skipped_below_threshold).toBe(3);
-    expect(row.archive_skipped_other).toBe(0);
-    expect(row.archive_oldest_inactive_turns).toBe(35);
-    expect(row.archive_oldest_archivable_inactive_turns).toBe(35);
-    expect(row.archive_inactive_turn_distribution).toEqual({
-      "0-15": 1,
-      "15-20": 2,
-      "20-30": 0,
-      "30+": 2,
-    });
+      const archivedAt = 2_000;
+      for (const action of eligibleActions) {
+        actions.update(action.id, { state: "archived", archived_at: archivedAt });
+      }
+      writeFileSync(
+        tracePath,
+        `${JSON.stringify({
+          ts: archivedAt,
+          event: "action_archive_scan.completed",
+          turnId,
+          scanned_count: 6,
+          eligible_count: eligibleActions.length,
+          archived_count: eligibleActions.length,
+          skipped_by_reason: { below_inactive_threshold: 3, borg_owned: 1 },
+          oldest_inactive_turns: oldestInactiveTurns,
+          oldest_eligible_inactive_turns: oldestInactiveTurns,
+          archive_after_turns: archiveAfterTurns,
+        })}\n`,
+      );
+
+      const afterScan = await new MetricsCapture(metricsPath, { tracePath }).capture(
+        borg,
+        turnId,
+        lifecycleTurn,
+        context,
+      );
+      expect(afterScan).toMatchObject({
+        ...expectedArchiveBuckets,
+        archive_inactive_turn_distribution: { "0-15": 1, "15-20": 2, "20-30": 0, "30+": 0 },
+      });
+    } finally {
+      db.close();
+    }
   });
 
   it("counts goal-promotion salvage and initial-step downgrade traces", async () => {

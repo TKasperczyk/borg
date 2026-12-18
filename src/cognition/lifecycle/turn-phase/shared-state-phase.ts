@@ -49,7 +49,6 @@ import {
   type SessionId,
   type StreamEntryId,
 } from "../../../util/ids.js";
-import type { TurnPhaseCoordinatorOptions } from "./types.js";
 import {
   collectQuarantineRestorations,
   quarantinedUserEntrySourceIds,
@@ -263,7 +262,7 @@ function addCurrentAudienceActionCandidatesForCanonicalization(input: {
 }
 
 export function selectCurrentAudienceSharedStateActionCandidatesForCanonicalization(input: {
-  actionRepository: TurnPhaseCoordinatorOptions["actionRepository"];
+  actionRepository: Pick<ActionRepository, "list"> & Partial<Pick<ActionRepository, "countActive">>;
   audienceEntityId: EntityId | null;
   activeParticipants: readonly ActiveParticipant[] | undefined;
 }): {

@@ -11,10 +11,10 @@ import {
   TrainOfThoughtRepository,
   trainOfThoughtMigrations,
 } from "../../../memory/train-of-thought/index.js";
-import type {
-  ActionRecord,
-  ActionRecordListFilter,
-  ActionRecordPatch,
+import {
+  ActionRepository,
+  actionMigrations,
+  type ActionRecord,
 } from "../../../memory/actions/index.js";
 import { createWorkingMemory, WorkingMemoryStore } from "../../../memory/working/index.js";
 import { FakeLLMClient } from "../../../llm/test-support/fake-client.js";
@@ -71,29 +71,13 @@ function makeAction(overrides: Partial<ActionRecord> = {}): ActionRecord {
   };
 }
 
-function makeActionRepository(records: ActionRecord[]) {
+function makeEmptyActionRepository() {
   return {
-    list: vi.fn((filter: ActionRecordListFilter = {}) =>
-      records.filter((record) => {
-        if (filter.states !== undefined && !filter.states.includes(record.state)) {
-          return false;
-        }
-
-        return true;
-      }),
-    ),
-    get: vi.fn((id: ActionRecord["id"]) => records.find((record) => record.id === id) ?? null),
-    update: vi.fn((id: ActionRecord["id"], patch: ActionRecordPatch) => {
-      const index = records.findIndex((record) => record.id === id);
-      const current = records[index];
-
-      if (current === undefined) {
-        throw new Error(`Unknown action ${id}`);
-      }
-
-      records[index] = { ...current, ...patch };
-    }),
-    records,
+    list: vi.fn(() => []),
+    get: vi.fn(() => null),
+    recordActionArchiveConversationTurn: vi.fn(),
+    countActionArchiveInactiveTurns: vi.fn(() => 0),
+    scanActionArchiveCandidates: vi.fn(() => []),
   };
 }
 
@@ -126,7 +110,7 @@ describe("runPostGenerationPhase", () => {
     const selfEntityId = createEntityId();
     const retiredGoalId = createGoalId();
     const carriedText = "I should resume with the unresolved continuity question.";
-    const actionRepository = makeActionRepository([]);
+    const actionRepository = makeEmptyActionRepository();
     const runReflection = vi.fn(async () => ({ effects: { retiredGoalIds: [retiredGoalId] } }));
     const options = {
       config: {
@@ -418,7 +402,7 @@ describe("runPostGenerationPhase", () => {
         relationalSlotRepository: {
           list: () => [],
         },
-        actionRepository: makeActionRepository([]),
+        actionRepository: makeEmptyActionRepository(),
         goalsRepository: {
           list: () => [],
         },
@@ -786,7 +770,7 @@ describe("runPostGenerationPhase", () => {
               : null,
         },
         relationalSlotRepository: { list: () => [] },
-        actionRepository: makeActionRepository([]),
+        actionRepository: makeEmptyActionRepository(),
         goalsRepository: { list: () => [] },
         commitmentRepository: { list: () => [] },
         openQuestionsRepository: {
@@ -939,7 +923,7 @@ describe("runPostGenerationPhase", () => {
       options: {
         config: DEFAULT_CONFIG,
         clock: { now: () => 10_000 },
-        actionRepository: makeActionRepository([]),
+        actionRepository: makeEmptyActionRepository(),
         tracer: { enabled: false, includePayloads: false, emit: vi.fn() },
         chatResponseWatermarkCoordinator: { advanceThrough },
         streamIngestionCoordinator: { ingest },
@@ -1040,249 +1024,271 @@ describe("runPostGenerationPhase", () => {
     });
   });
 
-  it("archives only globally inactive participant actions during the post-generation scan", async () => {
+  it("archives on the own-conversation boundary even beyond a page of skipped rows", async () => {
+    const db = openDatabase(":memory:", { migrations: actionMigrations });
+    cleanup.push(() => db.close());
     const sessionId = createSessionId();
     const audienceId = createEntityId();
+    const otherAudienceId = createEntityId();
     const participantId = createEntityId();
-    const freshParticipantId = createEntityId();
-    const staleParticipantAction = makeAction({
-      actor: participantId,
-      audience_entity_id: null,
-      state: "committed_to_do",
+    const referenceTurn = 100;
+    const archiveAfterTurns =
+      DEFAULT_CONFIG.cognition.actionLifecycle.archiveStaleAfterInactiveTurns;
+    const archiveAt = 10_000;
+    const skippedGroupCount = 257;
+    const ids = Array.from({ length: skippedGroupCount + 2 }, () => createActionId()).sort();
+    const openAction = {
+      audience_entity_id: audienceId,
       last_referenced_turn_counter: 49,
-      last_referenced_turn_global: 4_775,
+      last_referenced_turn_global: referenceTurn - 2,
+    };
+    const staleParticipantAction = makeAction({
+      ...openAction,
+      id: ids[skippedGroupCount],
+      actor: participantId,
     });
     const scheduledParticipantAction = makeAction({
+      ...openAction,
+      id: ids[skippedGroupCount + 1],
       actor: participantId,
       state: "scheduled",
-      scheduled_at: 1_000,
-      last_referenced_turn_counter: 49,
-      last_referenced_turn_global: 4_775,
+      scheduled_at: archiveAt,
     });
-    const borgAction = makeAction({
-      actor: "borg",
-      last_referenced_turn_counter: 5,
-      last_referenced_turn_global: 4_755,
+    const borgAction = makeAction({ ...openAction, actor: "borg" });
+    const missingGlobalReferenceAction = makeAction({
+      ...openAction,
+      last_referenced_turn_global: null,
     });
-    const groupAction = makeAction({
-      actor: audienceId,
-      audience_entity_id: audienceId,
-      last_referenced_turn_counter: 5,
-      last_referenced_turn_global: 4_755,
-    });
-    const freshParticipantAction = makeAction({
-      actor: freshParticipantId,
-      last_referenced_turn_counter: 49,
-      last_referenced_turn_global: 4_799,
-    });
-    const unknownAction = makeAction({
-      actor: participantId,
-      state: "unknown",
-      committed_at: null,
-      unknown_at: 1_000,
-      last_referenced_turn_counter: 5,
-      last_referenced_turn_global: 4_755,
-    });
+    const unknownAction = makeAction({ ...openAction, state: "unknown", unknown_at: archiveAt });
     const terminalAction = makeAction({
-      actor: participantId,
+      ...openAction,
       state: "completed",
-      completed_at: 1_000,
-      committed_at: null,
-      last_referenced_turn_counter: 5,
-      last_referenced_turn_global: 4_755,
+      completed_at: archiveAt,
     });
-    const actionRepository = makeActionRepository([
-      staleParticipantAction,
-      scheduledParticipantAction,
+    const actionRepository = new ActionRepository({ db });
+    for (const id of ids.slice(0, skippedGroupCount)) {
+      actionRepository.add(
+        makeAction({ ...openAction, id, actor: audienceId, updated_at: archiveAt }),
+      );
+    }
+    const promises = [staleParticipantAction, scheduledParticipantAction];
+    for (const action of [
+      ...promises,
       borgAction,
-      groupAction,
-      freshParticipantAction,
+      missingGlobalReferenceAction,
       unknownAction,
       terminalAction,
-    ]);
+    ]) {
+      actionRepository.add(action);
+    }
     const workingMemory = {
       ...createWorkingMemory(sessionId, 1_000),
       turn_counter: 50,
     };
     const events: Array<{ event: string; data: Record<string, unknown> }> = [];
-    const observedEntry = {
-      id: createStreamEntryId(),
-      kind: "event",
-      turn_id: "turn_post_generation_archive",
-      content: "",
-    };
-
-    await runPostGenerationPhase({
-      options: {
-        config: DEFAULT_CONFIG,
-        clock: { now: () => 10_000 },
-        actionRepository,
-        tracer: {
-          enabled: true,
-          includePayloads: true,
-          emit: (event: string, data: Record<string, unknown>) => events.push({ event, data }),
-        },
-        turnActionCoordinator: {
-          run: vi.fn(async () => ({
-            actionResult: {
-              response: "",
-              tool_calls: [],
-              intents: [],
-              workingMemory,
-              pending_action_merge_count: 0,
-            },
-            actionEmission: {
-              kind: "observed",
-              reason: "no_response_needed",
-            },
-            deliberation: {
-              path: "system_1",
-              thoughts: [],
-              usage: {
-                input_tokens: 0,
-                output_tokens: 0,
-                stop_reason: null,
+    const observedEntry = { id: createStreamEntryId(), kind: "event", content: "" };
+    const runArchiveTurn = (
+      globalTurnCounter: number,
+      audienceEntityId: EntityId | null,
+      turnSessionId = sessionId,
+    ) =>
+      runPostGenerationPhase({
+        options: {
+          config: DEFAULT_CONFIG,
+          clock: { now: () => archiveAt },
+          actionRepository,
+          tracer: {
+            enabled: true,
+            includePayloads: true,
+            emit: (event: string, data: Record<string, unknown>) => events.push({ event, data }),
+          },
+          turnActionCoordinator: {
+            run: vi.fn(async () => ({
+              actionResult: {
+                response: "",
+                tool_calls: [],
+                intents: [],
+                workingMemory,
+                pending_action_merge_count: 0,
               },
-              retrievedEpisodes: [],
-              referencedEpisodeIds: [],
-            },
-          })),
+              actionEmission: {
+                kind: "observed",
+                reason: "no_response_needed",
+              },
+              deliberation: {
+                path: "system_1",
+                thoughts: [],
+                usage: {
+                  input_tokens: 0,
+                  output_tokens: 0,
+                  stop_reason: null,
+                },
+                retrievedEpisodes: [],
+                referencedEpisodeIds: [],
+              },
+            })),
+          },
+          discourseStateService: {
+            appendObservationMarker: vi.fn(async () => observedEntry),
+          },
+          turnReflectionCoordinator: {
+            run: vi.fn(async () => undefined),
+          },
+          turnActionStateService: {
+            closeBorgSelfPerformedActions: vi.fn(async () => []),
+          },
+          correctivePreferenceTurnService: {
+            persistCommitment: vi.fn(async () => undefined),
+          },
+          streamIngestionCoordinator: undefined,
+        } as never,
+        appendHookFailureEvent: vi.fn(async () => undefined),
+        llmClient: new FakeLLMClient({ responses: [] }),
+        sessionId: turnSessionId,
+        sessionSourceType: null,
+        sessionAudienceRole: "participant" as const,
+        turnId: `turn-archive-${globalTurnCounter}`,
+        turnInput: {
+          userMessage: "Observation turn",
+          globalTurnCounter,
         },
-        discourseStateService: {
-          appendObservationMarker: vi.fn(async () => observedEntry),
-        },
-        turnReflectionCoordinator: {
-          run: vi.fn(async () => undefined),
-        },
-        turnActionStateService: {
-          closeBorgSelfPerformedActions: vi.fn(async () => []),
-        },
-        correctivePreferenceTurnService: {
-          persistCommitment: vi.fn(async () => undefined),
-        },
-        streamIngestionCoordinator: undefined,
-      } as never,
-      appendHookFailureEvent: vi.fn(async () => undefined),
-      llmClient: new FakeLLMClient({ responses: [] }),
-      sessionId,
-      sessionSourceType: null,
-      sessionAudienceRole: "participant" as const,
-      turnId: "turn_post_generation_archive",
-      turnInput: {
-        userMessage: "Observation turn",
-        globalTurnCounter: 4_800,
-      },
-      streamWriter: {} as never,
-      lifecycleTracker: {
-        trackCreatedActionIds: vi.fn(),
-        trackPendingActionMerges: vi.fn(),
-        trackReflectionEffects: vi.fn(),
-      } as never,
-      cognitionInput: "Observation turn",
-      perception: {
-        mode: "conversational",
-        entities: [],
-      } as never,
-      workingMemory,
-      workingMood: null as never,
-      persistedPerceptionEntry: null as never,
-      persistedUserEntryId: createStreamEntryId(),
-      correctiveCommitment: null,
-      correctiveCommitmentSupersession: null,
-      correctiveCommitmentRetirement: null,
-      deliberation: {
-        path: "system1",
-        thoughts: [],
-        usage: null,
-        retrievedEpisodes: [],
-        referencedEpisodeIds: [],
-      } as never,
-      retrievalPhase: {
-        applicableCommitments: [],
-        actionApplicableCommitments: [],
-        retrievedEpisodes: [],
-        selfSnapshot: null,
-        retrieval: { confidence: 1 },
-        executiveFocusWithStep: null,
-        selectedSkill: null,
-        proceduralContext: null,
-        evidenceLedgerContext: { ledger: null },
-      } as never,
-      origin: "user",
-      autonomyTrigger: undefined,
-      closureLoopCurrentUserAct: null,
-      audienceEntityId: audienceId,
-      audienceIsGroup: true,
-      senderEntityId: participantId,
-      socialInteractionEntityId: null,
-      pendingSocialAttribution: null,
-      suppressionSet: null as never,
-      isUserTurn: true,
-      currentTurnFrameAnomaly: null,
+        streamWriter: {} as never,
+        lifecycleTracker: {
+          trackCreatedActionIds: vi.fn(),
+          trackPendingActionMerges: vi.fn(),
+          trackReflectionEffects: vi.fn(),
+        } as never,
+        cognitionInput: "Observation turn",
+        perception: {
+          mode: "conversational",
+          entities: [],
+        } as never,
+        workingMemory,
+        workingMood: null as never,
+        persistedPerceptionEntry: null as never,
+        persistedUserEntryId: createStreamEntryId(),
+        correctiveCommitment: null,
+        correctiveCommitmentSupersession: null,
+        correctiveCommitmentRetirement: null,
+        deliberation: {
+          path: "system1",
+          thoughts: [],
+          usage: null,
+          retrievedEpisodes: [],
+          referencedEpisodeIds: [],
+        } as never,
+        retrievalPhase: {
+          applicableCommitments: [],
+          actionApplicableCommitments: [],
+          retrievedEpisodes: [],
+          selfSnapshot: null,
+          retrieval: { confidence: 1 },
+          executiveFocusWithStep: null,
+          selectedSkill: null,
+          proceduralContext: null,
+          evidenceLedgerContext: { ledger: null },
+        } as never,
+        origin: audienceEntityId === null ? "autonomous" : "user",
+        autonomyTrigger: undefined,
+        closureLoopCurrentUserAct: null,
+        audienceEntityId,
+        audienceIsGroup: true,
+        senderEntityId: participantId,
+        socialInteractionEntityId: null,
+        pendingSocialAttribution: null,
+        suppressionSet: null as never,
+        isUserTurn: audienceEntityId !== null,
+        currentTurnFrameAnomaly: null,
+      });
+
+    await runArchiveTurn(referenceTurn - 1, audienceId);
+    for (const action of promises) {
+      actionRepository.update(action.id, { last_referenced_turn_global: referenceTurn });
+    }
+    await runArchiveTurn(referenceTurn, otherAudienceId);
+
+    let turn = referenceTurn;
+    for (let index = 0; index <= archiveAfterTurns; index += 1) {
+      await runArchiveTurn(++turn, otherAudienceId);
+      await runArchiveTurn(++turn, null);
+    }
+    expect(events.filter(({ event }) => event === "action_archive.completed")).toEqual([]);
+
+    for (let index = 1; index < archiveAfterTurns; index += 1) {
+      await runArchiveTurn(++turn, audienceId);
+      for (const action of promises) {
+        expect(actionRepository.get(action.id)?.state).toBe(action.state);
+      }
+    }
+    expect(events.at(-1)).toMatchObject({
+      event: "action_archive_scan.completed",
+      data: { eligible_count: 0, oldest_inactive_turns: archiveAfterTurns - 1 },
     });
 
-    expect(actionRepository.records).toContainEqual(
-      expect.objectContaining({
-        id: scheduledParticipantAction.id,
+    const rotatedSessionId = createSessionId();
+    await runArchiveTurn(++turn, audienceId, rotatedSessionId);
+
+    for (const action of promises) {
+      expect(actionRepository.get(action.id)).toMatchObject({
         state: "archived",
-        archived_at: 10_000,
-      }),
-    );
-    expect(actionRepository.records).toContainEqual(
-      expect.objectContaining({
-        id: staleParticipantAction.id,
-        state: "archived",
-        archived_at: 10_000,
-      }),
-    );
-    expect(actionRepository.records).toContainEqual(
-      expect.objectContaining({ id: borgAction.id, state: "committed_to_do" }),
-    );
-    expect(actionRepository.records).toContainEqual(
-      expect.objectContaining({ id: groupAction.id, state: "committed_to_do" }),
-    );
-    expect(actionRepository.records).toContainEqual(
-      expect.objectContaining({ id: freshParticipantAction.id, state: "committed_to_do" }),
-    );
-    expect(actionRepository.records).toContainEqual(
-      expect.objectContaining({ id: unknownAction.id, state: "unknown" }),
-    );
-    expect(actionRepository.records).toContainEqual(
-      expect.objectContaining({ id: terminalAction.id, state: "completed" }),
-    );
-    expect(events).toContainEqual({
-      event: "action_archive.completed",
-      data: expect.objectContaining({
-        action_id: staleParticipantAction.id,
-        archive_after_turns: 20,
-        inactive_turns: 25,
-      }),
-    });
-    expect(events).toContainEqual({
+        archived_at: archiveAt,
+      });
+      expect(events).toContainEqual({
+        event: "action_archive.completed",
+        data: expect.objectContaining({
+          session_id: rotatedSessionId,
+          action_id: action.id,
+          audience_entity_id: audienceId,
+          archive_after_turns: archiveAfterTurns,
+          inactive_turns: archiveAfterTurns,
+        }),
+      });
+    }
+    for (const action of [
+      borgAction,
+      missingGlobalReferenceAction,
+      unknownAction,
+      terminalAction,
+    ]) {
+      expect(actionRepository.get(action.id)?.state).toBe(action.state);
+    }
+    expect(events.at(-1)).toMatchObject({
       event: "action_archive_scan.completed",
-      data: expect.objectContaining({
-        scanned_count: 5,
-        eligible_count: 2,
-        archived_count: 2,
-        archive_after_turns: 20,
+      data: {
+        scanned_count: skippedGroupCount + 4,
+        eligible_count: promises.length,
+        archived_count: promises.length,
+        archive_after_turns: archiveAfterTurns,
+        oldest_eligible_inactive_turns: archiveAfterTurns,
         skipped_by_reason: {
-          below_inactive_threshold: 1,
           borg_owned: 1,
-          group_owned: 1,
+          group_owned: skippedGroupCount,
+          missing_reference_turn: 1,
         },
-      }),
+      },
     });
   });
 
   it("runs the action archive scan on suppressed no-output turns", async () => {
+    const db = openDatabase(":memory:", { migrations: actionMigrations });
+    cleanup.push(() => db.close());
     const sessionId = createSessionId();
     const participantId = createEntityId();
+    const archiveAt = 20_000;
+    const referenceTurn = 1;
+    const archiveAfterTurns =
+      DEFAULT_CONFIG.cognition.actionLifecycle.archiveStaleAfterInactiveTurns;
+    const archiveTurn = referenceTurn + archiveAfterTurns;
     const staleParticipantAction = makeAction({
       actor: participantId,
       state: "committed_to_do",
-      last_referenced_turn_counter: 1,
+      last_referenced_turn_global: referenceTurn,
     });
-    const actionRepository = makeActionRepository([staleParticipantAction]);
+    const actionRepository = new ActionRepository({ db });
+    actionRepository.add(staleParticipantAction);
+    for (let turn = referenceTurn + 1; turn < archiveTurn; turn += 1) {
+      actionRepository.recordActionArchiveConversationTurn(turn, null);
+    }
     const workingMemory = {
       ...createWorkingMemory(sessionId, 1_000),
       turn_counter: 70,
@@ -1302,7 +1308,7 @@ describe("runPostGenerationPhase", () => {
     const result = await runPostGenerationPhase({
       options: {
         config: DEFAULT_CONFIG,
-        clock: { now: () => 20_000 },
+        clock: { now: () => archiveAt },
         actionRepository,
         tracer: {
           enabled: true,
@@ -1359,6 +1365,7 @@ describe("runPostGenerationPhase", () => {
       turnId: "turn_post_generation_suppressed_archive",
       turnInput: {
         userMessage: "No output needed",
+        globalTurnCounter: archiveTurn,
       },
       streamWriter: {} as never,
       lifecycleTracker: {
@@ -1413,13 +1420,18 @@ describe("runPostGenerationPhase", () => {
       currentTurnFrameAnomaly: null,
     });
 
-    expect(actionRepository.records).toContainEqual(
-      expect.objectContaining({
-        id: staleParticipantAction.id,
-        state: "archived",
-        archived_at: 20_000,
+    expect(actionRepository.get(staleParticipantAction.id)).toMatchObject({
+      state: "archived",
+      archived_at: archiveAt,
+    });
+    expect(events).toContainEqual({
+      event: "action_archive.completed",
+      data: expect.objectContaining({
+        action_id: staleParticipantAction.id,
+        audience_entity_id: null,
+        inactive_turns: archiveAfterTurns,
       }),
-    );
+    });
     expect(events).toContainEqual({
       event: "action_archive_scan.completed",
       data: expect.objectContaining({
@@ -1503,7 +1515,7 @@ describe("runPostGenerationPhase outbound activity gate", () => {
           },
         },
         clock: { now: () => 10_000 },
-        actionRepository: makeActionRepository([]),
+        actionRepository: makeEmptyActionRepository(),
         tracer: { enabled: false, includePayloads: false, emit: vi.fn() },
         activityRepository: { record },
         sessionsRepository: { get: () => targetSession },
@@ -1684,7 +1696,7 @@ describe("runPostGenerationPhase regeneration record", () => {
         },
         clock: { now: () => 10_000 },
         workingMemoryStore,
-        actionRepository: makeActionRepository([]),
+        actionRepository: makeEmptyActionRepository(),
         tracer: { enabled: false, includePayloads: false, emit: vi.fn() },
         sessionsRepository: {
           get: () => ({

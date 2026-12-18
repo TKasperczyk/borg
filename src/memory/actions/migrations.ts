@@ -137,4 +137,19 @@ export const actionMigrations = [
       `);
     },
   },
+  {
+    id: 4,
+    name: "action_archive_conversation_turns",
+    up: `
+      CREATE TABLE action_archive_conversation_turns (
+        lifecycle_turn INTEGER PRIMARY KEY,
+        audience_entity_id TEXT NULL
+      );
+      CREATE INDEX action_archive_conversation_turns_audience_idx
+        ON action_archive_conversation_turns(audience_entity_id, lifecycle_turn);
+      CREATE INDEX action_records_archive_candidates_idx
+        ON action_records(audience_entity_id, id)
+        WHERE state IN ('considering', 'committed_to_do', 'scheduled');
+    `,
+  },
 ] as const satisfies readonly Migration[];

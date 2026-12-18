@@ -1,6 +1,5 @@
+import type { EntityId } from "../../util/ids.js";
 import type { ActionRecord, ActionState } from "./types.js";
-
-export const ACTION_ARCHIVE_SCAN_LIMIT = 256;
 
 export const ACTION_ARCHIVE_ACTIVE_STATES: readonly ActionState[] = [
   "considering",
@@ -39,17 +38,9 @@ export function lastReferencedActionLifecycleTurn(
 }
 
 export function classifyActionArchiveCandidate(
-  action: Pick<
-    ActionRecord,
-    | "actor"
-    | "audience_entity_id"
-    | "state"
-    | "scheduled_at"
-    | "last_referenced_turn_counter"
-    | "last_referenced_turn_global"
-  >,
+  action: Pick<ActionRecord, "actor" | "audience_entity_id" | "last_referenced_turn_global">,
   input: {
-    turnCounter: number;
+    countInactiveTurns: (audienceEntityId: EntityId | null, afterTurn: number) => number;
     archiveAfterTurns: number;
   },
 ): ActionArchiveCandidateClassification {
@@ -65,13 +56,13 @@ export function classifyActionArchiveCandidate(
     return { status: "skipped", reason: "non_participant_owned" };
   }
 
-  const lastReferencedTurn = lastReferencedActionLifecycleTurn(action);
+  const lastReferencedTurn = action.last_referenced_turn_global ?? null;
 
   if (lastReferencedTurn === null) {
     return { status: "skipped", reason: "missing_reference_turn" };
   }
 
-  const inactiveTurns = input.turnCounter - lastReferencedTurn;
+  const inactiveTurns = input.countInactiveTurns(action.audience_entity_id, lastReferencedTurn);
 
   if (inactiveTurns < input.archiveAfterTurns) {
     return {

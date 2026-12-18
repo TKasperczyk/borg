@@ -48,7 +48,6 @@ import {
 } from "../src/cognition/evidence-ledger/action-threads.js";
 import {
   ACTION_ARCHIVE_ACTIVE_STATES,
-  ACTION_ARCHIVE_SCAN_LIMIT,
   classifyActionArchiveCandidate,
   lastReferencedActionLifecycleTurn,
 } from "../src/memory/actions/index.js";
@@ -2738,14 +2737,9 @@ function emptyArchiveInactiveTurnDistribution(): Record<
 function actionArchiveVisibilityMetrics(
   actions: readonly Pick<
     ActionRecord,
-    | "actor"
-    | "audience_entity_id"
-    | "state"
-    | "scheduled_at"
-    | "last_referenced_turn_counter"
-    | "last_referenced_turn_global"
+    "actor" | "audience_entity_id" | "last_referenced_turn_global"
   >[],
-  turnCounter: number,
+  countInactiveTurns: Borg["actions"]["countActionArchiveInactiveTurns"],
   archiveAfterInactiveTurns: number,
   traceRecords: readonly TraceRecord[],
 ): Pick<
@@ -2808,7 +2802,7 @@ function actionArchiveVisibilityMetrics(
 
   for (const action of actions) {
     const classification = classifyActionArchiveCandidate(action, {
-      turnCounter,
+      countInactiveTurns,
       archiveAfterTurns: archiveAfterInactiveTurns,
     });
 
@@ -2834,7 +2828,7 @@ function actionArchiveVisibilityMetrics(
       continue;
     }
 
-    const inactiveTurns = Math.max(0, classification.inactiveTurns);
+    const inactiveTurns = classification.inactiveTurns;
     distribution[archiveInactiveTurnBucket(inactiveTurns)] += 1;
 
     if (scanRecords.length === 0) {
@@ -3219,10 +3213,6 @@ export class MetricsCapture {
       states: ACTIVE_ACTION_STATES,
       limit: LARGE_COUNT_LIMIT,
     });
-    const archiveScanCandidateActions = borg.actions.list({
-      states: ACTION_ARCHIVE_ACTIVE_STATES,
-      limit: ACTION_ARCHIVE_SCAN_LIMIT,
-    });
     const activeActorSplit = activeActionActorSplit(activeActions);
     const promptSalienceSummary = await actionPromptSalienceSummary({
       actions: promptSourceActions,
@@ -3248,8 +3238,9 @@ export class MetricsCapture {
     const totalActions = borg.actions.count();
     const dormantActionsTotal = dormantActionCount(activeActions, turnCounter);
     const archiveVisibilityMetrics = actionArchiveVisibilityMetrics(
-      archiveScanCandidateActions,
-      turnCounter,
+      activeActions.filter((action) => ACTION_ARCHIVE_ACTIVE_STATES.includes(action.state)),
+      (audienceEntityId, afterTurn) =>
+        borg.actions.countActionArchiveInactiveTurns(audienceEntityId, afterTurn),
       archiveAfterInactiveTurns,
       archiveTraceRecords,
     );

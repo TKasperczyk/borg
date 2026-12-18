@@ -16,6 +16,7 @@ import type { EmbeddingClient } from "../../embeddings/index.js";
 import { cosineSimilarity } from "../../retrieval/embedding-similarity.js";
 import { SystemClock, type Clock } from "../../util/clock.js";
 import { actionActivityCutoff, actionActivityTier } from "./activity.js";
+import { ACTION_ARCHIVE_ACTIVE_STATES } from "./archive-classifier.js";
 import { StorageError } from "../../util/errors.js";
 import { serializeJsonValue } from "../../util/json-value.js";
 import { actionMemoryDisclosureLabel } from "../common/disclosure-serializers.js";
@@ -66,6 +67,16 @@ const ACTION_JSON_ARRAY_CODEC = {
 export const ACTION_ACTOR_RESERVED_RECORDS = 4;
 export const STALE_OPEN_DRAW_LIMIT = 16;
 const ACTION_ACTIVITY_SQL = "MAX(updated_at, COALESCE(last_referenced_at_ms, updated_at))";
+const ACTION_ARCHIVE_SCAN_BATCH_SIZE = 256;
+
+type ActionArchiveCandidate = Pick<
+  ActionRecord,
+  | "id"
+  | "actor"
+  | "audience_entity_id"
+  | "last_referenced_turn_counter"
+  | "last_referenced_turn_global"
+>;
 
 function parseSelectionAudit(value: unknown): ActionSelectionAudit | null {
   if (value == null) return null;
@@ -395,6 +406,60 @@ export class ActionRepository {
 
       return Number(row?.value ?? normalized);
     })();
+  }
+
+  recordActionArchiveConversationTurn(
+    lifecycleTurn: number,
+    audienceEntityId: EntityId | null,
+  ): void {
+    this.db
+      .prepare(
+        `
+        INSERT INTO action_archive_conversation_turns (lifecycle_turn, audience_entity_id)
+        VALUES (?, ?)
+        ON CONFLICT (lifecycle_turn) DO NOTHING
+      `,
+      )
+      .run(lifecycleTurn, audienceEntityId);
+  }
+
+  countActionArchiveInactiveTurns(audienceEntityId: EntityId | null, afterTurn: number): number {
+    const row = this.db
+      .prepare(
+        `
+        SELECT COUNT(*) AS count
+        FROM action_archive_conversation_turns
+        WHERE audience_entity_id IS ? AND lifecycle_turn > ?
+      `,
+      )
+      .get(audienceEntityId, afterTurn) as { count: number };
+    return row.count;
+  }
+
+  *scanActionArchiveCandidates(
+    audienceEntityId: EntityId | null,
+  ): Iterable<ActionArchiveCandidate> {
+    const activeStates = ACTION_ARCHIVE_ACTIVE_STATES.map(quoteSqlString).join(", ");
+    const page = this.db.prepare(`
+      SELECT id, actor, audience_entity_id, last_referenced_turn_counter, last_referenced_turn_global
+      FROM action_records
+      WHERE audience_entity_id IS ? AND state IN (${activeStates}) AND id > ?
+      ORDER BY id ASC LIMIT ?
+    `);
+    let afterId = "";
+    let candidates: ActionArchiveCandidate[];
+    // Finish each query before the caller archives rows from its results.
+    do {
+      candidates = page.all(
+        audienceEntityId,
+        afterId,
+        ACTION_ARCHIVE_SCAN_BATCH_SIZE,
+      ) as ActionArchiveCandidate[];
+      for (const candidate of candidates) {
+        afterId = candidate.id;
+        yield candidate;
+      }
+    } while (candidates.length === ACTION_ARCHIVE_SCAN_BATCH_SIZE);
   }
 
   private enqueueEmbeddingTask(task: Promise<void>): void {

@@ -131,7 +131,15 @@ export type TurnPhaseCoordinatorOptions = {
   entityRepository: EntityRepository;
   socialRepository: SocialRepository;
   relationalSlotRepository: RelationalSlotRepository;
-  actionRepository: Pick<ActionRepository, "get" | "list" | "update"> &
+  actionRepository: Pick<
+    ActionRepository,
+    | "get"
+    | "list"
+    | "update"
+    | "recordActionArchiveConversationTurn"
+    | "countActionArchiveInactiveTurns"
+    | "scanActionArchiveCandidates"
+  > &
     Partial<
       Pick<
         ActionRepository,
