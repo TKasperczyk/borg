@@ -430,7 +430,7 @@ function buildMergePrompt(
         ? []
         : [
             "Family corrections:",
-            "I apply these corrections to the whole family, including the raw evidence. Where raw evidence repeats a claim that a correction says is wrong, I state what the correction says stands and do not repeat the corrected wording as fact.",
+            "I apply these corrections to the whole family, including the raw evidence. Where raw evidence repeats a claim that a correction says is wrong, I state what the correction says stands and do not repeat the corrected wording as fact. For a correction of my own that is unaudited (author=borg), I also keep the claim it corrects, named as what the original record says, so the correction can still be checked.",
             ...familyCorrections,
           ]),
       isRemerge ? "Raw family evidence:" : "New raw evidence:",

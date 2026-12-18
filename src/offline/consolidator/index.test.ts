@@ -1191,6 +1191,9 @@ describe("consolidator process", () => {
       "I apply these corrections to the whole family, including the raw evidence.",
     );
     expect(context).toContain("do not repeat the corrected wording as fact.");
+    expect(context).toContain(
+      "For a correction of my own that is unaudited (author=borg), I also keep the claim it corrects, named as what the original record says",
+    );
     expect(llm.requests[1]?.system).toContain("apply the family corrections");
     expect(previous).toMatchObject({ id: currentId });
     expect(previous).not.toHaveProperty("annotations");
