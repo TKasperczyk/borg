@@ -1192,7 +1192,7 @@ describe("consolidator process", () => {
     );
     expect(context).toContain("do not repeat the corrected wording as fact.");
     expect(context).toContain(
-      "For a correction of my own that is unaudited (author=borg), I also keep the claim it corrects, named as what the original record says",
+      "For an unaudited correction of my own (author=borg), I also state the disputed claim once when it is available, attributing it to the record or earlier correction that made it",
     );
     expect(llm.requests[1]?.system).toContain("apply the family corrections");
     expect(previous).toMatchObject({ id: currentId });
