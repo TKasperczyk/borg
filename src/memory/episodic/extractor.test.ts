@@ -20,7 +20,7 @@ import { LanceDbStore } from "../../storage/lancedb/index.js";
 import { composeMigrations, openDatabase } from "../../storage/sqlite/index.js";
 import { ManualClock } from "../../util/clock.js";
 import { EmbeddingError, LLMError } from "../../util/errors.js";
-import { DEFAULT_SESSION_ID } from "../../util/ids.js";
+import { createSessionId, DEFAULT_SESSION_ID } from "../../util/ids.js";
 import {
   MEMORY_SOURCE_LANGUAGE_GUIDANCE,
   SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE,
@@ -3204,6 +3204,54 @@ describe("episodic extractor", () => {
         extractorFor(harness, llm).extractFromStream({ entryIds: [silence.id] }),
       ).resolves.toEqual({ inserted: 0, updated: 0, skipped: 0 });
       expect(llm.requests).toHaveLength(0);
+    });
+
+    it("does not bring back a message marked inactive in the index", async () => {
+      const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+      const harness = await createOfflineTestHarness({ llmClient: llm });
+      cleanup.push(harness.cleanup);
+      const { tempDir, clock, streamWriter, episodicRepository } = harness;
+      const { entryIndex } = harness.createContext();
+      const user = await streamWriter.append({ kind: "user_msg", content: "An earlier message." });
+      // A quarantine from another session is visible to the index and absent from the local transcript.
+      const otherWriter = new StreamWriter({
+        dataDir: tempDir,
+        sessionId: createSessionId(),
+        clock,
+        entryIndex,
+      });
+      cleanup.push(async () => {
+        otherWriter.close();
+      });
+      await otherWriter.append({
+        kind: "internal_event",
+        content: { event: QUARANTINED_USER_ENTRY_EVENT, source_stream_entry_id: user.id },
+      });
+      expect(entryIndex.lookup(user.id)).toMatchObject({ active: false });
+      const silence = await streamWriter.append({
+        kind: "agent_suppressed",
+        content: {
+          reason: "finalizer_no_output",
+          user_entry_id: user.id,
+          decision_rationale: rationale,
+        },
+      });
+      const extractor = new EpisodicExtractor({
+        dataDir: tempDir,
+        episodicRepository,
+        embeddingClient: harness.embeddingClient,
+        llmClient: llm,
+        model: "claude-haiku",
+        entityRepository: harness.entityRepository,
+        entryIndex,
+        clock,
+      });
+
+      const result = await extractor.extractFromStream({ entryIds: [silence.id] });
+
+      expect(llm.requests).toHaveLength(0);
+      expect(result).toEqual({ inserted: 0, updated: 0, skipped: 0 });
+      expect(await episodicRepository.listAll()).toHaveLength(0);
     });
 
     it("uses only the in-window message of a silence that already has a message in the window", async () => {
