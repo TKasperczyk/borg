@@ -23,6 +23,9 @@ import {
 const CLOSING_PAGE_SOURCE_SCOPE =
   "A handle means text of that record was rendered, in whole or in part, in that part of the closing page. Handles under shortened come from rows the page budget cut, so their text may be missing. In verification_retrieval, shown sources were rendered with their text and listed sources were named without it. This document covers only the evidence block (shared audience state and the ledger sections) and the plan-requested verification retrieval. A list at its bound reports how many handles it left out, and a record that is not listed here may still have been elsewhere on the page.";
 
+const CLOSING_PAGE_SOURCES_NOT_RECORDED =
+  "No closing-page sources are recorded for the turn that wrote this record. Turns from before this record-keeping existed have none, and neither does a record without a turn or a turn that ended before its closing step. This says nothing about what was on that page.";
+
 const inputSchema = z
   .object({
     stream_entry_id: streamEntryIdSchema,
@@ -30,7 +33,7 @@ const inputSchema = z
       .boolean()
       .optional()
       .describe(
-        "Include the sources recorded for this turn's closing evidence ledger and verification retrieval.",
+        "Also return the handles of the records whose text was on the closing page of this record's turn (shared audience state, evidence ledger sections, plan-requested verification retrieval). Older turns have no such record.",
       ),
   })
   .strict();
@@ -58,12 +61,16 @@ const outputSchema = z.object({
       disclosure_label: memoryDisclosureLabelMetadataSchema,
       frame_anomalies: z.array(frameAnomalyAnnotationSchema).optional(),
       tool_calls: z.array(recordedToolCallSchema).optional(),
-      closing_page_sources: closingPageSourcesSchema
-        .extend({
-          scope: z.string(),
-          disclosure: z.string(),
-          disclosure_label: memoryDisclosureLabelMetadataSchema,
-        })
+      closing_page_sources: z
+        .union([
+          closingPageSourcesSchema.extend({
+            recorded: z.literal(true),
+            scope: z.string(),
+            disclosure: z.string(),
+            disclosure_label: memoryDisclosureLabelMetadataSchema,
+          }),
+          z.object({ recorded: z.literal(false), scope: z.string() }),
+        ])
         .optional(),
     })
     .nullable(),
@@ -112,10 +119,14 @@ export function createStreamGetTool(options: {
       const result = await options.readEntry(input.stream_entry_id);
       if (result === null) return { entry: null };
       const { entry } = result;
+      // Asked for and absent is an answer of its own: an omitted key would read as an empty page.
       const closingPageSources =
-        input.include_closing_page_sources === true && entry.turn_id !== undefined
-          ? options.closingPageSourcesRepository?.get(entry.turn_id, entry.session_id)
-          : undefined;
+        input.include_closing_page_sources !== true
+          ? undefined
+          : ((entry.turn_id === undefined
+              ? undefined
+              : options.closingPageSourcesRepository?.get(entry.turn_id, entry.session_id)) ??
+            null);
       return {
         entry: {
           id: entry.id,
@@ -137,11 +148,15 @@ export function createStreamGetTool(options: {
           ...(closingPageSources === undefined
             ? {}
             : {
-                closing_page_sources: {
-                  ...closingPageSources,
-                  scope: CLOSING_PAGE_SOURCE_SCOPE,
-                  ...memoryDisclosurePayloadFields(selfPrivateMemoryDisclosureLabel()),
-                },
+                closing_page_sources:
+                  closingPageSources === null
+                    ? { recorded: false as const, scope: CLOSING_PAGE_SOURCES_NOT_RECORDED }
+                    : {
+                        recorded: true as const,
+                        ...closingPageSources,
+                        scope: CLOSING_PAGE_SOURCE_SCOPE,
+                        ...memoryDisclosurePayloadFields(selfPrivateMemoryDisclosureLabel()),
+                      },
               }),
           ...memoryDisclosurePayloadFields(result.disclosureLabel),
         },

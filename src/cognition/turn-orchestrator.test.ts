@@ -9919,13 +9919,23 @@ describe("TurnOrchestrator no-output decision rationale", () => {
       expect(await readStream(replyId, true)).toMatchObject({
         entry: {
           closing_page_sources: {
+            recorded: true,
             ...sources,
             disclosure_label: { disclosure_class: "self_private" },
-            scope: expect.stringContaining("absence is inconclusive"),
+            scope: expect.stringContaining("may still have been elsewhere on the page"),
           },
         },
       });
-      expect(await readStream(prior.id, true)).toEqual(await readStream(prior.id));
+      // A turn with no stored row answers so in words: an omitted key would read as an empty page.
+      expect(await readStream(prior.id)).not.toHaveProperty("entry.closing_page_sources");
+      expect(await readStream(prior.id, true)).toMatchObject({
+        entry: {
+          closing_page_sources: {
+            recorded: false,
+            scope: expect.stringContaining("This says nothing about what was on that page."),
+          },
+        },
+      });
     } finally {
       await borg.close();
     }
