@@ -2,6 +2,7 @@
 
 import type { Clock } from "../util/clock.js";
 import type { SqliteDatabase } from "../storage/sqlite/index.js";
+import { ClosingPageSourcesRepository } from "../cognition/persistence/closing-page-sources.js";
 import type { SessionsRepository } from "../sessions/index.js";
 import { createRecordIdResolver, type RecordIdResolver } from "../tools/record-id-resolver.js";
 import { createRecordCorrectTool } from "../tools/internal/record-correct.js";
@@ -236,6 +237,7 @@ export function buildToolDispatcher(options: BuildToolDispatcherOptions): ToolDi
     )
     .register(
       createStreamGetTool({
+        closingPageSourcesRepository: new ClosingPageSourcesRepository(options.db),
         readEntry: async (id) => {
           const record = options.entryIndex.lookupMany([id]).get(id);
           if (record === undefined) return null;

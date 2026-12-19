@@ -84,6 +84,8 @@ export type EvidenceLedgerOmissionAccounting = {
 };
 
 export type EvidenceLedgerEntry = {
+  /** Durable handles carried when a projected row id cannot name its source objects. */
+  closing_page_object_handles?: readonly string[];
   evidence_context?: EpisodeEvidenceContext;
   frame_anomalies?: FrameAnomalyAnnotation[];
   id: string;

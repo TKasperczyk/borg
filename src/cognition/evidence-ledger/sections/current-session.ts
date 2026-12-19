@@ -5,6 +5,7 @@ import type { BuilderSectionContext } from "../builder-context.js";
 
 export function addCurrentUserMessageSection(context: BuilderSectionContext): void {
   const stateMetadata = currentUserMessageStateMetadata(context.input, context.repos.entities);
+  const batchEntries = context.input.currentUserEntries;
 
   addEntry(context.buckets, "current_user_message", {
     id: `current_user_message:${context.input.currentUserEntry?.id ?? context.input.turnId ?? "unpersisted"}`,
@@ -13,6 +14,9 @@ export function addCurrentUserMessageSection(context: BuilderSectionContext): vo
     actor: "user",
     trust_rank: CURRENT_USER_TRUST_RANK,
     text: context.input.currentUserMessage,
+    ...(batchEntries === undefined || batchEntries.length === 0
+      ? {}
+      : { closing_page_object_handles: batchEntries.map(({ id }) => `stream:${id}`) }),
     ...frameAnomalyAnnotationFields(
       (
         context.input.currentUserEntries ??

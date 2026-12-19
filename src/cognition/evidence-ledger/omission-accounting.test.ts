@@ -8,6 +8,7 @@ import { omissionCounts, SECTION_ACCOUNTING_MAX_CHARS } from "./omission-account
 import { compactEvidenceLedger, REQUIRED_ENTRY_TEXT_STUB } from "./compaction.js";
 import { buildCompactPlannerLedgerPrompt } from "./compact-planner.js";
 import { renderEntry, renderSection } from "./section-rendering.js";
+import { collectClosingPageLedgerSources } from "../deliberation/closing-page-sources.js";
 import {
   EVIDENCE_LEDGER_SECTION_DEFINITIONS,
   type EvidenceLedger,
@@ -307,6 +308,9 @@ describe("bounded omission accounting under ledger compaction", () => {
       expect(section.entries[0]!.id).toBe("current_user_message:strm_aaaaaaaaaaaaaaaa");
       expect(section.entries[0]!.text).toContain("x".repeat(100));
       expect(section.entries[0]!.text).toContain(REQUIRED_ENTRY_TEXT_STUB);
+      expect(collectClosingPageLedgerSources(result.ledger).current_user_message?.handles).toEqual([
+        "stream:strm_aaaaaaaaaaaaaaaa",
+      ]);
       expect(estimatePromptTokens(renderEntry(section.entries[0]!))).toBeLessThanOrEqual(1_200);
       expect(estimatePromptTokens(renderSection(section))).toBeLessThanOrEqual(1_200);
       expect(estimateEvidenceLedgerPromptTokens(result.ledger)).toBeLessThanOrEqual(hardCapTokens);
@@ -341,6 +345,10 @@ describe("bounded omission accounting under ledger compaction", () => {
     )!;
     expect(section.entries).toHaveLength(1);
     expect(section.entries[0]!.text).toBe(REQUIRED_ENTRY_TEXT_STUB);
+    expect(collectClosingPageLedgerSources(result.ledger).current_user_message).toEqual({
+      handles: [],
+      omitted_count: 0,
+    });
     expect(result.traceSummary.budgetOutcome).toEqual({
       status: "over_budget",
       reason: "irreducible_framing",

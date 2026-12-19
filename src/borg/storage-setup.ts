@@ -7,6 +7,7 @@ import { operatorAttentionMigrations } from "../memory/operator-attention/index.
 import { autonomyMigrations } from "../autonomy/index.js";
 import { promptOverrideMigrations } from "../cognition/prompts/override-migrations.js";
 import { promptSurfaceHistoryMigrations } from "../cognition/prompts/prompt-surface-history-migrations.js";
+import { closingPageSourcesMigrations } from "../cognition/persistence/closing-page-sources.js";
 import {
   attachmentMigrations,
   createImagePerceptionTableSchema,
@@ -270,6 +271,7 @@ export function createMigrations(): Migration[] {
     promptSurfaceHistoryMigrations,
     operatorAttentionMigrations,
     agentDeliveryMigrations,
+    closingPageSourcesMigrations,
   );
 }
 

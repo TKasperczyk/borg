@@ -12,6 +12,7 @@ import type {
   ImagePerceptionService,
 } from "../attachments/index.js";
 import type { SessionLock } from "../cognition/index.js";
+import type { ClosingPageSourcesRepository } from "../cognition/persistence/closing-page-sources.js";
 import { Reflector, TurnOrchestrator } from "../cognition/index.js";
 import { TurnContextCompiler } from "../cognition/recency/index.js";
 import type { Config } from "../config/index.js";
@@ -65,6 +66,7 @@ import type { StreamEntryIndexRepository } from "../stream/index.js";
 import type { AutonomySchedulerDescription } from "../autonomy/index.js";
 
 export type BuildTurnOrchestratorOptions = {
+  closingPageSourcesRepository: Pick<ClosingPageSourcesRepository, "insert">;
   recordIdResolver?: RecordIdResolver;
   recordCorrections?: RecordCorrectionService;
   recordEvidenceReader?: import("../memory/common/record-evidence.js").RecordEvidenceReader;
@@ -124,6 +126,7 @@ export type BuildTurnOrchestratorOptions = {
 
 export function buildTurnOrchestrator(options: BuildTurnOrchestratorOptions): TurnOrchestrator {
   return new TurnOrchestrator({
+    closingPageSourcesRepository: options.closingPageSourcesRepository,
     recordEvidenceReader: options.recordEvidenceReader,
     config: options.config,
     retrievalPipeline: options.retrievalPipeline,

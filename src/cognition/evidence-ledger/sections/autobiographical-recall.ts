@@ -106,6 +106,9 @@ export function addAutobiographicalRecallSection(context: BuilderSectionContext)
       actor: "memory",
       trust_rank: AUTOBIOGRAPHICAL_RECALL_TRUST_RANK,
       text: item.text,
+      ...(item.sourceObjectHandle === undefined
+        ? {}
+        : { closing_page_object_handles: [item.sourceObjectHandle] }),
       ...ledgerRecordEvidenceFields(
         context,
         item.kind === "episode" && typeof item.metadata.episode_id === "string"

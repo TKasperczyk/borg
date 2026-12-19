@@ -32,6 +32,7 @@ import type { DiscourseStopProvenance, WorkingMemory } from "../../../memory/wor
 import type { ActivityEventStatus } from "../../../memory/activity/index.js";
 import { CognitionError } from "../../../util/errors.js";
 import type { SharedStateEntry } from "../../../memory/shared-state/index.js";
+import { formatHookError } from "../../../memory/self/review-open-question-hook.js";
 import type { OutboundDeliveryReceipt, OutboundDeliveryResult } from "../../../outbound/types.js";
 import type { SessionAudienceRole, SessionSourceType } from "../../../sessions/index.js";
 import {
@@ -687,6 +688,22 @@ export async function runPostGenerationPhase(input: {
     completedSub: (result) => `entry=${result.entry.kind}`,
   });
   const persistedAgentEntry = persistedEmission.entry;
+  if (deliberation.closingPageSources !== undefined) {
+    try {
+      input.options.closingPageSourcesRepository?.insert({
+        turnId: input.turnId,
+        sessionId: persistedAgentEntry.session_id,
+        createdAt: persistedAgentEntry.timestamp,
+        sources: deliberation.closingPageSources,
+      });
+    } catch (error) {
+      console.error("Turn hook failed", {
+        hook: "closing_page_sources",
+        turnId: input.turnId,
+        error: formatHookError(error),
+      });
+    }
+  }
   await persistUnsentClosingStepWritings({
     turnId: input.turnId,
     turnInput: input.turnInput,

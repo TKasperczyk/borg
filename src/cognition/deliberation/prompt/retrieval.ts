@@ -50,8 +50,14 @@ import {
   type EpisodeEvidenceContext,
 } from "../../../memory/common/evidence-prompt.js";
 import { RECORD_ANNOTATION_GUIDANCE } from "../../../memory/common/record-evidence.js";
+import { evidenceItemClosingPageSources } from "../closing-page-sources.js";
 
-type AnnotationPresentation = { guidanceShown: boolean; selfGuidanceShown?: boolean };
+type SourceObserver = (handle: string) => void;
+type AnnotationPresentation = {
+  guidanceShown: boolean;
+  selfGuidanceShown?: boolean;
+  onSource?: SourceObserver;
+};
 function recordEvidenceText(context: EpisodeEvidenceContext | undefined): string {
   return context === undefined ? "" : `\n  ${JSON.stringify(context)}`;
 }
@@ -327,6 +333,7 @@ export function summarizeRetrievedEpisodes(
     }
 
     lines.push(block);
+    presentation.onSource?.(`episode:${result.episode.id}`);
     if (guide) presentation.guidanceShown = true;
     if (selfGuide) presentation.selfGuidanceShown = true;
     usedTokens += blockTokens;
@@ -339,14 +346,15 @@ export function summarizeRetrievedEvidence(
   label: string,
   input: RetrievedEvidenceSummaryInput,
   maxTokens = DEFAULT_RETRIEVAL_CONTEXT_TOKEN_BUDGET,
+  onSource?: SourceObserver,
 ): string | null {
   const evidence = input.evidence ?? [];
 
   if (evidence.length > 0) {
-    return summarizeEvidenceItems(label, evidence, maxTokens);
+    return summarizeEvidenceItems(label, evidence, maxTokens, onSource);
   }
 
-  const presentation = { guidanceShown: false };
+  const presentation = { guidanceShown: false, onSource };
   const fallbackSections = [
     summarizeRetrievedEpisodes(label, input.episodes ?? [], maxTokens, presentation),
     summarizeSemanticContext(
@@ -355,7 +363,7 @@ export function summarizeRetrievedEvidence(
       Date.now(),
       presentation,
     ),
-    summarizeOpenQuestionEvidence(input.openQuestions ?? []),
+    summarizeOpenQuestionEvidence(input.openQuestions ?? [], onSource),
   ].filter((section): section is string => section !== null && section.length > 0);
 
   if (fallbackSections.length === 0) {
@@ -369,6 +377,7 @@ type VerificationRetrievalCandidate = {
   evidenceContext?: EpisodeEvidenceContext;
   handle: string;
   sourceClass: "evidence" | "episode" | "semantic_node" | "semantic_edge" | "open_question";
+  evidenceItem?: EvidenceItem;
   disclosureLabel: MemoryDisclosureLabel;
   structuralFields: Record<string, string | number | boolean | null>;
   payload: unknown;
@@ -390,6 +399,7 @@ export type PlanRequestedVerificationMembershipCarveOutOverflow = {
 export type PlanRequestedVerificationRetrievalRenderOptions = {
   rowsTotalReadAtMs?: number;
   currentTimeMs?: number;
+  onSource?: (handle: string, includePayload: boolean) => void;
   onMembershipCarveOutOverflow?: (
     overflow: PlanRequestedVerificationMembershipCarveOutOverflow,
   ) => void;
@@ -423,6 +433,7 @@ function verificationEvidenceCandidates(
       handle: item.id,
       evidenceContext: item.evidence_context,
       sourceClass: "evidence",
+      evidenceItem: item,
       disclosureLabel,
       structuralFields: {
         ...(item.review === undefined ? {} : { review: JSON.stringify(item.review) }),
@@ -896,6 +907,20 @@ export function renderPlanRequestedVerificationRetrieval(
     included.add(originalIndex);
   }
 
+  const onSource = options.onSource;
+  if (onSource !== undefined) {
+    for (const { candidate, originalIndex } of enumeratedCandidates) {
+      const includePayload = included.has(originalIndex);
+      if (candidate.evidenceItem === undefined) {
+        onSource(`${candidate.sourceClass}:${candidate.handle}`, includePayload);
+      } else {
+        for (const source of evidenceItemClosingPageSources(candidate.evidenceItem)) {
+          onSource(source, includePayload);
+        }
+      }
+    }
+  }
+
   return renderVerificationRetrievalRows(
     enumeratedCandidates,
     omittedCandidates,
@@ -925,6 +950,7 @@ function summarizeEvidenceItems(
   label: string,
   evidence: readonly EvidenceItem[],
   maxTokens: number,
+  onSource?: SourceObserver,
 ): string {
   const lines = [`${label}:`];
   let usedTokens = estimatePromptTokens(lines[0] ?? label);
@@ -977,6 +1003,7 @@ function summarizeEvidenceItems(
     if (updatedBlock !== undefined) lines[guidanceIndex] = updatedBlock;
     if (addsGuidance) guidanceIndex = lines.length;
     lines.push(block);
+    if (onSource !== undefined) evidenceItemClosingPageSources(item).forEach(onSource);
     guidance = nextGuidance;
     usedTokens += blockTokens + guidanceTokenDelta;
   }
@@ -1049,6 +1076,7 @@ function summarizeOpenQuestionEvidence(
     audience_entity_id?: EntityId | null;
     disclosure_label?: MemoryDisclosureLabel | null;
   }[],
+  onSource?: SourceObserver,
 ): string | null {
   if (openQuestions.length === 0) {
     return null;
@@ -1056,22 +1084,22 @@ function summarizeOpenQuestionEvidence(
 
   return [
     "Open questions:",
-    ...openQuestions.slice(0, 4).map(
-      (question) =>
-        // Pass the stored label through, not just the audience column. A row
-        // whose label was written at creation commonly carries an origin
-        // audience and a private-to binding while `audience_entity_id` is
-        // null; deriving from that column alone discards both and renders the
-        // row as self-private with no origin. Origin audience is what the
-        // entity reads to tell recall from common ground, so dropping it here
-        // silently understates who the question was already shared with.
-        `- ${question.question}${renderOpenQuestionReview(question)} [open_question=${question.id} urgency=${question.urgency.toFixed(2)} ${renderMemoryDisclosureLabelForModel(
-          openQuestionMemoryDisclosureLabel({
-            audience_entity_id: question.audience_entity_id ?? null,
-            disclosure_label: question.disclosure_label ?? null,
-          }),
-        )}]`,
-    ),
+    ...openQuestions.slice(0, 4).map((question) => {
+      onSource?.(`open_question:${question.id}`);
+      // Pass the stored label through, not just the audience column. A row
+      // whose label was written at creation commonly carries an origin
+      // audience and a private-to binding while `audience_entity_id` is
+      // null; deriving from that column alone discards both and renders the
+      // row as self-private with no origin. Origin audience is what the
+      // entity reads to tell recall from common ground, so dropping it here
+      // silently understates who the question was already shared with.
+      return `- ${question.question}${renderOpenQuestionReview(question)} [open_question=${question.id} urgency=${question.urgency.toFixed(2)} ${renderMemoryDisclosureLabelForModel(
+        openQuestionMemoryDisclosureLabel({
+          audience_entity_id: question.audience_entity_id ?? null,
+          disclosure_label: question.disclosure_label ?? null,
+        }),
+      )}]`;
+    }),
   ].join("\n");
 }
 
@@ -1233,7 +1261,12 @@ function summarizeSemanticHit(
   return `${summarizeSemanticNodePrefixes(hit.node)}${hit.node.label} - ${summarizeSemanticNodeDescription(hit.node)} (node conf ${hit.node.confidence.toFixed(2)}, sources ${summarizeEpisodeIds(hit.node.source_episode_ids)}${summarizePartialSourceTag(hit.node)}${summarizeSemanticDisclosureTag(hit.node)}; path ${pathParts.join(" ")})${recordEvidenceText(hit.node.evidence_context)}`;
 }
 
-type SemanticEvidenceLine = { text: string; hasEnvelope: boolean; hasSelfCorrections?: boolean };
+type SemanticEvidenceLine = {
+  text: string;
+  hasEnvelope: boolean;
+  hasSelfCorrections?: boolean;
+  sources?: string[];
+};
 
 function summarizeSemanticBucket(
   label: string,
@@ -1249,15 +1282,14 @@ function summarizeSemanticBucket(
     return null;
   }
 
+  const shownNodes = nodes.slice(0, limit);
   return {
-    hasEnvelope: nodes.slice(0, limit).some((node) => node.evidence_context !== undefined),
-    hasSelfCorrections: nodes
-      .slice(0, limit)
-      .some((node) => node.evidence_context?.self_correction_count !== undefined),
-    text: `${label}: ${nodes
-      .slice(0, limit)
-      .map((node) => summarizeSemanticNode(node))
-      .join("; ")}`,
+    hasEnvelope: shownNodes.some((node) => node.evidence_context !== undefined),
+    hasSelfCorrections: shownNodes.some(
+      (node) => node.evidence_context?.self_correction_count !== undefined,
+    ),
+    text: `${label}: ${shownNodes.map((node) => summarizeSemanticNode(node)).join("; ")}`,
+    sources: shownNodes.map(({ id }) => `semantic_node:${id}`),
   };
 }
 
@@ -1278,6 +1310,11 @@ function summarizeSemanticHitBucket(
       text: `- ${summarizeSemanticHit(hit, rootNodesById, options)}`,
       hasEnvelope: hit.node.evidence_context !== undefined,
       hasSelfCorrections: hit.node.evidence_context?.self_correction_count !== undefined,
+      sources: [
+        `semantic_node:${hit.node.id}`,
+        ...(rootNodesById.has(hit.root_node_id) ? [`semantic_node:${hit.root_node_id}`] : []),
+        ...hit.edgePath.map(({ id }) => `semantic_edge:${id}`),
+      ],
     })),
   ];
 }
@@ -1349,6 +1386,7 @@ export function summarizeSemanticContext(
             text: `- ${summarizeSemanticNodeWithSources(node)}`,
             hasEnvelope: node.evidence_context !== undefined,
             hasSelfCorrections: node.evidence_context?.self_correction_count !== undefined,
+            sources: [`semantic_node:${node.id}`],
           })),
         ];
 
@@ -1414,6 +1452,7 @@ export function summarizeSemanticContext(
     }
 
     sections.push(text);
+    if (presentation.onSource !== undefined) line.sources?.forEach(presentation.onSource);
     if (guide) presentation.guidanceShown = true;
     if (selfGuide) presentation.selfGuidanceShown = true;
     totalChars += text.length;

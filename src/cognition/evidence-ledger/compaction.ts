@@ -697,6 +697,7 @@ function fitRequiredEntryText(
         state.section.entries[index] = {
           ...entry,
           text: characters.slice(0, length).join("") + REQUIRED_ENTRY_TEXT_STUB,
+          ...(length === 0 ? { closing_page_object_handles: [] } : {}),
         };
       };
       retainPrefix(0);

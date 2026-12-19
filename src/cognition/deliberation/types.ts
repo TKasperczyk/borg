@@ -410,6 +410,7 @@ export type DeliberationResult = {
     finalDecision: EmissionDecision["kind"];
     writings: readonly UnsentClosingStepWriting[];
   };
+  closingPageSources?: import("../persistence/closing-page-sources.js").ClosingPageSources;
   regenerateFinalResponse?: (input: DeliberationRegenerationInput) => Promise<DeliberationResult>;
 };
 

@@ -24,6 +24,9 @@ import type {
   StoredAttachmentRecord,
 } from "../attachments/index.js";
 import type { BorgDependencies } from "../borg/types.js";
+import type { ToolDispatcher } from "../tools/dispatcher.js";
+import { ClosingPageSourcesRepository } from "./persistence/closing-page-sources.js";
+import { EVIDENCE_LEDGER_SECTION_DEFINITIONS } from "./evidence-ledger/types.js";
 import type { ExecutiveStepsRepository } from "../executive/index.js";
 import { LIVE_TURN_READ_FINALIZER_TOOL_NAMES } from "./deliberation/autonomous-finalizer-tools.js";
 import { GOAL_GET_TOOL_NAME, GOAL_PROGRESS_NOTES_PAGE_CHARS } from "../tools/internal/goals-get.js";
@@ -1033,6 +1036,16 @@ function simpleSuccessfulTurnResponses(finalizerText: string) {
     createClosureResponseAuditResponse(),
     createEmptyReflectionResponse(),
   ];
+}
+
+function closingPageTestDeps(borg: Borg) {
+  return (
+    borg as unknown as {
+      deps: Pick<BorgDependencies, "sqlite" | "retrievalPipeline"> & {
+        turnOrchestrator: { options: { toolDispatcher: ToolDispatcher } };
+      };
+    }
+  ).deps;
 }
 
 function inboundBatchEntryFromStream(entry: StreamEntry) {
@@ -9303,7 +9316,14 @@ describe("TurnOrchestrator unsent closing-step writings", () => {
       const sessionId = createSessionId();
       const result = await borg.turn({ sessionId, userMessage: USER_MESSAGE });
 
-      return { result, entries: borg.stream.tail(100, { session: sessionId }) };
+      return {
+        result,
+        entries: borg.stream.tail(100, { session: sessionId }),
+        sources: new ClosingPageSourcesRepository(closingPageTestDeps(borg).sqlite).get(
+          result.turn_id,
+          sessionId,
+        ),
+      };
     } finally {
       await borg.close();
     }
@@ -9340,6 +9360,7 @@ describe("TurnOrchestrator unsent closing-step writings", () => {
     );
     const unsent = retried.entries.filter(isUnsentWriting);
 
+    expect(retried.sources?.attempt).toBe("invalid_tool_retry");
     expect(unsent).toHaveLength(1);
     expect(unsent[0]).toMatchObject({ turn_id: retried.result.turn_id, turn_status: "active" });
     expect(unsent[0]).not.toHaveProperty("response_to");
@@ -9548,6 +9569,12 @@ describe("TurnOrchestrator unsent closing-step writings", () => {
       const result = await borg.turn({ sessionId, userMessage: USER_MESSAGE });
 
       expect(result.response).toBe(regenerated);
+      expect(
+        new ClosingPageSourcesRepository(closingPageTestDeps(borg).sqlite).get(
+          result.turn_id,
+          sessionId,
+        )?.attempt,
+      ).toBe("commitment_regeneration");
       expect(
         borg.stream
           .tail(100, { session: sessionId })
@@ -9777,6 +9804,210 @@ describe("TurnOrchestrator no-output decision rationale", () => {
       .tail(100, { session: sessionId })
       .filter((entry) => entry.kind === "agent_suppressed");
   }
+
+  it("stores the rendered direct closing ledger and reads it only on an explicit stream get", async () => {
+    const { borg, llm } = await openBorg([createEmitAnswerResponse(REPLY)], {
+      configOverrides: {
+        generation: {
+          evidenceLedger: {
+            enabled: true,
+            sectionOptions: { retrieved_raw_stream_evidence: { maxEntries: 1 } },
+          },
+        },
+      },
+    });
+    const deps = closingPageTestDeps(borg);
+    const recall = deps.retrievalPipeline.recallEpisodesForCognition.bind(deps.retrievalPipeline);
+    const sessionId = createSessionId();
+    const remoteSession = createSessionId();
+    try {
+      const prior = await borg.stream.append(
+        { kind: "user_msg", content: "Próba dialogu.", turn_id: "pre-migration-turn" },
+        { session: sessionId },
+      );
+      await borg.stream.append({ kind: "agent_msg", content: "Rozumiem." }, { session: sessionId });
+      const rawRows = await Promise.all(
+        ["Pierwszy tekst źródłowy.", "Drugi tekst źródłowy."].map((content) =>
+          borg.stream.append({ kind: "user_msg", content }, { session: remoteSession }),
+        ),
+      );
+      const episodeId = createEpisodeId();
+      const recallFixture = vi
+        .spyOn(deps.retrievalPipeline, "recallEpisodesForCognition")
+        .mockImplementation(async (query, options) => ({
+          ...(await recall(query, options)),
+          evidence: [
+            ...rawRows.map((entry, index) => ({
+              id: entry.id,
+              source: "raw_stream" as const,
+              text: String(entry.content),
+              provenance: { streamIds: [entry.id] },
+              recallIntentId: "test",
+              matchedTerms: [],
+              score: 0.9 - index * 0.1,
+              scoreBreakdown: {},
+            })),
+            {
+              id: episodeId,
+              source: "episode",
+              text: "Treść odcinka pamięci.",
+              provenance: { episodeId },
+              recallIntentId: "test",
+              matchedTerms: [],
+              score: 0.9,
+              scoreBreakdown: {},
+            },
+          ],
+        }));
+      const turn = await borg.turn({ sessionId, userMessage: USER_MESSAGE, stakes: "low" });
+      recallFixture.mockRestore();
+      expect(turn.path).toBe("system_1");
+      const sources = new ClosingPageSourcesRepository(deps.sqlite).get(turn.turn_id, sessionId)!;
+      const system = systemText(firstFinalizerRequest(llm.requests));
+      const ledger = system
+        .split("<borg_evidence_ledger>")[1]!
+        .split("</borg_evidence_ledger>")[0]!;
+      const renderedLabels = new Set([...ledger.matchAll(/^## (.+)$/gm)].map(([, label]) => label));
+      expect(Object.keys(sources.ledger_sections)).toEqual(
+        EVIDENCE_LEDGER_SECTION_DEFINITIONS.filter(({ label }) => renderedLabels.has(label)).map(
+          ({ id }) => id,
+        ),
+      );
+      const transcript = ledger.split("## 2. Current-Session Transcript\n")[1]!.split("\n## ")[0]!;
+      const raw = ledger.split("## 7. Retrieved Raw Stream Evidence\n")[1]!.split("\n## ")[0]!;
+      expect(raw).toContain(rawRows[0]!.id);
+      expect(raw).not.toContain(rawRows[1]!.id);
+      expect(sources).toMatchObject({
+        attempt: "initial",
+        ledger_sections: {
+          current_session_transcript: {
+            handles: [...transcript.matchAll(/^- id=current_session_stream:(\S+)/gm)].map(
+              ([, id]) => `stream:${id}`,
+            ),
+            omitted_count: 0,
+          },
+          closure_discourse_state: { handles: [], omitted_count: 0 },
+          retrieved_raw_stream_evidence: {
+            handles: [`stream:${rawRows[0]!.id}`],
+            omitted_count: 0,
+          },
+          retrieved_memory_evidence: { handles: [`episode:${episodeId}`], omitted_count: 0 },
+        },
+      });
+      expect(sources).not.toHaveProperty("verification_retrieval");
+
+      const dispatcher = deps.turnOrchestrator.options.toolDispatcher;
+      const readStream = async (id: string, optIn?: boolean) => {
+        const result = await dispatcher.dispatch({
+          toolName: "tool.stream.get",
+          input: {
+            stream_entry_id: id,
+            ...(optIn === undefined ? {} : { include_closing_page_sources: optIn }),
+          },
+          origin: "deliberator",
+          sessionId,
+        });
+        if (!result.ok) throw new Error(result.error);
+        return result.output;
+      };
+      const replyId = turn.agentMessageId!;
+      const plain = await readStream(replyId);
+      expect(plain).toMatchObject({ entry: { turn_id: turn.turn_id, text: REPLY } });
+      expect(plain).not.toHaveProperty("entry.closing_page_sources");
+      expect(await readStream(replyId, false)).toEqual(plain);
+      expect(await readStream(replyId, true)).toMatchObject({
+        entry: {
+          closing_page_sources: {
+            ...sources,
+            disclosure_label: { disclosure_class: "self_private" },
+          },
+        },
+      });
+      expect(await readStream(prior.id, true)).toEqual(await readStream(prior.id));
+    } finally {
+      await borg.close();
+    }
+  });
+
+  it.each([
+    { origin: "user", emissionKind: "suppressed", step: createEmitNoOutputResponse() },
+    { origin: "user", emissionKind: "observed", step: createEmitObserveResponse() },
+    {
+      origin: "autonomous",
+      emissionKind: "continue_thought",
+      step: createFinalizerToolResponse({
+        id: "toolu_continue_page_sources",
+        name: "EmitContinueThought",
+        input: { text: "Keep thinking." },
+      }),
+    },
+  ] as const)(
+    "stores closing sources for $origin/$emissionKind",
+    async ({ origin, emissionKind, step }) => {
+      const { borg } = await openBorg([step]);
+      try {
+        const sessionId = createSessionId();
+        const turn = await borg.turn({
+          sessionId,
+          origin,
+          userMessage: origin === "user" ? USER_MESSAGE : "",
+          ...(origin === "autonomous" ? { audience: "self" } : {}),
+        });
+        expect(turn.emission.kind).toBe(emissionKind);
+        expect(
+          new ClosingPageSourcesRepository(closingPageTestDeps(borg).sqlite).get(
+            turn.turn_id,
+            sessionId,
+          ),
+        ).toMatchObject({ attempt: "initial" });
+      } finally {
+        await borg.close();
+      }
+    },
+  );
+
+  it("reports an insert failure without changing the outcome or writing a stream event", async () => {
+    const { borg } = await openBorg([
+      createEmitAnswerResponse(REPLY),
+      createEmitAnswerResponse(REPLY),
+    ]);
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const sqlite = closingPageTestDeps(borg).sqlite;
+      const sessionId = createSessionId();
+      const normalSession = createSessionId();
+      const normal = await borg.turn({ sessionId: normalSession, userMessage: USER_MESSAGE });
+      sqlite.exec(`
+        CREATE TRIGGER fail_closing_page_insert
+        BEFORE INSERT ON closing_page_sources
+        BEGIN
+          SELECT RAISE(FAIL, 'Synthetic closing-page insert failure');
+        END
+      `);
+
+      const turn = await borg.turn({ sessionId, userMessage: USER_MESSAGE });
+      expect(turn.emission).toMatchObject({ kind: "message", content: REPLY });
+      expect(new ClosingPageSourcesRepository(sqlite).get(turn.turn_id, sessionId)).toBeUndefined();
+      expect(errorLog).toHaveBeenCalledWith(
+        "Turn hook failed",
+        expect.objectContaining({
+          hook: "closing_page_sources",
+          turnId: turn.turn_id,
+          error: expect.stringContaining("Synthetic closing-page insert failure"),
+        }),
+      );
+      const stream = (session: SessionId) => borg.stream.tail(100, { session });
+      expect(stream(sessionId).map(({ kind }) => kind)).toEqual(
+        stream(normalSession).map(({ kind }) => kind),
+      );
+      expect(stream(sessionId).find(({ id }) => id === turn.agentMessageId)?.content).toBe(
+        stream(normalSession).find(({ id }) => id === normal.agentMessageId)?.content,
+      );
+    } finally {
+      errorLog.mockRestore();
+      await borg.close();
+    }
+  });
 
   it.each([
     {

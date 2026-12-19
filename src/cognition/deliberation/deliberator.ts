@@ -5,6 +5,12 @@ import { recordShownGoalPresentations } from "../turn-execution-metrics.js";
 import { computeRetrievalConfidence, type RetrievedEpisode } from "../../retrieval/index.js";
 import { withRetrievedRecordEvidence } from "../record-evidence.js";
 import type { StreamWriter } from "../../stream/index.js";
+import type { ClosingPageSources } from "../persistence/closing-page-sources.js";
+import {
+  addClosingPageSource,
+  collectClosingPageLedgerSources,
+  emptyClosingPageSourceList,
+} from "./closing-page-sources.js";
 import { SystemClock, type Clock } from "../../util/clock.js";
 import { escapeXmlText } from "../../util/prompt-tags.js";
 import type { LLMCompleteOptions, LLMContentBlockMessage } from "../../llm/index.js";
@@ -202,6 +208,7 @@ type RunFinalizerTriadInput = {
   path: RunFinalizerOptions["path"];
   additionalPromptSections: readonly PromptSurfaceAdditionalSection[] | null;
   availableEmissionNames: readonly EmissionToolName[];
+  pageSources: Omit<ClosingPageSources, "attempt">;
   priorUsage?: DeliberationUsage;
   buildResult: (input: FinalizerTriadResultInput) => DeliberationResult;
 };
@@ -943,6 +950,12 @@ export class Deliberator {
       ],
       responseForResult,
     );
+    // The ledger and verification block are fixed across this turn's closing attempts.
+    // The attempt marker follows the decision selected for persistence.
+    const closingPageSources: ClosingPageSources = {
+      attempt: responseForResult === response ? "initial" : "invalid_tool_retry",
+      ...input.pageSources,
+    };
     const result: DeliberationResult = {
       ...input.buildResult({
         finalized,
@@ -950,6 +963,7 @@ export class Deliberator {
         usage,
       }),
       ...(writings === undefined ? {} : { unsentClosingStepWritings: writings }),
+      closingPageSources,
     };
 
     return attachRegenerator(result, async (regeneration) => {
@@ -979,6 +993,10 @@ export class Deliberator {
         emission: regeneratedFinalized.emission,
         tool_calls: toolCalls,
         usage: mergeDeliberationUsage(result.usage, regeneratedResponse.usage),
+        closingPageSources: {
+          ...closingPageSources,
+          attempt: "commitment_regeneration",
+        },
         unsentClosingStepWritings: unsentClosingStepWritings(
           [
             ...(result.unsentClosingStepWritings?.writings ?? []),
@@ -1166,6 +1184,9 @@ export class Deliberator {
         context.sessionReentryContinuityPromptSection,
       ),
     ]);
+    const pageSources = collectClosingPageLedgerSources(
+      finalizerEvidenceLedgerPromptSection == null ? null : finalizerEvidenceLedger,
+    );
     const dialogueBlockMessages = withLedgerImageContentBlocks(
       currentUserBlockMessages,
       finalizerEvidenceLedger,
@@ -1207,6 +1228,7 @@ export class Deliberator {
         additionalPromptSections:
           finalizerGroundingPromptSections.length === 0 ? null : finalizerGroundingPromptSections,
         availableEmissionNames,
+        pageSources: { ledger_sections: pageSources },
         buildResult: ({ finalized, toolCalls, usage }) => ({
           path: "system_1",
           response: finalized.response,
@@ -1443,6 +1465,11 @@ export class Deliberator {
       this.options.finalizerSurfaceVariant,
       effectiveContext.turnOrigin,
     );
+    const verification = {
+      ran: secondaryRetrieval !== null,
+      shown: emptyClosingPageSourceList(),
+      listed: emptyClosingPageSourceList(),
+    };
 
     const shouldRenderAdditionalRetrieval =
       effectiveContext.turnOrigin !== "autonomous" || verificationQuery.length > 0;
@@ -1459,6 +1486,9 @@ export class Deliberator {
                 openQuestions: secondaryRetrieval?.open_questions ?? [],
               },
               retrievalContextBudget,
+              liveFinalizerSurfaceVariant === "legacy"
+                ? (source) => addClosingPageSource(verification.shown, source)
+                : undefined,
             ),
           },
         ])
@@ -1481,6 +1511,11 @@ export class Deliberator {
                         currentTimeMs: baseSystemPromptOptions.nowMs ?? secondaryRetrievalReadAtMs!,
                         ...(liveFinalizerSurfaceVariant === "compact"
                           ? {
+                              onSource: (source, includePayload) =>
+                                addClosingPageSource(
+                                  includePayload ? verification.shown : verification.listed,
+                                  source,
+                                ),
                               onMembershipCarveOutOverflow: (overflow) => {
                                 console.error(
                                   "Plan-requested verification membership carve-out exceeds its token budget",
@@ -1520,6 +1555,7 @@ export class Deliberator {
       path: "system_2",
       additionalPromptSections,
       availableEmissionNames,
+      pageSources: { ledger_sections: pageSources, verification_retrieval: verification },
       priorUsage: planner.usage,
       buildResult: ({ finalized, toolCalls, usage }) => {
         return {

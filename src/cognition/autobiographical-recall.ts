@@ -110,6 +110,7 @@ export type AutobiographicalRecallCapMetadata = {
 
 export type AutobiographicalRecallEvidenceItem = {
   id: string;
+  sourceObjectHandle?: string;
   kind: AutobiographicalRecallSourceKind;
   groupId: string;
   groupLabel: string;
@@ -825,6 +826,7 @@ export class AutobiographicalRecallService {
     for (const event of selected) {
       input.addItem({
         id: `self_decision:${event.occurredAt}:${event.triggerName}`,
+        sourceObjectHandle: `self_decision:${event.id}`,
         kind: "self_decision",
         groupId: "self_decisions",
         groupLabel: stableGroupLabel("self_decisions"),

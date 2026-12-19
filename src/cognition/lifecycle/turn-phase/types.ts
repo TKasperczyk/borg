@@ -26,6 +26,7 @@ import type {
 } from "../../ingestion/index.js";
 import type { PerceptionGateway } from "../../perception/gateway.js";
 import type { TurnOpeningPersistence } from "../../persistence/turn-opening.js";
+import type { ClosingPageSourcesRepository } from "../../persistence/closing-page-sources.js";
 import type { TurnReflectionCoordinator } from "../../reflection/turn-reflection-coordinator.js";
 import type { TurnRetrievalCoordinator } from "../../retrieval/turn-coordinator.js";
 import type { TurnSelfContextBuilder } from "../../self/turn-self-context.js";
@@ -116,6 +117,7 @@ export type TurnPhaseResult = {
 };
 
 export type TurnPhaseCoordinatorOptions = {
+  closingPageSourcesRepository?: Pick<ClosingPageSourcesRepository, "insert">;
   recordEvidenceReader?: import("../../../memory/common/record-evidence.js").RecordEvidenceReader;
   config: Config;
   embeddingClient: EmbeddingClient;

@@ -66,6 +66,7 @@ import {
 } from "./storage-setup.js";
 import { buildToolDispatcher } from "./tools-setup.js";
 import { buildTurnOrchestrator } from "./turn-setup.js";
+import { ClosingPageSourcesRepository } from "../cognition/persistence/closing-page-sources.js";
 import type { BorgDependencies, BorgOpenOptions } from "./types.js";
 import type { SessionId } from "../util/ids.js";
 import { createActivityFacade } from "./facade.js";
@@ -466,6 +467,7 @@ export async function openBorgDependencies(
       clock,
     });
     const turnOrchestrator = buildTurnOrchestrator({
+      closingPageSourcesRepository: new ClosingPageSourcesRepository(sqlite),
       recordIdResolver,
       recordCorrections,
       recordEvidenceReader: {

@@ -5,6 +5,7 @@ import {
 import { z } from "zod";
 import {
   memoryDisclosureLabelMetadataSchema,
+  selfPrivateMemoryDisclosureLabel,
   type MemoryDisclosureLabel,
 } from "../../memory/common/disclosure-label.js";
 import { memoryDisclosurePayloadFields } from "../../memory/common/disclosure-serializers.js";
@@ -14,8 +15,22 @@ import type { StreamEntryId } from "../../util/ids.js";
 import { epochMsToIso } from "../../util/iso-instant.js";
 import { stringifyPromptContent } from "../../util/token-estimate.js";
 import type { ToolDefinition } from "../dispatcher.js";
+import {
+  closingPageSourcesSchema,
+  type ClosingPageSourcesRepository,
+} from "../../cognition/persistence/closing-page-sources.js";
 
-const inputSchema = z.object({ stream_entry_id: streamEntryIdSchema }).strict();
+const inputSchema = z
+  .object({
+    stream_entry_id: streamEntryIdSchema,
+    include_closing_page_sources: z
+      .boolean()
+      .optional()
+      .describe(
+        "Include the sources recorded for this turn's closing evidence ledger and verification retrieval.",
+      ),
+  })
+  .strict();
 const recordedToolCallSchema = z.object({
   name: z.string().nullable(),
   input: z.unknown(),
@@ -40,6 +55,12 @@ const outputSchema = z.object({
       disclosure_label: memoryDisclosureLabelMetadataSchema,
       frame_anomalies: z.array(frameAnomalyAnnotationSchema).optional(),
       tool_calls: z.array(recordedToolCallSchema).optional(),
+      closing_page_sources: closingPageSourcesSchema
+        .extend({
+          disclosure: z.string(),
+          disclosure_label: memoryDisclosureLabelMetadataSchema,
+        })
+        .optional(),
     })
     .nullable(),
 });
@@ -62,6 +83,7 @@ function recordedToolCalls(calls: readonly unknown[]): z.infer<typeof recordedTo
 }
 
 export function createStreamGetTool(options: {
+  closingPageSourcesRepository?: Pick<ClosingPageSourcesRepository, "get">;
   readEntry: (id: StreamEntryId) => Promise<{
     entry: StreamEntry;
     active: boolean;
@@ -86,6 +108,10 @@ export function createStreamGetTool(options: {
       const result = await options.readEntry(input.stream_entry_id);
       if (result === null) return { entry: null };
       const { entry } = result;
+      const closingPageSources =
+        input.include_closing_page_sources === true && entry.turn_id !== undefined
+          ? options.closingPageSourcesRepository?.get(entry.turn_id, entry.session_id)
+          : undefined;
       return {
         entry: {
           id: entry.id,
@@ -104,6 +130,14 @@ export function createStreamGetTool(options: {
           ...(entry.tool_calls === undefined
             ? {}
             : { tool_calls: recordedToolCalls(entry.tool_calls) }),
+          ...(closingPageSources === undefined
+            ? {}
+            : {
+                closing_page_sources: {
+                  ...closingPageSources,
+                  ...memoryDisclosurePayloadFields(selfPrivateMemoryDisclosureLabel()),
+                },
+              }),
           ...memoryDisclosurePayloadFields(result.disclosureLabel),
         },
       };

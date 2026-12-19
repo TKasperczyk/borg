@@ -86,6 +86,7 @@ import type { PromptOverrideRepository } from "./prompts/override-repository.js"
 import { detectAffectiveSignal } from "./perception/affective-signal.js";
 import { PerceptionGateway } from "./perception/gateway.js";
 import { TurnOpeningPersistence } from "./persistence/turn-opening.js";
+import type { ClosingPageSourcesRepository } from "./persistence/closing-page-sources.js";
 import { PendingProceduralAttemptTracker } from "./procedural/pending-attempt-tracker.js";
 import { TurnContextCompiler } from "./recency/index.js";
 import type { Reflector } from "./reflection/index.js";
@@ -135,6 +136,7 @@ export type TurnResult = {
 };
 
 export type TurnOrchestratorOptions = {
+  closingPageSourcesRepository: Pick<ClosingPageSourcesRepository, "insert">;
   recordEvidenceReader?: import("../memory/common/record-evidence.js").RecordEvidenceReader;
   config: Config;
   retrievalPipeline: RetrievalPipeline;
@@ -400,6 +402,7 @@ export class TurnOrchestrator {
       tracer: this.tracer,
     });
     this.turnPhaseCoordinator = new TurnPhaseCoordinator({
+      closingPageSourcesRepository: options.closingPageSourcesRepository,
       recordEvidenceReader: options.recordEvidenceReader,
       sessionLock: this.sessionLock,
       config: options.config,
