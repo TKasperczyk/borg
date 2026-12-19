@@ -8,7 +8,7 @@ import type { EmbeddingClient } from "../../embeddings/index.js";
 import { type LLMCompleteOptions } from "../../llm/index.js";
 import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
 import { StreamIngestionCoordinator } from "../../cognition/ingestion/index.js";
-import { createOfflineTestHarness } from "../../offline/test-support.js";
+import { createEpisodeFixture, createOfflineTestHarness } from "../../offline/test-support.js";
 import {
   QUARANTINED_USER_ENTRY_EVENT,
   StreamWatermarkRepository,
@@ -2982,12 +2982,12 @@ describe("episodic extractor", () => {
     }
 
     function chunkLineFor(prompt: string, entryId: string): Record<string, unknown> {
-      const line = prompt
+      const lines = prompt
         .split("\n")
-        .find((candidate) => candidate.startsWith(`{"id":"${entryId}"`));
+        .filter((candidate) => candidate.startsWith(`{"id":"${entryId}"`));
 
-      expect(line).toBeDefined();
-      return JSON.parse(line!) as Record<string, unknown>;
+      expect(lines).toHaveLength(1);
+      return JSON.parse(lines[0]!) as Record<string, unknown>;
     }
 
     it("extracts the message and gives the model the stored reason as private reasoning", async () => {
@@ -3051,6 +3051,190 @@ describe("episodic extractor", () => {
       expect((await harness.repo.listAll()).map((episode) => episode.source_stream_ids)).toEqual([
         [user.id],
       ]);
+    });
+
+    it("extracts a chosen silence toward a message already past the ingestion watermark", async () => {
+      const clock = new ManualClock(1_000);
+      const llm = new FakeLLMClient();
+      const harness = await createOfflineTestHarness({ clock, llmClient: llm });
+      cleanup.push(harness.cleanup);
+      const { streamWriter, episodicRepository: repo } = harness;
+      const { entryIndex } = harness.createContext();
+      const audience = "Planning room";
+      const originAudience = harness.entityRepository.resolveAudienceLabel(audience);
+      const first = await streamWriter.append({
+        kind: "user_msg",
+        content: "The meeting moved to Friday.",
+        audience,
+      });
+      clock.advance(1);
+      const second = await streamWriter.append({
+        kind: "user_msg",
+        content: "I sent the revised invitation.",
+        audience,
+      });
+      const priorSources = [first.id, second.id];
+      const silenceSources = [second.id];
+      await repo.createEpisode(createEpisodeFixture({ source_stream_ids: priorSources }));
+      const priorEpisode = await repo.findBySourceStreamIds(priorSources);
+      expect(priorEpisode).not.toBeNull();
+      const watermarkRepository = new StreamWatermarkRepository({ db: harness.db, clock });
+      const coordinator = new StreamIngestionCoordinator({
+        extractor: new EpisodicExtractor({
+          dataDir: harness.tempDir,
+          episodicRepository: repo,
+          embeddingClient: harness.embeddingClient,
+          llmClient: llm,
+          model: "claude-haiku",
+          entityRepository: harness.entityRepository,
+          entryIndex,
+          clock,
+        }),
+        entryIndex,
+        watermarkRepository,
+        dataDir: harness.tempDir,
+        minEntriesThreshold: 1,
+      });
+      const processName = "episodic-extractor";
+      watermarkRepository.set(processName, DEFAULT_SESSION_ID, {
+        lastTs: second.timestamp,
+        lastEntryId: second.id,
+      });
+      llm.pushResponse(
+        createEpisodeToolResponse([
+          {
+            title: "Invitation read in silence",
+            narrative:
+              "I read that the revised invitation was sent and chose to leave it unanswered.",
+            source_stream_ids: silenceSources,
+            participants: [],
+            tags: ["silence"],
+            confidence: 0.9,
+            significance: 0.3,
+          },
+        ]),
+      );
+      clock.advance(1);
+      const responseTo = {
+        kind: "stream_backlog" as const,
+        from_cursor_exclusive: { ts: first.timestamp, entryId: first.id },
+        through_cursor_inclusive: { ts: second.timestamp, entryId: second.id },
+        source_entry_ids: silenceSources,
+        count: silenceSources.length,
+      };
+      const silence = await streamWriter.append({
+        kind: "agent_suppressed",
+        content: {
+          reason: "finalizer_no_output",
+          user_entry_id: second.id,
+          decision_rationale: rationale,
+        },
+        response_to: responseTo,
+      });
+
+      await expect(
+        coordinator.ingest(DEFAULT_SESSION_ID, {
+          answeredWindow: {
+            responseTo,
+            terminalCursor: { ts: silence.timestamp, entryId: silence.id },
+          },
+        }),
+      ).resolves.toEqual({
+        ran: true,
+        processedEntries: 1,
+        extractionResult: { inserted: 1, updated: 0, skipped: 0 },
+      });
+
+      expect(llm.requests).toHaveLength(1);
+      const prompt = promptOf(llm);
+      expect(chunkLineFor(prompt, second.id)).toMatchObject({
+        kind: "user_msg",
+        content: second.content,
+        audience: `(audience routing label) ${audience}`,
+        your_chosen_silence: {
+          timestamp: silence.timestamp,
+          message_ids: silenceSources,
+          your_private_reasoning_never_sent: rationale,
+        },
+      });
+      expect(prompt).not.toContain(first.id);
+      expect(prompt).not.toContain(silence.id);
+      expect(await repo.findBySourceStreamIds(silenceSources)).toMatchObject({
+        source_stream_ids: silenceSources,
+        audience_entity_id: originAudience,
+        origin_audience_entity_ids: [originAudience],
+        shared: false,
+      });
+      expect(await repo.findBySourceStreamIds(priorSources)).toEqual(priorEpisode);
+      expect(watermarkRepository.get(processName, DEFAULT_SESSION_ID)).toMatchObject({
+        lastTs: silence.timestamp,
+        lastEntryId: silence.id,
+      });
+      await expect(coordinator.ingest(DEFAULT_SESSION_ID)).resolves.toEqual({
+        ran: false,
+        processedEntries: 0,
+      });
+      expect(llm.requests).toHaveLength(1);
+    });
+
+    it.each([
+      { description: "without a stored reason", inactive: false },
+      { description: "with an inactive message", inactive: true },
+    ])("does not bring back a message for a silence $description", async ({ inactive }) => {
+      const harness = await createRelationalExtractorHarness();
+      const user = await harness.writer.append({ kind: "user_msg", content: "A message." });
+      if (inactive) {
+        await harness.writer.append({
+          kind: "internal_event",
+          content: { event: QUARANTINED_USER_ENTRY_EVENT, source_stream_entry_id: user.id },
+        });
+      }
+      const silence = await harness.writer.append({
+        kind: "agent_suppressed",
+        content: {
+          user_entry_id: user.id,
+          ...(inactive
+            ? { reason: "finalizer_no_output", decision_rationale: rationale }
+            : { reason: "generation_gate" }),
+        },
+      });
+      const llm = new FakeLLMClient();
+
+      await expect(
+        extractorFor(harness, llm).extractFromStream({ entryIds: [silence.id] }),
+      ).resolves.toEqual({ inserted: 0, updated: 0, skipped: 0 });
+      expect(llm.requests).toHaveLength(0);
+    });
+
+    it("uses only the in-window message of a silence that already has a message in the window", async () => {
+      const harness = await createRelationalExtractorHarness();
+      const first = await harness.writer.append({ kind: "user_msg", content: "Pierwsza." });
+      harness.clock.advance(1);
+      const second = await harness.writer.append({ kind: "user_msg", content: "Druga." });
+      await harness.writer.append({
+        kind: "agent_suppressed",
+        content: {
+          reason: "finalizer_no_output",
+          user_entry_ids: [first.id, second.id],
+          decision_rationale: rationale,
+        },
+      });
+      const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+
+      await extractorFor(harness, llm).extractFromStream({
+        sinceCursor: { ts: first.timestamp, entryId: first.id },
+      });
+
+      expect(llm.requests).toHaveLength(1);
+      const prompt = promptOf(llm);
+      expect(prompt).not.toContain(first.id);
+      expect(chunkLineFor(prompt, second.id)).toMatchObject({
+        content: second.content,
+        your_chosen_silence: {
+          message_ids: [second.id],
+          your_private_reasoning_never_sent: rationale,
+        },
+      });
     });
 
     it("keeps out a message named only by a silence without a stored reason in the same pass", async () => {

@@ -123,6 +123,7 @@ export function buildStreamIngestionCoordinator(
       llmClient: options.lazyLlmClient,
       model: options.config.anthropic.models.extraction,
       entityRepository: options.entityRepository,
+      entryIndex: options.entryIndex,
       relationalSlotRepository: options.relationalSlotRepository,
       workingMemoryStore: options.workingMemoryStore,
       defaultUser: options.config.defaultUser,

@@ -803,6 +803,7 @@ export function createBorgFacades(deps: BorgDependencies): BorgFacades {
           llmClient: deps.llmFactory(),
           model: deps.config.anthropic.models.extraction,
           entityRepository: deps.entityRepository,
+          entryIndex: deps.entryIndex,
           relationalSlotRepository: deps.relationalSlotRepository,
           workingMemoryStore: deps.workingMemoryStore,
           defaultUser: deps.config.defaultUser,

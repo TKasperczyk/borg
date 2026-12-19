@@ -21,10 +21,13 @@ import {
   filterActiveStreamEntries,
   isEpisodicSourceEntry,
   isNarrativeStreamEntry,
+  loadActiveSessionTranscriptEntries,
+  readStreamEntryAtOffset,
   streamEntryObservedAt,
   taskEventSchema,
   type StreamCursor,
   type StreamEntry,
+  type StreamEntryIndexRepository,
   type TaskEvent,
 } from "../../stream/index.js";
 import type { AgentSuppressedStreamContent } from "../../cognition/generation/types.js";
@@ -145,6 +148,7 @@ export type EpisodicExtractorOptions = {
   llmClient: LLMClient;
   model: string;
   entityRepository: EntityRepository;
+  entryIndex?: Pick<StreamEntryIndexRepository, "lookupMany" | "annotateFrameAnomalies">;
   relationalSlotRepository?: RelationalSlotRepository;
   workingMemoryStore?: Pick<WorkingMemoryStore, "sanitizePendingActionsForRelationalSlot">;
   defaultUser?: string;
@@ -1321,7 +1325,6 @@ export class EpisodicExtractor {
       dataDir: this.options.dataDir,
       sessionId: session,
     });
-    const streamEntries: StreamEntry[] = [];
     const contextEntries: StreamEntry[] = [];
     const explicitEntryIds =
       extractOptions.entryIds === undefined
@@ -1341,17 +1344,13 @@ export class EpisodicExtractor {
 
       contextEntries.push(entry);
 
-      if (isEpisodicSourceEntry(entry)) {
-        streamEntries.push(entry);
-      }
-
       if (explicitEntryIds !== null && contextEntries.length >= explicitEntryIds.size) {
         break;
       }
     }
 
     const audienceLabelsById = new Map<string, string>();
-    const normalizedContextEntries = contextEntries.map((entry) => {
+    const normalizeAudience = (entry: StreamEntry): StreamEntry => {
       if (entry.audience === undefined || entry.audience.trim().length === 0) {
         return entry;
       }
@@ -1363,36 +1362,81 @@ export class EpisodicExtractor {
         ...entry,
         audience: resolved.entityId,
       };
-    });
-    const normalizedContextEntriesById = new Map(
-      normalizedContextEntries.map((entry) => [entry.id, entry]),
+    };
+    const activeContextEntries = filterActiveStreamEntries(contextEntries.map(normalizeAudience));
+    const windowUserEntryIds = new Set<string>(
+      contextEntries.flatMap((entry) => (entry.kind === "user_msg" ? [entry.id] : [])),
     );
-    const normalizedStreamEntries = streamEntries.map(
-      (entry) => normalizedContextEntriesById.get(entry.id) ?? entry,
-    );
-    const activeContextEntries = filterActiveStreamEntries(normalizedContextEntries);
-    const activeContextById = new Map(activeContextEntries.map((entry) => [entry.id, entry]));
-    const activeStreamEntryIds = new Set(activeContextEntries.map((entry) => entry.id));
     // A message named only by silences without a stored reason (a gate or guard stopped the turn)
     // stays out. A silence the entity chose, which stores its reason, keeps the message and goes
     // to the model with it.
     const suppressedUserEntryIds = new Set<string>();
     const chosenSilenceByUserEntryId = new Map<string, ChosenSilence>();
+    const carriedUserEntryIds = new Set<string>();
 
     for (const entry of activeContextEntries) {
       const rationale = chosenSilenceRationale(entry);
-
-      for (const userEntryId of suppressedUserEntryIdsFromMarker(entry)) {
-        if (rationale === null) {
+      const userEntryIds = suppressedUserEntryIdsFromMarker(entry);
+      if (rationale === null) {
+        for (const userEntryId of userEntryIds) {
           suppressedUserEntryIds.add(userEntryId);
-        } else {
-          chosenSilenceByUserEntryId.set(userEntryId, { entry, rationale });
         }
+        continue;
+      }
+
+      const hasWindowMessage = userEntryIds.some((id) => windowUserEntryIds.has(id));
+      for (const userEntryId of userEntryIds) {
+        if (!hasWindowMessage) {
+          carriedUserEntryIds.add(userEntryId);
+        } else if (!windowUserEntryIds.has(userEntryId)) {
+          continue;
+        }
+        chosenSilenceByUserEntryId.set(userEntryId, { entry, rationale });
       }
     }
 
-    const extractableStreamEntries = normalizedStreamEntries
-      .filter((entry) => activeStreamEntryIds.has(entry.id))
+    // The watermark can already cover every message named by a new chosen silence.
+    // Recover those source lines only for this extraction pass.
+    if (carriedUserEntryIds.size > 0) {
+      const { dataDir, entryIndex, entityRepository } = this.options;
+      const carriedEntries: StreamEntry[] = [];
+      if (entryIndex !== undefined) {
+        const records = [...entryIndex.lookupMany([...carriedUserEntryIds]).values()]
+          .filter((record) => record.active && record.session_id === session)
+          .sort((left, right) => left.byte_offset - right.byte_offset);
+        for (const record of records) {
+          const entry = readStreamEntryAtOffset({
+            dataDir,
+            sessionId: session,
+            byteOffset: record.byte_offset,
+            entryIndex,
+          });
+          if (
+            entry?.kind === "user_msg" &&
+            entry.id === record.entry_id &&
+            entry.session_id === session
+          ) {
+            carriedEntries.push(entityRepository.resolveReferences(entry));
+          }
+        }
+      } else {
+        const transcript = await loadActiveSessionTranscriptEntries(reader);
+        for (const entry of transcript) {
+          if (
+            entry.kind === "user_msg" &&
+            entry.session_id === session &&
+            carriedUserEntryIds.has(entry.id)
+          ) {
+            carriedEntries.push(entry);
+          }
+        }
+      }
+      activeContextEntries.unshift(...carriedEntries.map(normalizeAudience));
+    }
+
+    const activeContextById = new Map(activeContextEntries.map((entry) => [entry.id, entry]));
+    const extractableStreamEntries = activeContextEntries
+      .filter(isEpisodicSourceEntry)
       .filter(
         (entry) =>
           entry.kind !== "user_msg" ||
