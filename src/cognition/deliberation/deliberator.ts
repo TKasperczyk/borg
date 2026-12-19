@@ -9,6 +9,7 @@ import type { ClosingPageSources } from "../persistence/closing-page-sources.js"
 import {
   addClosingPageSource,
   collectClosingPageLedgerSources,
+  collectClosingPageSharedStateSources,
   emptyClosingPageSourceList,
 } from "./closing-page-sources.js";
 import { SystemClock, type Clock } from "../../util/clock.js";
@@ -78,9 +79,10 @@ import { formatTurnPlanForThought, persistDeliberationThoughts } from "./thought
 import { NOOP_TRACER, toTraceJsonValue, type TurnTracer } from "../../tracing/tracer.js";
 import {
   buildCompactPlannerLedgerPrompt,
-  renderEvidenceLedger,
   truncateTextForCompactPlannerLedger,
 } from "../evidence-ledger/index.js";
+import { renderEvidenceLedgerPage } from "../evidence-ledger/finalizer-ledger.js";
+import { LEDGER_SHARED_STATE_SOURCES } from "../evidence-ledger/types.js";
 import type {
   FinalizerInvalidToolDiagnostic,
   FinalizerNoOutputCategory,
@@ -1167,26 +1169,31 @@ export class Deliberator {
       context.evidenceLedger,
       { maxImagesPerLlmCall: this.options.maxImagesPerLlmCall },
     );
-    const finalizerEvidenceLedgerPromptSection =
-      finalizerEvidenceLedger === undefined || finalizerEvidenceLedger === null
-        ? context.evidenceLedgerPromptSection
-        : finalizerEvidenceLedger === context.evidenceLedger &&
-            context.evidenceLedgerPromptSection !== undefined &&
-            context.evidenceLedgerPromptSection !== null
-          ? context.evidenceLedgerPromptSection
-          : renderEvidenceLedger(finalizerEvidenceLedger, {
-              sharedState: this.options.sharedStateRenderOptions,
-            });
+    const ledgerPage =
+      finalizerEvidenceLedger == null ||
+      (finalizerEvidenceLedger === context.evidenceLedger &&
+        context.evidenceLedgerPromptSection != null)
+        ? {
+            text: context.evidenceLedgerPromptSection,
+            sharedStateSources: finalizerEvidenceLedger?.[LEDGER_SHARED_STATE_SOURCES],
+          }
+        : renderEvidenceLedgerPage(finalizerEvidenceLedger, {
+            sharedState: this.options.sharedStateRenderOptions,
+          });
     const finalizerGroundingPromptSections = compactPromptSurfaceAdditionalSections([
-      promptSurfaceAdditionalSection("borg_evidence_ledger", finalizerEvidenceLedgerPromptSection),
+      promptSurfaceAdditionalSection("borg_evidence_ledger", ledgerPage.text),
       promptSurfaceAdditionalSection(
         "borg_session_reentry_continuity",
         context.sessionReentryContinuityPromptSection,
       ),
     ]);
-    const pageSources = collectClosingPageLedgerSources(
-      finalizerEvidenceLedgerPromptSection == null ? null : finalizerEvidenceLedger,
-    );
+    const sharedStateSources = collectClosingPageSharedStateSources(ledgerPage.sharedStateSources);
+    const pageSources = {
+      ledger_sections: collectClosingPageLedgerSources(
+        ledgerPage.text == null ? null : finalizerEvidenceLedger,
+      ),
+      ...(sharedStateSources === undefined ? {} : { shared_audience_state: sharedStateSources }),
+    };
     const dialogueBlockMessages = withLedgerImageContentBlocks(
       currentUserBlockMessages,
       finalizerEvidenceLedger,
@@ -1228,7 +1235,7 @@ export class Deliberator {
         additionalPromptSections:
           finalizerGroundingPromptSections.length === 0 ? null : finalizerGroundingPromptSections,
         availableEmissionNames,
-        pageSources: { ledger_sections: pageSources },
+        pageSources,
         buildResult: ({ finalized, toolCalls, usage }) => ({
           path: "system_1",
           response: finalized.response,
@@ -1555,7 +1562,7 @@ export class Deliberator {
       path: "system_2",
       additionalPromptSections,
       availableEmissionNames,
-      pageSources: { ledger_sections: pageSources, verification_retrieval: verification },
+      pageSources: { ...pageSources, verification_retrieval: verification },
       priorUsage: planner.usage,
       buildResult: ({ finalized, toolCalls, usage }) => {
         return {

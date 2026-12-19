@@ -21,6 +21,8 @@ import {
   type EvidenceLedger,
   type EvidenceLedgerBuildInput,
 } from "../../evidence-ledger/index.js";
+import { renderEvidenceLedgerPage } from "../../evidence-ledger/finalizer-ledger.js";
+import { LEDGER_SHARED_STATE_SOURCES } from "../../evidence-ledger/types.js";
 import type { ActualFrameAnomalyClassification } from "../../frame-anomaly/index.js";
 import type { ActiveParticipant, ParticipantProfileContext } from "../../participants.js";
 import type { ParticipantRoster } from "../../perception/index.js";
@@ -1320,9 +1322,10 @@ async function buildEvidenceLedgerFinalizerContextInternal(input: {
     previousSharedState,
     renderOptions,
   );
-  const rendered = renderEvidenceLedger(ledger, {
+  const { text: rendered, sharedStateSources } = renderEvidenceLedgerPage(ledger, {
     sharedState: renderOptions,
   });
+  ledger[LEDGER_SHARED_STATE_SOURCES] = sharedStateSources;
   const sharedStateSummary = summarizeSharedStateArtifactRender(ledger.sharedState, renderOptions);
   const traceSummary = summarizeEvidenceLedgerTrace({
     ...ledger,

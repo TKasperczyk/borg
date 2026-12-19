@@ -30,6 +30,7 @@ import { OPEN_QUESTION_REFUSAL_STATE_NOTE } from "../../memory/self/open-questio
 import type { EvidenceItem, RetrievedEpisode, RetrievedSemantic } from "../../retrieval/index.js";
 import type { TurnTraceData, TurnTraceEventName, TurnTracer } from "../../tracing/tracer.js";
 import { renderInboundBatch, type HydratedInboundMessage } from "../turn-input.js";
+import { collectClosingPageLedgerSources } from "../deliberation/closing-page-sources.js";
 import {
   createEpisodeFixture,
   createRetrievalScoreFixture,
@@ -1730,6 +1731,20 @@ describe("EvidenceLedgerBuilder", () => {
     expect(assistantSidebar?.text).toContain("### Borg / Assistant");
     expect(assistantSidebar?.text).toContain(`${assistantEntry.id} [`);
     expect(assistantSidebar?.text).toContain("boundary review should happen");
+
+    const compacted = compactEvidenceLedger(ledger, {
+      sectionOptions: { current_session_transcript: { maxEntries: 2 } },
+    }).ledger;
+    const transcript = compacted.sections.find(({ id }) => id === "current_session_transcript")!;
+    expect(renderSection(transcript)).not.toContain("Alice will review the API boundary");
+    const sources = collectClosingPageLedgerSources(compacted);
+    expect(sources.current_session_transcript?.handles).not.toContain(`stream:${aliceEntry.id}`);
+    expect(sources.current_session_attribution_sidebar?.handles).toEqual([
+      `stream:${aliceEntry.id}`,
+      `stream:${benEntry.id}`,
+      `stream:${assistantEntry.id}`,
+    ]);
+    expect(sources.attribution_matrix).toEqual({ handles: [], omitted_count: 0 });
   });
 
   it("omits optional attribution sections for a single active speaker", async () => {
@@ -2722,6 +2737,11 @@ describe("EvidenceLedgerBuilder", () => {
     expect(entry?.text).toContain("Give Bob exhaustive launch replies.");
     expect(entry?.text).toContain(`private-to=${alice}`);
     expect(entry?.text).toContain(`private-to=${bob}`);
+    expect(collectClosingPageLedgerSources(ledger).contradictions_quarantines?.handles).toEqual([
+      "review_queue:41",
+      `commitment:${firstCommitmentId}`,
+      `commitment:${secondCommitmentId}`,
+    ]);
   });
 
   it("renders disclosure labels on retrieved open-question evidence", async () => {
@@ -5432,6 +5452,10 @@ describe("EvidenceLedgerBuilder", () => {
     expect(samples.text).not.toContain("tail should not appear");
     expect(samples.text).toContain("scheduled omitted thread");
     expect(samples.text).toContain("committed omitted thread");
+    expect(samples.text).toContain("completed older omitted thread");
+    expect(collectClosingPageLedgerSources(ledger).action_states?.handles).toEqual(
+      actions.map(({ id }) => `action:${id}`),
+    );
   });
 
   it("renders relevant resolved open questions from the repository with state metadata", async () => {

@@ -8,6 +8,7 @@ import {
 } from "../../../stream/frame-anomaly.js";
 import { isQuarantinedUserEntryMarker } from "../../../stream/index.js";
 import { stringifyPromptContent } from "../../../util/token-estimate.js";
+import { RENDERED_RECORD_HANDLES } from "../../../util/rendered-record-handles.js";
 import { commitmentReconciliationReviewDisclosureLabel } from "../../../memory/review-queue/index.js";
 import { correctionMemoryDisclosureLabel } from "../../../memory/common/disclosure-serializers.js";
 import {
@@ -31,8 +32,9 @@ import {
 
 function commitmentReviewText(
   review: NonNullable<BuilderSectionContext["input"]["pendingCommitmentReviews"]>[number],
-): string {
+) {
   const lines = [review.reason];
+  const handles = [`review_queue:${review.review_id}`];
 
   for (const member of review.members) {
     const disclosure = renderMemoryDisclosureLabelForModel(
@@ -41,9 +43,10 @@ function commitmentReviewText(
     const directive = member.directive ?? member.directive_family;
 
     lines.push(`- commitment ${member.id}: ${directive} (${disclosure})`);
+    if (member.directive != null) handles.push(`commitment:${member.id}`);
   }
 
-  return lines.join("\n");
+  return { text: lines.join("\n"), handles };
 }
 
 export function addContradictionsAndQuarantinesSection(context: BuilderSectionContext): void {
@@ -148,6 +151,7 @@ export function addContradictionsAndQuarantinesSection(context: BuilderSectionCo
       actor: "system",
       trust_rank: QUARANTINE_TRUST_RANK,
       text: stringifyPromptContent(entry.content),
+      [RENDERED_RECORD_HANDLES]: [`stream:${entry.id}`],
       stream_index: context.resolver.streamOrderById.get(entry.id),
       state:
         restored.length === 0
@@ -179,6 +183,7 @@ export function addContradictionsAndQuarantinesSection(context: BuilderSectionCo
         actor: "system",
         trust_rank: QUARANTINE_TRUST_RANK,
         text: correction.reason,
+        [RENDERED_RECORD_HANDLES]: [`review_queue:${correction.id}`],
         value: correction.kind,
         state: appendMemoryDisclosureState({
           state: correction.resolved_at === null ? "open" : "resolved",
@@ -199,6 +204,7 @@ export function addContradictionsAndQuarantinesSection(context: BuilderSectionCo
 
   for (const review of context.input.pendingCommitmentReviews ?? []) {
     const disclosureLabel = commitmentReconciliationReviewDisclosureLabel(review.refs);
+    const body = commitmentReviewText(review);
 
     addEntry(
       context.buckets,
@@ -209,7 +215,8 @@ export function addContradictionsAndQuarantinesSection(context: BuilderSectionCo
         session_scope: scopeFromStreamIds(review.source_stream_entry_ids, context.resolver),
         actor: "system",
         trust_rank: QUARANTINE_TRUST_RANK,
-        text: commitmentReviewText(review),
+        text: body.text,
+        [RENDERED_RECORD_HANDLES]: body.handles,
         value: `${review.refs.target_type}:${review.subkind}`,
         state: appendMemoryDisclosureState({
           state: "open",

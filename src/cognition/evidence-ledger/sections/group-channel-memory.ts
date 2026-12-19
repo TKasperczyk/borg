@@ -1,4 +1,5 @@
 import { goalBlockStateFields } from "../../../memory/self/goal-blocks.js";
+import { RENDERED_RECORD_HANDLES } from "../../../util/rendered-record-handles.js";
 import {
   DEFAULT_ACTION_THREAD_RENDER_LIMIT,
   DEFAULT_ACTION_THREAD_SOURCE_RECORD_LIMIT,
@@ -93,6 +94,7 @@ export function addGroupChannelMemorySection(context: BuilderSectionContext): vo
       "group_channel_memory",
       cappedTrustRank({
         id: `group_relational_slot:${slot.id}`,
+        [RENDERED_RECORD_HANDLES]: [`relational_slot:${slot.id}`],
         source_type: "relational_slot",
         session_scope: slotScope(slot, context.resolver),
         actor: "memory",
@@ -195,6 +197,7 @@ export function addGroupChannelMemorySection(context: BuilderSectionContext): vo
     const disclosureLabel = goalMemoryDisclosureLabel(goal);
     addEntry(context.buckets, "group_channel_memory", {
       id: `group_goal:${goal.id}`,
+      [RENDERED_RECORD_HANDLES]: [`goal:${goal.id}`],
       source_type: "system_metadata",
       session_scope: scopeFromStreamIds(goal.source_stream_entry_ids ?? [], context.resolver),
       actor: "memory",
@@ -256,6 +259,7 @@ export function addGroupChannelMemorySection(context: BuilderSectionContext): vo
       "group_channel_memory",
       cappedTrustRank({
         id: `group_action:${action.id}`,
+        [RENDERED_RECORD_HANDLES]: [`action:${action.id}`],
         source_type: "action_record",
         session_scope: actionScope(action, context.resolver),
         actor: action.actor === "borg" ? "assistant" : "user",

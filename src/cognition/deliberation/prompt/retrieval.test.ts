@@ -17,7 +17,9 @@ import {
   unknownMemoryDisclosureLabel,
 } from "../../../retrieval/index.js";
 import { ManualClock } from "../../../util/clock.js";
-import type { CommitmentId } from "../../../util/ids.js";
+import { DEFAULT_SESSION_ID, createStreamEntryId, type CommitmentId } from "../../../util/ids.js";
+import type { StreamEntry } from "../../../stream/index.js";
+import { CitationResolver } from "../../../retrieval/citations.js";
 import {
   DEFAULT_PLAN_REQUESTED_VERIFICATION_MEMBERSHIP_TOKEN_BUDGET,
   DELIBERATION_S2_CONFIDENCE_FLOOR,
@@ -608,6 +610,88 @@ describe("retrieval confidence prompt rendering", () => {
 });
 
 describe("plan-requested compact terminal retrieval", () => {
+  it("records rendered episode citation bodies and excludes unresolved and reference-only ids", () => {
+    const citationBody = "Text of a resolved citation.";
+    const citationId = createStreamEntryId();
+    const unresolvedId = createStreamEntryId();
+    const thirdId = createStreamEntryId();
+    const referenceId = createStreamEntryId();
+    const makeEntry = (id: StreamEntry["id"], content: string): StreamEntry => ({
+      id,
+      timestamp: 100,
+      kind: "user_msg",
+      content,
+      session_id: DEFAULT_SESSION_ID,
+      compressed: false,
+      sender_entity_id: null,
+      reply_target_entity_id: null,
+    });
+    const thirdBody = "Text of the third citation.";
+    const resolver = new CitationResolver({ dataDir: "." });
+    const citationChain = resolver.resolveCitationChainFromMap(
+      [citationId, unresolvedId, thirdId],
+      new Map([
+        [citationId, makeEntry(citationId, citationBody)],
+        [thirdId, makeEntry(thirdId, thirdBody)],
+      ]),
+    );
+    const episode = createEpisodeFixture({
+      source_stream_ids: [citationId, unresolvedId, thirdId, referenceId],
+    });
+    const input = {
+      evidence: [],
+      episodes: [
+        {
+          episode,
+          citationChain,
+          score: 0.8,
+          rawScore: 0.8,
+          scoreBreakdown: createRetrievalScoreFixture(),
+        },
+      ],
+      semantic: {
+        matched_node_ids: [],
+        matched_nodes: [],
+        supports: [],
+        contradicts: [],
+        categories: [],
+        support_hits: [],
+        causal_hits: [],
+        contradiction_hits: [],
+        category_hits: [],
+      },
+      open_questions: [],
+    };
+    const episodeHandle = `episode:${episode.id}`;
+    const citationHandle = `stream:${citationId}`;
+    const legacy = vi.fn();
+    const legacyPage = summarizeRetrievedEvidence("Verification", input, 10_000, legacy);
+    expect(legacyPage).toContain(citationBody);
+    expect(legacyPage).toContain(unresolvedId);
+    expect(legacyPage).not.toContain(thirdBody);
+    expect(legacy.mock.calls).toEqual([[episodeHandle], [citationHandle]]);
+
+    const rowsTotalReadAtMs = 1_000;
+    const onSource = vi.fn();
+    const render = (payloadBudget: number) =>
+      renderPlanRequestedVerificationRetrieval(input, payloadBudget, 10_000, {
+        rowsTotalReadAtMs,
+        onSource,
+      });
+    const compactPage = render(10_000);
+    expect(compactPage).toContain(citationBody);
+    expect(compactPage).toContain(thirdBody);
+    expect(compactPage).toContain(referenceId);
+    expect(onSource.mock.calls).toEqual([
+      [episodeHandle, true],
+      [citationHandle, true],
+      [`stream:${thirdId}`, true],
+    ]);
+
+    onSource.mockClear();
+    expect(render(1)).not.toContain(citationBody);
+    expect(onSource.mock.calls).toEqual([[episodeHandle, false]]);
+  });
   it("carries requested payload exactly, accounting after XML escaping", () => {
     const payload = `<verified attr="x">${'&<>"'.repeat(40)}</verified>`;
     const rendered = renderPlanRequestedVerificationRetrieval(
@@ -711,9 +795,7 @@ describe("plan-requested compact terminal retrieval", () => {
           contradiction_hits: [],
           category_hits: [],
         },
-        open_questions: [
-          { id: "oq_1", question: "does the residual decompose?", urgency: 0.5 },
-        ],
+        open_questions: [{ id: "oq_1", question: "does the residual decompose?", urgency: 0.5 }],
       } as never,
       2_000,
     );
@@ -1235,9 +1317,7 @@ describe("plan-requested compact terminal retrieval", () => {
     expect(rendered).toContain(
       `${PLAN_REQUESTED_VERIFICATION_PAYLOAD_ORDER_ATTRIBUTE}=${PLAN_REQUESTED_VERIFICATION_PAYLOAD_ORDER} means payload admission walks these enumerated rows in the order they are rendered here`,
     );
-    expect(rendered).toContain(
-      "rows that are not enumerated never consume payload budget",
-    );
+    expect(rendered).toContain("rows that are not enumerated never consume payload budget");
   });
 
   it("prices payloads in rendered order so the carve-out is not starved by rows above or omitted", () => {
@@ -1281,9 +1361,7 @@ describe("plan-requested compact terminal retrieval", () => {
       membershipTokens,
     );
     const payloadStatuses = [
-      ...rendered.matchAll(
-        /<verification_source handle="([^"]+)"[^>]*payload_status="([a-z_]+)"/g,
-      ),
+      ...rendered.matchAll(/<verification_source handle="([^"]+)"[^>]*payload_status="([a-z_]+)"/g),
     ].map((match) => [match[1], match[2]]);
 
     // The huge row is omitted from membership, so it never competes for payload,

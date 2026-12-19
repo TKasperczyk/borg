@@ -1,7 +1,8 @@
 import { frameAnomalyAnnotationFields } from "../../../stream/frame-anomaly.js";
+import { RENDERED_RECORD_HANDLES } from "../../../util/rendered-record-handles.js";
 import type { BuilderSectionContext } from "../builder-context.js";
 import { ledgerRecordEvidenceFields } from "../record-annotations.js";
-import { evidenceItemAnnotationTarget } from "../../record-evidence.js";
+import { evidenceItemAnnotationTarget, evidenceItemRecordHandles } from "../../record-evidence.js";
 import {
   actorForStreamEntry,
   appendMemoryDisclosureState,
@@ -88,6 +89,7 @@ export function addRetrievedRawStreamEvidenceSection(context: BuilderSectionCont
         actor,
         trust_rank: RAW_STREAM_TRUST_RANK,
         text: item.text,
+        [RENDERED_RECORD_HANDLES]: evidenceItemRecordHandles(item),
         ...frameAnomalyAnnotationFields(item.frame_anomalies),
         value: item.source,
         ...(streamIndex === undefined ? {} : { stream_index: streamIndex }),
@@ -133,6 +135,7 @@ export function addRetrievedStructuredEvidenceSection(context: BuilderSectionCon
             ? IMAGE_PERCEPTION_TRUST_RANK
             : RAW_STREAM_TRUST_RANK,
       text: item.text,
+      [RENDERED_RECORD_HANDLES]: evidenceItemRecordHandles(item),
       ...ledgerRecordEvidenceFields(context, evidenceItemAnnotationTarget(item)),
       ...frameAnomalyAnnotationFields(item.frame_anomalies),
       value: item.source,

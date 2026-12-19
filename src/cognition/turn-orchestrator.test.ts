@@ -9914,12 +9914,14 @@ describe("TurnOrchestrator no-output decision rationale", () => {
       const plain = await readStream(replyId);
       expect(plain).toMatchObject({ entry: { turn_id: turn.turn_id, text: REPLY } });
       expect(plain).not.toHaveProperty("entry.closing_page_sources");
+      expect(sources).not.toHaveProperty("scope");
       expect(await readStream(replyId, false)).toEqual(plain);
       expect(await readStream(replyId, true)).toMatchObject({
         entry: {
           closing_page_sources: {
             ...sources,
             disclosure_label: { disclosure_class: "self_private" },
+            scope: expect.stringContaining("absence is inconclusive"),
           },
         },
       });

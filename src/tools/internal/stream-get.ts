@@ -20,6 +20,9 @@ import {
   type ClosingPageSourcesRepository,
 } from "../../cognition/persistence/closing-page-sources.js";
 
+const CLOSING_PAGE_SOURCE_SCOPE =
+  "A handle means text of that record was rendered, in whole or in part, in that part of the closing page. Handles under shortened come from rows the page budget cut, so their text may be missing. In verification_retrieval, shown sources were rendered with their text and listed sources were named without it. This document covers only the evidence block (shared audience state and the ledger sections) and the plan-requested verification retrieval. A list at its bound reports how many handles it left out, and a record that is not listed here may still have been elsewhere on the page.";
+
 const inputSchema = z
   .object({
     stream_entry_id: streamEntryIdSchema,
@@ -57,6 +60,7 @@ const outputSchema = z.object({
       tool_calls: z.array(recordedToolCallSchema).optional(),
       closing_page_sources: closingPageSourcesSchema
         .extend({
+          scope: z.string(),
           disclosure: z.string(),
           disclosure_label: memoryDisclosureLabelMetadataSchema,
         })
@@ -135,6 +139,7 @@ export function createStreamGetTool(options: {
             : {
                 closing_page_sources: {
                   ...closingPageSources,
+                  scope: CLOSING_PAGE_SOURCE_SCOPE,
                   ...memoryDisclosurePayloadFields(selfPrivateMemoryDisclosureLabel()),
                 },
               }),

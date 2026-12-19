@@ -18,6 +18,7 @@ import {
   type OlderActionThreadSummaryGroup,
 } from "../action-threads.js";
 import { clampPositiveIntegerOrFallback } from "../../../util/math.js";
+import { RENDERED_RECORD_HANDLES } from "../../../util/rendered-record-handles.js";
 import type { BuilderSectionContext } from "../builder-context.js";
 import {
   appendMemoryDisclosureState,
@@ -128,6 +129,7 @@ export async function addActionStatesSection(context: BuilderSectionContext): Pr
           ),
         ].join("\n"),
         value: actionActorDisplay(thread.current.actor, context.repos.entities),
+        [RENDERED_RECORD_HANDLES]: [`action:${thread.current.id}`],
         state: appendMemoryDisclosureState({
           state: actionThreadState(thread),
           disclosureLabel,
@@ -250,13 +252,15 @@ export async function addActionStatesSection(context: BuilderSectionContext): Pr
     taint: "none",
   });
   if (summaryGroups.length > 0) {
+    const samples = renderOlderActionThreadDetails(summaryGroups);
     addEntry(context.buckets, "action_states", {
       id: "action_threads:older_samples",
       source_type: "system_metadata",
       session_scope: "global",
       actor: "system",
       trust_rank: ACTION_TRUST_RANK,
-      text: renderOlderActionThreadDetails(summaryGroups),
+      text: samples.text,
+      [RENDERED_RECORD_HANDLES]: samples.handles,
       value: "older_action_thread_samples",
       state: "omitted_samples",
       taint: "none",

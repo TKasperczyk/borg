@@ -13,8 +13,14 @@ const sourceListSchema = z.object({
 const closingPageSourcesDocumentSchema = z.object({
   ledger_sections: z.partialRecord(
     z.enum(EVIDENCE_LEDGER_SECTION_DEFINITIONS.map(({ id }) => id)),
-    sourceListSchema,
+    sourceListSchema.extend({ shortened: sourceListSchema.optional() }),
   ),
+  shared_audience_state: z
+    .object({
+      expanded: sourceListSchema,
+      index_excerpts: sourceListSchema,
+    })
+    .optional(),
   verification_retrieval: z
     .object({
       ran: z.boolean(),

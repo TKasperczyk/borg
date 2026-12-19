@@ -11,6 +11,8 @@ import {
 } from "../../../stream/index.js";
 import type { EntityId } from "../../../util/ids.js";
 import { stringifyPromptContent } from "../../../util/token-estimate.js";
+import { RENDERED_RECORD_HANDLES } from "../../../util/rendered-record-handles.js";
+import { citationRecordHandles } from "../../record-evidence.js";
 import type { ActiveParticipant } from "../../participants.js";
 import {
   actionBelongsToGroupChannel,
@@ -398,6 +400,9 @@ export function addCurrentSessionAttributionSidebarSection(context: BuilderSecti
       trust_rank: TRANSCRIPT_TRUST_RANK,
       value: headingForParticipant(participant),
       text: sidebarParticipantText(participant, participantEntries),
+      [RENDERED_RECORD_HANDLES]: participantEntries.flatMap((entry) =>
+        citationRecordHandles(entry),
+      ),
       state: "current_session_attribution_sidebar_participant",
       taint: "none",
     });
@@ -417,6 +422,7 @@ export function addCurrentSessionAttributionSidebarSection(context: BuilderSecti
     trust_rank: TRANSCRIPT_TRUST_RANK,
     value: "Borg / Assistant",
     text: sidebarAssistantText(assistantEntries),
+    [RENDERED_RECORD_HANDLES]: assistantEntries.flatMap((entry) => citationRecordHandles(entry)),
     state: "current_session_attribution_sidebar_assistant",
     taint: "none",
   });

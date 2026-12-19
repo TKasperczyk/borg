@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createSessionId, createStreamEntryId } from "../../util/ids.js";
 import type { TranscriptStreamEntry } from "../../stream/index.js";
 import { estimatePromptTokens } from "../../util/token-estimate.js";
+import { RENDERED_RECORD_HANDLES } from "../../util/rendered-record-handles.js";
 import { compactTranscriptEntries } from "./transcript-compaction.js";
 import { estimateEvidenceLedgerPromptTokens, renderEvidenceLedger } from "./finalizer-ledger.js";
 import { omissionCounts, SECTION_ACCOUNTING_MAX_CHARS } from "./omission-accounting.js";
@@ -276,6 +277,9 @@ describe("bounded omission accounting under ledger compaction", () => {
     expect(estimateEvidenceLedgerPromptTokens(result.ledger)).toBeLessThanOrEqual(1_500);
   });
 
+  const questionStreamId = "strm_aaaaaaaaaaaaaaaa";
+  const questionEntryId = `current_user_message:${questionStreamId}`;
+
   function questionLedger(text: string): EvidenceLedger {
     const input = ledger();
     input.sections.forEach((section) => {
@@ -283,12 +287,13 @@ describe("bounded omission accounting under ledger compaction", () => {
     });
     input.sections.find((section) => section.id === "current_user_message")!.entries = [
       {
-        id: "current_user_message:strm_aaaaaaaaaaaaaaaa",
+        id: questionEntryId,
         source_type: "current_user_message",
         session_scope: "current_session",
         actor: "user",
         trust_rank: 100,
         text,
+        [RENDERED_RECORD_HANDLES]: [`stream:${questionStreamId}`],
         taint: "none",
       },
     ];
@@ -305,20 +310,39 @@ describe("bounded omission accounting under ledger compaction", () => {
         (section) => section.id === "current_user_message",
       )!;
       expect(section.entries).toHaveLength(1);
-      expect(section.entries[0]!.id).toBe("current_user_message:strm_aaaaaaaaaaaaaaaa");
+      expect(section.entries[0]!.id).toBe(questionEntryId);
       expect(section.entries[0]!.text).toContain("x".repeat(100));
       expect(section.entries[0]!.text).toContain(REQUIRED_ENTRY_TEXT_STUB);
-      expect(collectClosingPageLedgerSources(result.ledger).current_user_message?.handles).toEqual([
-        "stream:strm_aaaaaaaaaaaaaaaa",
-      ]);
+      expect(
+        collectClosingPageLedgerSources(result.ledger).current_user_message?.shortened?.handles,
+      ).toEqual([`stream:${questionStreamId}`]);
       expect(estimatePromptTokens(renderEntry(section.entries[0]!))).toBeLessThanOrEqual(1_200);
       expect(estimatePromptTokens(renderSection(section))).toBeLessThanOrEqual(1_200);
       expect(estimateEvidenceLedgerPromptTokens(result.ledger)).toBeLessThanOrEqual(hardCapTokens);
       expect(result.traceSummary.budgetOutcome).toEqual({ status: "within_budget" });
       expect(section.entries[0]!.omission_accounting).toBeUndefined();
-      expect(input).toEqual(before);
+      expect(JSON.stringify(input)).toBe(JSON.stringify(before));
+      expect(collectClosingPageLedgerSources(input).current_user_message?.handles).toEqual([
+        `stream:${questionStreamId}`,
+      ]);
     },
   );
+
+  it("reports all possible bodies of a shortened batch separately", () => {
+    const secondBody = "Text of the second message.";
+    const input = questionLedger(`${"x".repeat(5_400)}\n${secondBody}`);
+    const row = input.sections.find(({ id }) => id === "current_user_message")!.entries[0]!;
+    const handles = [questionStreamId, createStreamEntryId()].map((id) => `stream:${id}`);
+    row[RENDERED_RECORD_HANDLES] = handles;
+    const { ledger: compacted } = compactEvidenceLedger(input, { hardCapTokens: 1_000 });
+
+    expect(renderEvidenceLedger(compacted)).not.toContain(secondBody);
+    expect(collectClosingPageLedgerSources(compacted).current_user_message).toEqual({
+      handles: [],
+      omitted_count: 0,
+      shortened: { handles, omitted_count: 0 },
+    });
+  });
 
   it("budgets escaped tags and Unicode as rendered without cutting a surrogate pair", () => {
     const input = questionLedger("🌱<borg_tag>".repeat(600));

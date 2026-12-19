@@ -1,6 +1,7 @@
 import { recentLivedExperienceDisclosureLabel } from "../../memory/activity/index.js";
 import type { RecentLivedExperienceRow } from "../../memory/activity/index.js";
 import type { EntityId } from "../../util/ids.js";
+import { RENDERED_RECORD_HANDLES } from "../../util/rendered-record-handles.js";
 import {
   appendMemoryDisclosureState,
   appendMemoryDisclosureStateMetadata,
@@ -17,6 +18,7 @@ export function buildRecentLivedExperienceLedgerEntry(input: {
 
   return {
     id: input.row.plannerDecision?.id ?? `recent_lived_experience:${input.index + 1}`,
+    [RENDERED_RECORD_HANDLES]: input.row[RENDERED_RECORD_HANDLES],
     source_type: "system_metadata",
     session_scope: "global",
     actor: "system",

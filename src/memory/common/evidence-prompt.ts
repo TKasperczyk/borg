@@ -1,6 +1,7 @@
 import { BudgetExceededError, StorageError } from "../../util/errors.js";
 import type { AnnotationTarget } from "../identity/annotations.js";
 import type { MemoryDisclosureLabelMetadata } from "./disclosure-label.js";
+import { RENDERED_RECORD_HANDLES } from "../../util/rendered-record-handles.js";
 
 export const MAX_EVIDENCE_ANNOTATIONS_PER_RECORD = 3;
 export const MAX_EVIDENCE_ANNOTATION_CHARS = 1_200;
@@ -21,6 +22,7 @@ const CONTEXT_FIELD = "__borg_evidence_context";
 const TEXT_FIELD = "__borg_evidence_text";
 
 type AnnotationPromptRow = {
+  [RENDERED_RECORD_HANDLES]?: readonly string[];
   text: string;
   written_at?: string;
   authority: string | null;
@@ -35,6 +37,12 @@ type AnnotationPromptRow = {
   disclosure?: string;
   disclosure_label?: MemoryDisclosureLabelMetadata;
 };
+
+export function renderedAnnotationHandles(context: EpisodeEvidenceContext | undefined): string[] {
+  return [context, ...(context?.visible_lineage ?? [])].flatMap((record) =>
+    (record?.annotations ?? []).flatMap((annotation) => annotation[RENDERED_RECORD_HANDLES] ?? []),
+  );
+}
 
 export type AnnotationPromptFields = {
   annotations?: AnnotationPromptRow[];

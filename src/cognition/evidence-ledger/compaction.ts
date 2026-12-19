@@ -1,6 +1,8 @@
 import { estimatePromptTokens } from "../../util/token-estimate.js";
 import { coercePositiveIntegerOrFallback } from "../../util/math.js";
 import { utf16SafePrefix } from "../../util/utf16-boundary.js";
+import { RENDERED_RECORD_HANDLES } from "../../util/rendered-record-handles.js";
+import { LEDGER_ROW_BUDGET_SHORTENED } from "./types.js";
 import { isRecentLivedExperienceSpineKind } from "../../memory/activity/index.js";
 import { selfPrivateMemoryDisclosureLabel } from "../../memory/common/disclosure-label.js";
 import { admitAnnotationRows } from "../../memory/common/evidence-prompt.js";
@@ -244,10 +246,18 @@ function compactFullLedgerEntry(
     entry.omission_accounting.action_threads === undefined
   )
     return entry;
+  const text = truncateTextForFullEvidenceLedger(entry.text, maxEntryTextTokens);
+  const value = truncateTextForFullEvidenceLedger(
+    entry.value,
+    Math.max(80, maxEntryTextTokens / 4),
+  );
   return {
     ...entry,
-    text: truncateTextForFullEvidenceLedger(entry.text, maxEntryTextTokens),
-    value: truncateTextForFullEvidenceLedger(entry.value, Math.max(80, maxEntryTextTokens / 4)),
+    text,
+    value,
+    ...(text !== entry.text || value !== entry.value
+      ? { [LEDGER_ROW_BUDGET_SHORTENED]: true }
+      : {}),
   };
 }
 
@@ -697,7 +707,8 @@ function fitRequiredEntryText(
         state.section.entries[index] = {
           ...entry,
           text: characters.slice(0, length).join("") + REQUIRED_ENTRY_TEXT_STUB,
-          ...(length === 0 ? { closing_page_object_handles: [] } : {}),
+          [LEDGER_ROW_BUDGET_SHORTENED]: true,
+          ...(length === 0 ? { [RENDERED_RECORD_HANDLES]: [] } : {}),
         };
       };
       retainPrefix(0);

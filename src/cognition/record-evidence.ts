@@ -1,5 +1,8 @@
 import type { EvidenceItem, RetrievedEpisode, RetrievedSemantic } from "../retrieval/index.js";
 import { deriveRecallEvidenceHandle } from "../retrieval/recall-state.js";
+import { UNRESOLVED_CITATION } from "../retrieval/citations.js";
+import type { FrameAnomalyAnnotation } from "../stream/frame-anomaly.js";
+import type { StreamEntry } from "../stream/index.js";
 import type { AnnotationTarget } from "../memory/identity/annotations.js";
 import type { AnnotationPromptOptions } from "../memory/common/episode-evidence.js";
 import {
@@ -7,6 +10,41 @@ import {
   recordEvidenceContext,
   type RecordEvidenceReader,
 } from "../memory/common/record-evidence.js";
+
+export function evidenceItemRecordHandles(item: EvidenceItem, includesBody = true): string[] {
+  const provenance = item.provenance;
+  if (provenance === undefined) return [];
+  if (provenance.episodeId !== undefined) return [`episode:${provenance.episodeId}`];
+  if (provenance.edgeId !== undefined) {
+    return [
+      `semantic_edge:${provenance.edgeId}`,
+      ...(includesBody && provenance.nodeId !== undefined
+        ? [`semantic_node:${provenance.nodeId}`]
+        : []),
+    ];
+  }
+  if (provenance.nodeId !== undefined) return [`semantic_node:${provenance.nodeId}`];
+  if (provenance.commitmentId !== undefined) return [`commitment:${provenance.commitmentId}`];
+  if (provenance.openQuestionId !== undefined)
+    return [`open_question:${provenance.openQuestionId}`];
+  if (provenance.imagePerceptionId !== undefined)
+    return [`image_perception:${provenance.imagePerceptionId}`];
+  return (provenance.streamIds ?? []).map((id) => `stream:${id}`);
+}
+
+export function frameAnomalyRecordHandles(
+  annotations: readonly FrameAnomalyAnnotation[] | undefined,
+): string[] {
+  return (annotations ?? []).map(({ annotation_entry_id }) => `stream:${annotation_entry_id}`);
+}
+
+export function citationRecordHandles(entry: StreamEntry, includesBody = true): string[] {
+  if (UNRESOLVED_CITATION in entry) return [];
+  return [
+    ...(includesBody ? [`stream:${entry.id}`] : []),
+    ...frameAnomalyRecordHandles(entry.frame_anomalies),
+  ];
+}
 
 export function evidenceItemAnnotationTarget(item: EvidenceItem): AnnotationTarget | undefined {
   if (item.source === "warm_recall") {

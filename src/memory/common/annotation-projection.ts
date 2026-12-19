@@ -5,6 +5,7 @@ import {
   type AuditedAnnotation,
 } from "../identity/annotations.js";
 import { utf16SafePrefixEnd } from "../../util/utf16-boundary.js";
+import { RENDERED_RECORD_HANDLES } from "../../util/rendered-record-handles.js";
 import { memoryDisclosurePayloadFields } from "./disclosure-serializers.js";
 import { unknownMemoryDisclosureLabel, type MemoryDisclosureLabel } from "./disclosure-label.js";
 import {
@@ -113,7 +114,7 @@ export function renderSelectedAnnotations(
               currentTextHash === undefined
                 ? null
                 : currentTextHash !== correction?.target_text_hash;
-            return {
+            const row = {
               text: correction === undefined ? excerpt(annotation.text, maxChars) : annotation.text,
               ...(date === undefined || !Number.isFinite(date.getTime())
                 ? {}
@@ -154,7 +155,12 @@ export function renderSelectedAnnotations(
                       : {}),
                     ...memoryDisclosurePayloadFields(correction.disclosure_label),
                   }),
-            };
+            } satisfies NonNullable<AnnotationPromptFields["annotations"]>[number];
+            // These rows survive admission by reference. Keep the stream address off the
+            // serialized correction and out of its existing shape comparisons.
+            return Object.defineProperty(row, RENDERED_RECORD_HANDLES, {
+              value: [`stream:${annotation.stream_entry_id}`],
+            });
           }),
         }),
     ...(totalCount > selected.length ? { annotations_omitted: totalCount - selected.length } : {}),

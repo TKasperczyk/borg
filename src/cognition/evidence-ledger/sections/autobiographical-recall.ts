@@ -1,5 +1,6 @@
 import { SELF_DECISION_LABEL_SCOPE_FRAMING } from "../../../memory/self-decisions/index.js";
 import type { AutobiographicalRecallEvidenceItem } from "../../autobiographical-recall.js";
+import { RENDERED_RECORD_HANDLES } from "../../../util/rendered-record-handles.js";
 import { autobiographicalRecallCapStateMetadata } from "../autobiographical-recall-cap-metadata.js";
 import type { BuilderSectionContext } from "../builder-context.js";
 import { ledgerRecordEvidenceFields } from "../record-annotations.js";
@@ -106,9 +107,7 @@ export function addAutobiographicalRecallSection(context: BuilderSectionContext)
       actor: "memory",
       trust_rank: AUTOBIOGRAPHICAL_RECALL_TRUST_RANK,
       text: item.text,
-      ...(item.sourceObjectHandle === undefined
-        ? {}
-        : { closing_page_object_handles: [item.sourceObjectHandle] }),
+      [RENDERED_RECORD_HANDLES]: item[RENDERED_RECORD_HANDLES],
       ...ledgerRecordEvidenceFields(
         context,
         item.kind === "episode" && typeof item.metadata.episode_id === "string"

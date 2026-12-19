@@ -52,12 +52,16 @@ export function ledgerAnnotationCount(entry: EvidenceLedgerEntry): number {
     (entry.evidence_context?.annotations_omitted ?? 0)
   );
 }
-export function ledgerAnnotations(entry: EvidenceLedgerEntry) {
+type LedgerAnnotations = NonNullable<
+  NonNullable<EvidenceLedgerEntry["evidence_context"]>["annotations"]
+>;
+
+export function ledgerAnnotations(entry: EvidenceLedgerEntry): LedgerAnnotations {
   return entry.evidence_context?.annotations ?? [];
 }
 export function withLedgerAnnotations(
   entry: EvidenceLedgerEntry,
-  annotations: ReturnType<typeof ledgerAnnotations>,
+  annotations: LedgerAnnotations,
 ): EvidenceLedgerEntry {
   const total = ledgerAnnotationCount(entry);
   if (total === 0) return entry;

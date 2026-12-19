@@ -20,6 +20,12 @@ import { StreamWriter } from "../../stream/index.js";
 import { ToolDispatcher } from "../../tools/index.js";
 import { FixedClock } from "../../util/clock.js";
 import { DEFAULT_SESSION_ID } from "../../util/ids.js";
+import { RENDERED_RECORD_HANDLES } from "../../util/rendered-record-handles.js";
+import { collectClosingPageLedgerSources } from "./closing-page-sources.js";
+import {
+  LEDGER_ROW_BUDGET_SHORTENED,
+  LEDGER_SHARED_STATE_SOURCES,
+} from "../evidence-ledger/types.js";
 import {
   FinalizerContextCapture,
   buildFinalizerContextCaptureRecord,
@@ -328,6 +334,56 @@ describe("finalizer context capture and replay", () => {
     expect(serialized).toContain("CAPTURED_NODE_LABEL");
     expect(serialized).toContain("HIT_NODE_LABEL");
     expect(parsed.evidence_ledger).toEqual(context().evidenceLedger);
+  });
+
+  it("omits source bookkeeping from serialized ledgers and captures", () => {
+    const fixture = input();
+    const ledger = fixture.context.evidenceLedger!;
+    const section = {
+      id: "current_user_message" as const,
+      label: "1. Current User Message",
+      entries: [
+        {
+          id: "test-row",
+          source_type: "current_user_message" as const,
+          session_scope: "current_session" as const,
+          actor: "user" as const,
+          trust_rank: 100,
+          text: "Rendered text.",
+        },
+      ],
+    };
+    const handle = "stream:strm_aaaaaaaaaaaaaaaa";
+    ledger.sections = [section];
+    const withBookkeeping = {
+      ...ledger,
+      [LEDGER_SHARED_STATE_SOURCES]: { expanded: [], indexExcerpts: [] },
+      sections: [
+        {
+          ...section,
+          entries: section.entries.map((entry) => ({
+            ...entry,
+            [RENDERED_RECORD_HANDLES]: [handle],
+            [LEDGER_ROW_BUDGET_SHORTENED]: true as const,
+          })),
+        },
+      ],
+    };
+    expect(
+      collectClosingPageLedgerSources(withBookkeeping).current_user_message?.shortened?.handles,
+    ).toEqual([handle]);
+    expect(JSON.stringify(withBookkeeping)).toBe(JSON.stringify(ledger));
+    const serializeCapture = (evidenceLedger: typeof ledger) =>
+      JSON.stringify(
+        buildFinalizerContextCaptureRecord({
+          ...fixture,
+          captureId: "source-bookkeeping",
+          context: { ...fixture.context, evidenceLedger },
+        }),
+      );
+    const capture = serializeCapture(withBookkeeping);
+    expect(capture).toBe(serializeCapture(ledger));
+    expect(parseFinalizerContextCaptureRecord(JSON.parse(capture)).evidence_ledger).toEqual(ledger);
   });
 
   it("round-trips scoped policy and resolved variant while accepting older records", async () => {

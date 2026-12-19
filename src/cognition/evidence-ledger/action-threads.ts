@@ -559,7 +559,7 @@ export type OlderActionThreadSummaryGroup = {
 function actionThreadSummaryDetails(
   threads: readonly ActionThread[],
   disclosureLabel: MemoryDisclosureLabel,
-): string {
+): { text: string; handles: string[] } {
   const recordCount = threads.reduce((count, thread) => count + thread.records.length, 0);
   const stateCounts = new Map<ActionState, number>(ACTION_STATES.map((state) => [state, 0]));
 
@@ -573,8 +573,8 @@ function actionThreadSummaryDetails(
   })
     .filter((entry): entry is string => entry !== null)
     .join(" ");
-  const samples = threads
-    .slice(0, OLDER_ACTION_THREAD_SAMPLE_LIMIT)
+  const sampled = threads.slice(0, OLDER_ACTION_THREAD_SAMPLE_LIMIT);
+  const samples = sampled
     .map(
       (thread) =>
         `${thread.current.state}: ${JSON.stringify(
@@ -587,7 +587,10 @@ function actionThreadSummaryDetails(
   // every non-public label, so it is hoisted to the summary's own line once instead of copied onto
   // each group. What varies -- and what the reader actually decides disclosure from -- is the class
   // and the private-to binding, which stay here.
-  return `threads=${threads.length} records=${recordCount} states=${stateSummary} disclosure_label=${renderMemoryDisclosureLabelFieldsForModel(disclosureLabel)} recent_samples=${samples}`;
+  return {
+    text: `threads=${threads.length} records=${recordCount} states=${stateSummary} disclosure_label=${renderMemoryDisclosureLabelFieldsForModel(disclosureLabel)} recent_samples=${samples}`,
+    handles: sampled.map(({ current }) => `action:${current.id}`),
+  };
 }
 
 export function renderOlderActionThreadsSummary(input: {
@@ -611,15 +614,16 @@ export function renderOlderActionThreadsSummary(input: {
       omittedThreadCount: olderThreads.length,
       omittedRecordCount: olderRecordCount,
     }),
-    renderOlderActionThreadDetails(groups),
+    renderOlderActionThreadDetails(groups).text,
   ]
     .filter(Boolean)
     .join("\n");
 }
 
-export function renderOlderActionThreadDetails(
-  groups: readonly OlderActionThreadSummaryGroup[],
-): string {
+export function renderOlderActionThreadDetails(groups: readonly OlderActionThreadSummaryGroup[]): {
+  text: string;
+  handles: string[];
+} {
   // The internal-use sentence for the group lines below, hoisted out of them. It stays a separate
   // line rather than joining the counts: this section truncates from the tail, and a note attached
   // to the counts line would survive at the cost of the group lines it describes.
@@ -627,11 +631,15 @@ export function renderOlderActionThreadDetails(
     ? [`Groups below whose disclosure_class is not public: ${memoryDisclosureInternalUseNote()}.`]
     : [];
 
-  return [
-    ...disclosureNote,
-    ...groups.map(
-      (group) =>
-        `- audience_scope=${group.audienceScope} salience_class=${group.salienceClass} ${actionThreadSummaryDetails(group.threads, group.disclosureLabel)}`,
-    ),
-  ].join("\n");
+  const details = groups.map((group) => {
+    const summary = actionThreadSummaryDetails(group.threads, group.disclosureLabel);
+    return {
+      text: `- audience_scope=${group.audienceScope} salience_class=${group.salienceClass} ${summary.text}`,
+      handles: summary.handles,
+    };
+  });
+  return {
+    text: [...disclosureNote, ...details.map(({ text }) => text)].join("\n"),
+    handles: details.flatMap(({ handles }) => handles),
+  };
 }

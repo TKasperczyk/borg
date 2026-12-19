@@ -1,5 +1,6 @@
 import { sharedStateMemoryDisclosureLabel } from "../../../memory/common/disclosure-serializers.js";
 import { formatRelativeAge } from "../../../util/relative-time.js";
+import { RENDERED_RECORD_HANDLES } from "../../../util/rendered-record-handles.js";
 import type { BuilderSectionContext } from "../builder-context.js";
 import {
   appendMemoryDisclosureState,
@@ -25,6 +26,7 @@ export function addSharedStateRecallSection(context: BuilderSectionContext): voi
       actor: "memory",
       trust_rank: SHARED_STATE_RECALL_TRUST_RANK,
       text: entry.text,
+      [RENDERED_RECORD_HANDLES]: [`shared_state_entry:${entry.id}`],
       value: entry.kind,
       state: appendMemoryDisclosureState({
         state: stateParts.join(" "),

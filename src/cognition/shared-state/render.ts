@@ -228,9 +228,7 @@ function formatSharedStateKindCounts(
 // successor is indistinguishable from an entry that replaced nothing, and a retraction that
 // happened reads here as if it never did. The pointer is already on the record; only the render
 // was dropping it.
-function supersededPredecessorIdsBySuccessor(
-  artifact: SharedStateArtifact,
-): Map<string, string[]> {
+function supersededPredecessorIdsBySuccessor(artifact: SharedStateArtifact): Map<string, string[]> {
   const bySuccessor = new Map<string, string[]>();
 
   for (const entry of artifact.entries) {
@@ -337,6 +335,7 @@ function latestSharedStateEntry(entries: readonly SharedStateEntry[]): SharedSta
 }
 
 type SharedStateCompactIndexRow = {
+  entryId: SharedStateEntry["id"];
   stateKey: string;
   kinds: SharedStateEntryKind[];
   createdAt: number;
@@ -360,6 +359,7 @@ function buildSharedStateCompactIndexRows(input: {
     );
 
     return {
+      entryId: latestEntry.id,
       stateKey: group.stateKey,
       kinds,
       // The excerpt is the latest entry's body, so its created_at is what dates the
@@ -985,10 +985,19 @@ function sharedStateOmissionSeverity(input: {
   };
 }
 
+export type SharedStateRenderedSources = {
+  expanded: readonly SharedStateEntry["id"][];
+  indexExcerpts: readonly SharedStateEntry["id"][];
+};
+
 function cappedSharedStateArtifactRender(input: {
   artifact: SharedStateArtifact;
   options?: SharedStateRenderOptions;
-}): { content: string | null; summary: SharedStateArtifactRenderSummary } {
+}): {
+  content: string | null;
+  summary: SharedStateArtifactRenderSummary;
+  sources?: SharedStateRenderedSources;
+} {
   const options = sharedStateRenderOptions(input.options);
   const activeEntries = activeSharedStateArtifactEntries(input.artifact);
 
@@ -1154,14 +1163,21 @@ function cappedSharedStateArtifactRender(input: {
     expandedBuckets,
   });
   const indexedStateKeyBuckets = new Set(compactIndexRows.map((row) => row.stateKey));
+  const expandedIds = entries.map((entry) => entry.id);
 
   return {
     content,
+    sources: {
+      expanded: expandedIds,
+      indexExcerpts: compactIndexRows
+        .filter((row) => row.excerpt.length > 0)
+        .map((row) => row.entryId),
+    },
     summary: {
       totalEntryCount: input.artifact.entries.length,
       activeEntryCount: activeEntries.length,
       renderedEntryCount: entries.length,
-      renderedEntryIds: entries.map((entry) => entry.id),
+      renderedEntryIds: expandedIds,
       omittedEntryCount: counts.omittedEntryCount,
       estimatedTokens: estimatePromptTokens(content),
       newestReservedEntryCount: entries.filter((entry) => newestReservedIds.has(entry.id)).length,
@@ -1195,14 +1211,19 @@ export function renderSharedStateArtifact(
   artifact: SharedStateArtifact | null | undefined,
   options?: SharedStateRenderOptions,
 ): string | null {
+  return renderSharedStateArtifactPage(artifact, options).content;
+}
+
+export function renderSharedStateArtifactPage(
+  artifact: SharedStateArtifact | null | undefined,
+  options?: SharedStateRenderOptions,
+): { content: string | null; sources?: SharedStateRenderedSources } {
   if (artifact === null || artifact === undefined) {
-    return null;
+    return { content: null };
   }
 
-  return cappedSharedStateArtifactRender({
-    artifact,
-    options,
-  }).content;
+  const { content, sources } = cappedSharedStateArtifactRender({ artifact, options });
+  return { content, sources };
 }
 
 export function summarizeSharedStateArtifactRender(

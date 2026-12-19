@@ -46,11 +46,16 @@ import {
 import type { ContradictionRoutingTier } from "../types.js";
 import { retrievalStatus, type RetrievalDegradation } from "../../../retrieval/degradation.js";
 import {
+  renderedAnnotationHandles,
   SELF_CORRECTION_GUIDANCE,
   type EpisodeEvidenceContext,
 } from "../../../memory/common/evidence-prompt.js";
 import { RECORD_ANNOTATION_GUIDANCE } from "../../../memory/common/record-evidence.js";
-import { evidenceItemClosingPageSources } from "../closing-page-sources.js";
+import {
+  citationRecordHandles,
+  evidenceItemRecordHandles,
+  frameAnomalyRecordHandles,
+} from "../../record-evidence.js";
 
 type SourceObserver = (handle: string) => void;
 type AnnotationPresentation = {
@@ -266,23 +271,28 @@ export function summarizeContradictionSignal(
   );
 }
 
-function summarizeCitationChain(result: RetrievedEpisode): string | null {
+function summarizeCitationChain(result: RetrievedEpisode): {
+  text: string | null;
+  handles: string[];
+} {
   if (result.citationChain.length === 0) {
-    return null;
+    return { text: null, handles: [] };
   }
 
+  const handles: string[] = [];
   const snippets = result.citationChain.slice(0, 2).map((entry) => {
     const content =
       typeof entry.content === "string" ? entry.content : JSON.stringify(entry.content ?? null);
     const normalized = content.replace(/\s+/g, " ").trim();
     const excerpt =
       normalized.length > 140 ? `${normalized.slice(0, 137).trimEnd()}...` : normalized;
+    handles.push(...citationRecordHandles(entry, excerpt.length > 0));
     return [excerpt, renderFrameAnomalyAnnotations(entry.frame_anomalies)]
       .filter(Boolean)
       .join("\n");
   });
 
-  return snippets.length === 0 ? null : `  citations: ${snippets.join(" | ")}`;
+  return { text: `  citations: ${snippets.join(" | ")}`, handles };
 }
 
 export function summarizeRetrievedEpisodes(
@@ -306,6 +316,7 @@ export function summarizeRetrievedEpisodes(
       normalizedNarrative.length > 320
         ? `${normalizedNarrative.slice(0, 317).trimEnd()}...`
         : normalizedNarrative;
+    const citations = summarizeCitationChain(result);
     const blockLines = [
       `- ${result.episode.title} [score=${result.score.toFixed(2)} sim=${result.scoreBreakdown.similarity.toFixed(2)} salience=${result.scoreBreakdown.decayedSalience.toFixed(2)}]`,
       `  disclosure: ${renderMemoryDisclosureLabelForModel(result.disclosureLabel ?? memoryDisclosureLabelFromEpisodeAccess(result.episode))}`,
@@ -315,7 +326,7 @@ export function summarizeRetrievedEpisodes(
         : [recordEvidenceText(result.episode.evidence_context).slice(1)]),
       `  participants: ${result.episode.participants.join(", ") || "none"}`,
       `  tags: ${result.episode.tags.join(", ") || "none"}`,
-      summarizeCitationChain(result),
+      citations.text,
     ].filter((line): line is string => line !== null);
     const selfGuide =
       result.episode.evidence_context?.self_correction_count !== undefined &&
@@ -333,7 +344,16 @@ export function summarizeRetrievedEpisodes(
     }
 
     lines.push(block);
-    presentation.onSource?.(`episode:${result.episode.id}`);
+    const onSource = presentation.onSource;
+    if (onSource !== undefined) {
+      for (const handle of [
+        `episode:${result.episode.id}`,
+        ...citations.handles,
+        ...renderedAnnotationHandles(result.episode.evidence_context),
+      ]) {
+        onSource(handle);
+      }
+    }
     if (guide) presentation.guidanceShown = true;
     if (selfGuide) presentation.selfGuidanceShown = true;
     usedTokens += blockTokens;
@@ -378,6 +398,7 @@ type VerificationRetrievalCandidate = {
   handle: string;
   sourceClass: "evidence" | "episode" | "semantic_node" | "semantic_edge" | "open_question";
   evidenceItem?: EvidenceItem;
+  citationHandles?: readonly string[];
   disclosureLabel: MemoryDisclosureLabel;
   structuralFields: Record<string, string | number | boolean | null>;
   payload: unknown;
@@ -504,6 +525,7 @@ function verificationFallbackCandidates(
       handle: result.episode.id,
       evidenceContext: result.episode.evidence_context,
       sourceClass: "episode",
+      citationHandles: result.citationChain.flatMap((entry) => citationRecordHandles(entry)),
       disclosureLabel,
       structuralFields: {
         score: result.score,
@@ -914,8 +936,17 @@ export function renderPlanRequestedVerificationRetrieval(
       if (candidate.evidenceItem === undefined) {
         onSource(`${candidate.sourceClass}:${candidate.handle}`, includePayload);
       } else {
-        for (const source of evidenceItemClosingPageSources(candidate.evidenceItem)) {
+        for (const source of evidenceItemRecordHandles(candidate.evidenceItem, includePayload)) {
           onSource(source, includePayload);
+        }
+      }
+      if (includePayload) {
+        for (const handle of [
+          ...(candidate.citationHandles ?? []),
+          ...renderedAnnotationHandles(candidate.evidenceContext),
+          ...frameAnomalyRecordHandles(candidate.evidenceItem?.frame_anomalies),
+        ]) {
+          onSource(handle, true);
         }
       }
     }
@@ -1003,7 +1034,15 @@ function summarizeEvidenceItems(
     if (updatedBlock !== undefined) lines[guidanceIndex] = updatedBlock;
     if (addsGuidance) guidanceIndex = lines.length;
     lines.push(block);
-    if (onSource !== undefined) evidenceItemClosingPageSources(item).forEach(onSource);
+    if (onSource !== undefined) {
+      for (const handle of [
+        ...evidenceItemRecordHandles(item),
+        ...renderedAnnotationHandles(item.evidence_context),
+        ...frameAnomalyRecordHandles(item.frame_anomalies),
+      ]) {
+        onSource(handle);
+      }
+    }
     guidance = nextGuidance;
     usedTokens += blockTokens + guidanceTokenDelta;
   }
@@ -1289,7 +1328,10 @@ function summarizeSemanticBucket(
       (node) => node.evidence_context?.self_correction_count !== undefined,
     ),
     text: `${label}: ${shownNodes.map((node) => summarizeSemanticNode(node)).join("; ")}`,
-    sources: shownNodes.map(({ id }) => `semantic_node:${id}`),
+    sources: shownNodes.flatMap(({ id, evidence_context }) => [
+      `semantic_node:${id}`,
+      ...renderedAnnotationHandles(evidence_context),
+    ]),
   };
 }
 
@@ -1314,6 +1356,7 @@ function summarizeSemanticHitBucket(
         `semantic_node:${hit.node.id}`,
         ...(rootNodesById.has(hit.root_node_id) ? [`semantic_node:${hit.root_node_id}`] : []),
         ...hit.edgePath.map(({ id }) => `semantic_edge:${id}`),
+        ...renderedAnnotationHandles(hit.node.evidence_context),
       ],
     })),
   ];
@@ -1386,7 +1429,10 @@ export function summarizeSemanticContext(
             text: `- ${summarizeSemanticNodeWithSources(node)}`,
             hasEnvelope: node.evidence_context !== undefined,
             hasSelfCorrections: node.evidence_context?.self_correction_count !== undefined,
-            sources: [`semantic_node:${node.id}`],
+            sources: [
+              `semantic_node:${node.id}`,
+              ...renderedAnnotationHandles(node.evidence_context),
+            ],
           })),
         ];
 
@@ -1452,7 +1498,7 @@ export function summarizeSemanticContext(
     }
 
     sections.push(text);
-    if (presentation.onSource !== undefined) line.sources?.forEach(presentation.onSource);
+    for (const handle of line.sources ?? []) presentation.onSource?.(handle);
     if (guide) presentation.guidanceShown = true;
     if (selfGuide) presentation.selfGuidanceShown = true;
     totalChars += text.length;

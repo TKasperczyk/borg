@@ -1,6 +1,6 @@
 import { estimatePromptTokens } from "../../util/token-estimate.js";
 import {
-  renderSharedStateArtifact,
+  renderSharedStateArtifactPage,
   type SharedStateRenderOptions,
 } from "../shared-state/render.js";
 import { UNTRUSTED_DATA_PREAMBLE } from "../prompts/base-identity.js";
@@ -28,6 +28,14 @@ export function renderEvidenceLedger(
   ledger: EvidenceLedger,
   options: { sharedState?: SharedStateRenderOptions } = {},
 ): string | null {
+  return renderEvidenceLedgerPage(ledger, options).text;
+}
+
+export function renderEvidenceLedgerPage(
+  ledger: EvidenceLedger,
+  options: { sharedState?: SharedStateRenderOptions } = {},
+) {
+  const sharedState = renderSharedStateArtifactPage(ledger.sharedState, options.sharedState);
   const transcriptStatus = ledger.transcriptIncluded
     ? ledger.transcriptCompacted
       ? "current_session_transcript=included compacted=true"
@@ -49,7 +57,7 @@ export function renderEvidenceLedger(
     transcriptStatus,
     `estimated_tokens=${ledger.estimatedTokens}`,
     renderGlobalAccounting(ledger.compaction_accounting),
-    renderSharedStateArtifact(ledger.sharedState, options.sharedState),
+    sharedState.content,
     ...ledger.sections.map((section) => renderSection(section)),
   ]
     .filter((part): part is string => part !== null && part.length > 0)
@@ -67,7 +75,10 @@ export function renderEvidenceLedger(
         : null,
   };
 
-  return renderPromptSurface(PROMPT_SURFACES.evidenceLedgerFraming, renderContext);
+  return {
+    text: renderPromptSurface(PROMPT_SURFACES.evidenceLedgerFraming, renderContext),
+    sharedStateSources: sharedState.sources,
+  };
 }
 
 function renderImageAttachmentLabels(ledger: EvidenceLedger): string | null {

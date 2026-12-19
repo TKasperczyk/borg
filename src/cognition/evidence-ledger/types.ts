@@ -2,6 +2,8 @@ import type { NarrativeCoverage } from "../../memory/self/narrative-coverage.js"
 import type { FrameAnomalyAnnotation } from "../../stream/frame-anomaly.js";
 import { z } from "zod";
 import type { EpisodeEvidenceContext } from "../../memory/common/evidence-prompt.js";
+import type { RENDERED_RECORD_HANDLES } from "../../util/rendered-record-handles.js";
+import type { SharedStateRenderedSources } from "../shared-state/render.js";
 
 import type { SharedStateArtifact } from "../../memory/shared-state/types.js";
 import type { StreamEntryPersistenceClass } from "../../stream/index.js";
@@ -83,9 +85,13 @@ export type EvidenceLedgerOmissionAccounting = {
   };
 };
 
+export const LEDGER_ROW_BUDGET_SHORTENED = Symbol("ledger row budget shortened");
+export const LEDGER_SHARED_STATE_SOURCES = Symbol("ledger shared state sources");
+
 export type EvidenceLedgerEntry = {
   /** Durable handles carried when a projected row id cannot name its source objects. */
-  closing_page_object_handles?: readonly string[];
+  [RENDERED_RECORD_HANDLES]?: readonly string[];
+  [LEDGER_ROW_BUDGET_SHORTENED]?: true;
   evidence_context?: EpisodeEvidenceContext;
   frame_anomalies?: FrameAnomalyAnnotation[];
   id: string;
@@ -238,6 +244,7 @@ export type EvidenceLedgerAudienceStanding = {
 export type EvidenceLedgerTranscriptOmittedReason = "over_budget";
 
 export type EvidenceLedger = {
+  [LEDGER_SHARED_STATE_SOURCES]?: SharedStateRenderedSources;
   sections: EvidenceLedgerSection[];
   compaction_accounting?: EvidenceLedgerGlobalAccounting;
   audienceStanding?: EvidenceLedgerAudienceStanding;

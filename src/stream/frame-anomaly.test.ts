@@ -14,6 +14,8 @@ import { classifyFrameAnomalyPhase } from "../cognition/lifecycle/turn-phase/per
 import type { TurnPhaseCoordinatorOptions } from "../cognition/lifecycle/turn-phase/types.js";
 import { TurnContextCompiler } from "../cognition/recency/compiler.js";
 import { EvidenceLedgerBuilder } from "../cognition/evidence-ledger/builder.js";
+import { collectClosingPageLedgerSources } from "../cognition/deliberation/closing-page-sources.js";
+import { renderEntry } from "../cognition/evidence-ledger/section-rendering.js";
 import {
   compactEvidenceLedger,
   renderEvidenceLedger,
@@ -377,7 +379,8 @@ describe("peer frame anomaly annotations", () => {
       },
     });
     expect(entryIndex.lookup(source.id)?.active).toBe(false);
-    await writer.append({
+    const rationale = "Suspected framing.";
+    const annotation = await writer.append({
       kind: "internal_event",
       content: {
         event: FRAME_ANOMALY_ANNOTATION_EVENT,
@@ -388,7 +391,7 @@ describe("peer frame anomaly annotations", () => {
         source_stream_entry_ids: [source.id],
         kind: "frame_assignment_claim",
         confidence: 0.92,
-        rationale: "Suspected framing.",
+        rationale,
         classifier_model: null,
         classifier_turn_id: null,
         classifier_source_event_id: strike.id,
@@ -454,6 +457,11 @@ describe("peer frame anomaly annotations", () => {
       expect(renderEvidenceLedger(ledger)).toContain(
         "frame anomaly suspected: frame_assignment_claim (0.92)",
       );
+      expect(renderEntry(row!)).toContain(rationale);
+      expect(collectClosingPageLedgerSources(ledger).contradictions_quarantines?.handles).toEqual([
+        `stream:${strike.id}`,
+        `stream:${annotation.id}`,
+      ]);
     }
     expect(
       filterActiveStreamEntries(new StreamReader({ dataDir }).tail(10)).map((entry) => entry.id),

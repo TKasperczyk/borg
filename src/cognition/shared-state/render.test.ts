@@ -20,7 +20,11 @@ import {
   type OpenQuestionId,
   type StreamEntryId,
 } from "../../util/ids.js";
-import { renderSharedStateArtifact, summarizeSharedStateArtifactRender } from "./render.js";
+import {
+  renderSharedStateArtifact,
+  renderSharedStateArtifactPage,
+  summarizeSharedStateArtifactRender,
+} from "./render.js";
 
 function entry(input: {
   audience: EntityId;
@@ -595,12 +599,9 @@ describe("renderSharedStateArtifact", () => {
       }),
     ];
 
-    const rendered =
-      renderSharedStateArtifact(artifact(entries), {
-        maxEntries: 1,
-        maxTokens: 50_000,
-        newestStateChangeReservedSlots: 1,
-      }) ?? "";
+    const options = { maxEntries: 1, maxTokens: 50_000, newestStateChangeReservedSlots: 1 };
+    const { content, sources } = renderSharedStateArtifactPage(artifact(entries), options);
+    const rendered = content ?? "";
 
     expect(rendered.indexOf("SharedStateArtifact compact active-key index:")).toBeLessThan(
       rendered.indexOf("state_key_bucket="),
@@ -613,12 +614,14 @@ describe("renderSharedStateArtifact", () => {
     );
     expect(rendered).toContain("| expanded");
     expect(rendered).toContain("| omitted");
-
-    const summary = summarizeSharedStateArtifactRender(artifact(entries), {
-      maxEntries: 1,
-      maxTokens: 50_000,
-      newestStateChangeReservedSlots: 1,
+    expect(rendered).toContain("legacy pending detail");
+    expect(rendered).not.toContain("locked alpha detail");
+    expect(sources).toEqual({
+      expanded: [entries[0]!.id],
+      indexExcerpts: [entries[2]!.id, entries[0]!.id],
     });
+
+    const summary = summarizeSharedStateArtifactRender(artifact(entries), options);
     expect(summary.compactIndexLineCount).toBe(2);
     expect(summary.allActiveKeysIndexed).toBe(true);
   });
@@ -751,9 +754,7 @@ describe("renderSharedStateArtifact", () => {
         maxTokens: 50_000,
         newestStateChangeReservedSlots: 1,
       }) ?? "";
-    const indexLine = rendered
-      .split("\n")
-      .find((line) => line.startsWith("- audit.only | kinds="));
+    const indexLine = rendered.split("\n").find((line) => line.startsWith("- audit.only | kinds="));
 
     expect(rendered).not.toContain("disclosure label of every index row below");
     expect(indexLine).toContain(

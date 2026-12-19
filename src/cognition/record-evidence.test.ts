@@ -7,10 +7,13 @@ import {
   recordTestAnnotationWithMalformedHistory,
 } from "../offline/evidence-test-support.js";
 import {
+  buildRecordEvidenceLedger,
   createRecordEvidenceFixture,
   createWarmRecordEvidenceFixture,
 } from "./record-evidence-test-support.js";
 import { withRetrievedRecordEvidence } from "./record-evidence.js";
+import { collectClosingPageLedgerSources } from "./deliberation/closing-page-sources.js";
+import { renderEvidenceLedger } from "./evidence-ledger/finalizer-ledger.js";
 import {
   summarizeRetrievedEvidence,
   renderPlanRequestedVerificationRetrieval,
@@ -69,6 +72,55 @@ describe("live retrieval record annotations", () => {
       }
     },
   );
+  it("records the edge, the rendered node and the correction, excluding source citations", async () => {
+    db = openDatabase(":memory:", { migrations: identityMigrations });
+    const identityEventRepository = new IdentityEventRepository({ db });
+    const fixture = createWarmRecordEvidenceFixture();
+    const { target, evidence, correction } = fixture.records.find(
+      ({ target }) => target.record_type === "semantic_edge",
+    )!;
+    const event = recordTestAnnotation(identityEventRepository, target.record_id, correction, {
+      recordType: target.record_type,
+    });
+    const correctionId = (event.new_value as { stream_entry_id: string }).stream_entry_id;
+    const handles = [
+      `semantic_edge:${target.record_id}`,
+      `semantic_node:${evidence.provenance!.nodeId}`,
+      `stream:${correctionId}`,
+    ];
+    const ledger = await buildRecordEvidenceLedger(
+      { ...fixture.input, retrievedEvidence: [evidence] },
+      { identityEventRepository },
+    );
+    const page = renderEvidenceLedger(ledger);
+    expect(page).toContain(evidence.text);
+    expect(page).toContain(correction);
+    expect(page).not.toContain(correctionId);
+    expect(collectClosingPageLedgerSources(ledger).retrieved_memory_evidence?.handles).toEqual(
+      handles,
+    );
+
+    const projected = await withRetrievedRecordEvidence(
+      { identityEventRepository },
+      { evidence: [evidence] },
+    );
+    const legacy = vi.fn();
+    const compact = vi.fn();
+    summarizeRetrievedEvidence("Verification", projected, 10_000, legacy);
+    renderPlanRequestedVerificationRetrieval(
+      {
+        evidence: projected.evidence,
+        episodes: [],
+        semantic: fixture.input.retrievedSemantic!,
+        open_questions: [],
+      },
+      10_000,
+      10_000,
+      { rowsTotalReadAtMs: 1_000, onSource: compact },
+    );
+    expect(legacy.mock.calls).toEqual(handles.map((handle) => [handle]));
+    expect(compact.mock.calls).toEqual(handles.map((handle) => [handle, true]));
+  });
   it("keeps valid retrieval corrections and other targets when stored annotation history is malformed", async () => {
     db = openDatabase(":memory:", { migrations: identityMigrations });
     const emit = vi.fn();

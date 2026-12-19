@@ -290,8 +290,13 @@ export class CitationResolver {
   }
 }
 
-function createUnresolvedCitationEntry(sourceId: StreamEntryId): StreamEntry {
+export const UNRESOLVED_CITATION = Symbol("unresolved citation");
+
+function createUnresolvedCitationEntry(sourceId: StreamEntryId): StreamEntry & {
+  [UNRESOLVED_CITATION]: true;
+} {
   return {
+    [UNRESOLVED_CITATION]: true,
     id: sourceId,
     timestamp: 0,
     kind: "internal_event",

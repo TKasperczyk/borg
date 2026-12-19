@@ -22,6 +22,7 @@ import type { LivedExperienceDaySummary } from "./lived-experience-day-summary.j
 import type { ActivityDailyDensityRow, ActivityEventKindCounts } from "./repository.js";
 import type { CrossSessionSelfActivityRow } from "./projection.js";
 import { utf16SafePrefix } from "../../util/utf16-boundary.js";
+import { RENDERED_RECORD_HANDLES } from "../../util/rendered-record-handles.js";
 
 export const DEFAULT_RECENT_LIVED_EXPERIENCE_RECENCY_WINDOW_MS = 3 * 24 * 60 * 60_000;
 export const DEFAULT_RECENT_LIVED_EXPERIENCE_CAP = 64;
@@ -62,6 +63,7 @@ export function isRecentLivedExperienceSpineKind(
 }
 
 export type RecentLivedExperienceRow = {
+  [RENDERED_RECORD_HANDLES]?: readonly string[];
   kind: RecentLivedExperienceKind;
   occurredAt: number;
   relativeAge: string;
@@ -322,6 +324,7 @@ export function selectRecentLivedExperienceRows(
 
     rows.push({
       kind: "self_decision_introspection",
+      [RENDERED_RECORD_HANDLES]: [`self_decision:${row.id}`],
       occurredAt: row.occurredAt,
       relativeAge: row.relativeAge,
       text: row.text,
@@ -423,6 +426,7 @@ export function selectRecentLivedExperienceRows(
   for (const summary of input.daySummaries ?? []) {
     rows.push({
       kind: "lived_experience_day_summary",
+      [RENDERED_RECORD_HANDLES]: [`lived_experience_day_summary:${summary.id}`],
       occurredAt: summary.day_end_ms,
       relativeAge: formatRelativeAge(summary.day_end_ms, input.nowMs),
       text: daySummaryText(summary),
@@ -447,6 +451,7 @@ export function selectRecentLivedExperienceRows(
   for (const periodRow of emittedAutobiographicalPeriods) {
     rows.push({
       kind: "autobiographical_period",
+      [RENDERED_RECORD_HANDLES]: [`autobiographical_period:${periodRow.period.id}`],
       occurredAt: periodRow.endAt,
       relativeAge: formatRelativeAge(periodRow.endAt, input.nowMs),
       text: autobiographicalPeriodText(periodRow),

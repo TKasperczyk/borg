@@ -24,6 +24,7 @@ import {
   streamWatermarkMigrations,
 } from "../../stream/index.js";
 import { MAX_CLOSING_PAGE_SOURCES_PER_LIST } from "../persistence/closing-page-sources.js";
+import { RENDERED_RECORD_HANDLES } from "../../util/rendered-record-handles.js";
 import type { GoalPresentationStore } from "../../executive/goal-presentation.js";
 import { ToolDispatcher } from "../../tools/index.js";
 import { FixedClock, ManualClock, type Clock } from "../../util/clock.js";
@@ -47,7 +48,8 @@ import {
 } from "../../offline/test-support.js";
 import { createRecordEvidenceFixture } from "../record-evidence-test-support.js";
 import type { EvidenceLedger } from "../evidence-ledger/index.js";
-import { renderEvidenceLedger } from "../evidence-ledger/index.js";
+import { renderEvidenceLedgerPage } from "../evidence-ledger/finalizer-ledger.js";
+import { LEDGER_SHARED_STATE_SOURCES } from "../evidence-ledger/types.js";
 import {
   EVIDENCE_LEDGER_SECTION_DEFINITIONS,
   type EvidenceLedgerEntry,
@@ -351,6 +353,7 @@ function makeEvidenceLedger(): EvidenceLedger {
 
 function closingPageLedgerFixture() {
   const rawIds = [createStreamEntryId(), createStreamEntryId()];
+  const rawHandles = rawIds.map((id) => `stream:${id}`);
   const citedId = createStreamEntryId();
   const episodeId = "ep_aaaaaaaaaaaaaaaa";
   const actionId = "act_aaaaaaaaaaaaaaaa";
@@ -371,7 +374,7 @@ function closingPageLedgerFixture() {
         ...base,
         id: `current_user_message:${rawIds[0]}`,
         source_type: "current_user_message",
-        closing_page_object_handles: rawIds.map((id) => `stream:${id}`),
+        [RENDERED_RECORD_HANDLES]: rawHandles,
       },
     ],
     current_session_transcript: [
@@ -385,6 +388,7 @@ function closingPageLedgerFixture() {
       {
         ...base,
         id: "retrieved_stream:joined",
+        [RENDERED_RECORD_HANDLES]: rawHandles,
         state_metadata: { stream_ids: rawIds },
       },
     ],
@@ -399,6 +403,7 @@ function closingPageLedgerFixture() {
       {
         ...base,
         id: "action_thread:example",
+        [RENDERED_RECORD_HANDLES]: [`action:${actionId}`],
         state_metadata: { current_action_id: actionId },
       },
     ],
@@ -406,6 +411,7 @@ function closingPageLedgerFixture() {
       {
         ...base,
         id: `group_relational_slot:${slotId}`,
+        [RENDERED_RECORD_HANDLES]: [`relational_slot:${slotId}`],
         text: undefined,
         value: text,
       },
@@ -414,9 +420,10 @@ function closingPageLedgerFixture() {
       {
         ...base,
         id: "recent_lived_experience:1",
+        [RENDERED_RECORD_HANDLES]: [`lived_experience_day_summary:${summaryId}`],
         state_metadata: { summary_id: summaryId },
       },
-      { ...base, id: decisionId },
+      { ...base, id: decisionId, [RENDERED_RECORD_HANDLES]: [`self_decision:${decisionId}`] },
     ],
     semantic_graph: [{ ...base, id: "semantic_node:semn_aaaaaaaaaaaaaaaa" }],
   };
@@ -428,8 +435,8 @@ function closingPageLedgerFixture() {
     omitted_from_prompt: id === omittedSection,
   }));
   const expectedHandles: Partial<Record<EvidenceLedgerSectionId, string[]>> = {
-    current_user_message: rawIds.map((id) => `stream:${id}`),
-    retrieved_raw_stream_evidence: rawIds.map((id) => `stream:${id}`),
+    current_user_message: rawHandles,
+    retrieved_raw_stream_evidence: rawHandles,
     episodes: [`episode:${episodeId}`],
     action_states: [`action:${actionId}`],
     group_channel_memory: [`relational_slot:${slotId}`],
@@ -439,6 +446,7 @@ function closingPageLedgerFixture() {
     ],
   };
   return {
+    rawIds,
     evidenceLedger: { ...makeEvidenceLedger(), sections },
     expected: Object.fromEntries(
       sections
@@ -3294,8 +3302,10 @@ describe("deliberator", () => {
     });
     const deliberator = createDeliberator(llm, tempDirs);
     const ledger = makeGranadaConstraintConflictLedger();
+    const page = renderEvidenceLedgerPage(ledger);
+    ledger[LEDGER_SHARED_STATE_SOURCES] = page.sharedStateSources;
 
-    await deliberator.run({
+    const result = await deliberator.run({
       ...simpleDeliberationContext({
         turnId: "turn-granada-date-conflict",
         userMessage: GRANADA_FRIDAY_CONSTRAINT,
@@ -3307,7 +3317,7 @@ describe("deliberator", () => {
         },
         retrievalConfidence: makeRetrievalConfidence(),
         evidenceLedger: ledger,
-        evidenceLedgerPromptSection: renderEvidenceLedger(ledger) ?? "",
+        evidenceLedgerPromptSection: page.text ?? "",
         options: { stakes: "high" },
       }),
     });
@@ -3330,6 +3340,12 @@ describe("deliberator", () => {
     expect(finalizerSystem).toContain("## 2. Current-Session Transcript");
     expect(finalizerSystem).toContain(GRANADA_TUESDAY_CONSTRAINT);
     expect(finalizerSystem).toContain(GRANADA_FRIDAY_CONSTRAINT);
+    const handle = `shared_state_entry:${ledger.sharedState!.entries[0]!.id}`;
+    const sharedStateList = { handles: [handle], omitted_count: 0 };
+    expect(result.closingPageSources?.shared_audience_state).toEqual({
+      expanded: sharedStateList,
+      index_excerpts: sharedStateList,
+    });
   });
 
   it("routes S2 planner no-output recommendations through emission tools", async () => {
@@ -4675,9 +4691,9 @@ describe("deliberator", () => {
   );
 
   it("records verification sources after both membership and payload admission", async () => {
-    const { evidenceLedger, expected, renderedTitles } = closingPageLedgerFixture();
+    const { evidenceLedger, expected, renderedTitles, rawIds } = closingPageLedgerFixture();
     const check = "Read the underlying records.";
-    const exact = createStreamEntryId();
+    const exact = rawIds[0]!;
     const listed = createStreamEntryId();
     const omitted = createStreamEntryId();
     const llm = new FakeLLMClient({
@@ -4699,7 +4715,7 @@ describe("deliberator", () => {
     const evidence = [exact, listed, omitted].map(
       (id, index): EvidenceItem => ({
         id: `evidence_raw_stream_${id}`,
-        source: "raw_stream",
+        source: (["recent_raw_stream", "warm_recall", "raw_stream"] as const)[index]!,
         text: index === 1 ? "字".repeat(150_000) : "Short record.",
         provenance: { streamIds: [id] },
         recallIntentId: "verification",
@@ -4733,8 +4749,8 @@ describe("deliberator", () => {
     );
     expect(result.closingPageSources?.verification_retrieval).toEqual({
       ran: true,
-      shown: { handles: [`raw_stream:${exact}`], omitted_count: 0 },
-      listed: { handles: [`raw_stream:${listed}`], omitted_count: 0 },
+      shown: { handles: [`stream:${exact}`], omitted_count: 0 },
+      listed: { handles: [`stream:${listed}`], omitted_count: 0 },
     });
   });
 
@@ -4754,6 +4770,7 @@ describe("deliberator", () => {
             actor: "user",
             trust_rank: 70,
             text: "Rendered text.",
+            [RENDERED_RECORD_HANDLES]: [`stream:${id}`],
             state_metadata: { stream_ids: [id] },
           })),
         },

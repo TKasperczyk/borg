@@ -40,6 +40,7 @@ import type { SessionAudienceRole, SessionRecord, SessionsRepository } from "../
 import type { StreamEntry, StreamEntryKind, StreamReader } from "../stream/index.js";
 import { OUTBOUND_POST_TOOL_NAME } from "../tools/internal/outbound-post-name.js";
 import type { Clock } from "../util/clock.js";
+import { RENDERED_RECORD_HANDLES } from "../util/rendered-record-handles.js";
 import type { EntityId, EpisodeId, SessionId, StreamEntryId } from "../util/ids.js";
 import { stripToolCallScaffolding } from "../util/prompt-tags.js";
 import { formatRelativeAge } from "../util/relative-time.js";
@@ -110,7 +111,7 @@ export type AutobiographicalRecallCapMetadata = {
 
 export type AutobiographicalRecallEvidenceItem = {
   id: string;
-  sourceObjectHandle?: string;
+  [RENDERED_RECORD_HANDLES]?: readonly string[];
   kind: AutobiographicalRecallSourceKind;
   groupId: string;
   groupLabel: string;
@@ -158,6 +159,10 @@ export type AutobiographicalRecallInput = {
 };
 
 type AddItemInput = Omit<AutobiographicalRecallEvidenceItem, "relativeAge" | "capMetadata">;
+
+function autobiographicalRecordIdentity(handle: string) {
+  return { id: handle, [RENDERED_RECORD_HANDLES]: [handle] };
+}
 
 type CandidateCountEstimate = {
   count: number;
@@ -755,7 +760,7 @@ export class AutobiographicalRecallService {
       const sourceLabel = sourceLabelForActivity(event);
       const groupId = `activity:${sourceLabel}`;
       input.addItem({
-        id: `activity:${event.id}`,
+        ...autobiographicalRecordIdentity(`activity:${event.id}`),
         kind: "activity",
         groupId,
         groupLabel: stableGroupLabel(groupId),
@@ -826,7 +831,7 @@ export class AutobiographicalRecallService {
     for (const event of selected) {
       input.addItem({
         id: `self_decision:${event.occurredAt}:${event.triggerName}`,
-        sourceObjectHandle: `self_decision:${event.id}`,
+        [RENDERED_RECORD_HANDLES]: [`self_decision:${event.id}`],
         kind: "self_decision",
         groupId: "self_decisions",
         groupLabel: stableGroupLabel("self_decisions"),
@@ -943,7 +948,7 @@ export class AutobiographicalRecallService {
           ? undefined
           : toolResults.get(streamToolResultKey(session.session_id, callId));
       input.addItem({
-        id: `stream:${entry.id}`,
+        ...autobiographicalRecordIdentity(`stream:${entry.id}`),
         kind,
         groupId,
         groupLabel: stableGroupLabel(groupId),
@@ -1001,7 +1006,7 @@ export class AutobiographicalRecallService {
 
     for (const candidate of selected) {
       input.addItem({
-        id: `episode:${candidate.episode.id}`,
+        ...autobiographicalRecordIdentity(`episode:${candidate.episode.id}`),
         kind: "episode",
         groupId: "episodes",
         groupLabel: stableGroupLabel("episodes"),
@@ -1066,7 +1071,7 @@ export class AutobiographicalRecallService {
 
     for (const event of selected) {
       input.addItem({
-        id: `observed_event:${event.id}`,
+        ...autobiographicalRecordIdentity(`observed_event:${event.id}`),
         kind: "observed_social_event",
         groupId: "observed_social_events",
         groupLabel: stableGroupLabel("observed_social_events"),
@@ -1123,7 +1128,7 @@ export class AutobiographicalRecallService {
 
     for (const question of selected) {
       input.addItem({
-        id: `open_question:${question.id}`,
+        ...autobiographicalRecordIdentity(`open_question:${question.id}`),
         kind: "open_question",
         groupId: "open_questions",
         groupLabel: stableGroupLabel("open_questions"),
@@ -1188,7 +1193,7 @@ export class AutobiographicalRecallService {
         goal.block_history?.at(-1)?.unblocked_at ?? goal.block_history?.at(-1)?.blocked_at ?? 0,
       );
       input.addItem({
-        id: `goal:${goal.id}`,
+        ...autobiographicalRecordIdentity(`goal:${goal.id}`),
         kind: "goal",
         groupId: "goals",
         groupLabel: stableGroupLabel("goals"),
@@ -1259,7 +1264,7 @@ export class AutobiographicalRecallService {
 
     for (const period of selected) {
       input.addItem({
-        id: `autobiographical_period:${period.id}`,
+        ...autobiographicalRecordIdentity(`autobiographical_period:${period.id}`),
         kind: "autobiographical_period",
         groupId: "autobiographical_periods",
         groupLabel: stableGroupLabel("autobiographical_periods"),
@@ -1310,7 +1315,7 @@ export class AutobiographicalRecallService {
     for (const action of selected) {
       const occurredAt = actionTimestamp(action);
       input.addItem({
-        id: `action:${action.id}`,
+        ...autobiographicalRecordIdentity(`action:${action.id}`),
         kind: "action",
         groupId: "goals",
         groupLabel: stableGroupLabel("goals"),
