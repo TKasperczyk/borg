@@ -22,10 +22,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 type Renderer = (...args: unknown[]) => string;
 
 // Execute the actual renderer declarations, including their private helper dependencies.
-// The dev declarations are frozen from b480dee9, plus one mirrored line: the semantic extractor's
+// The dev declarations are frozen from b480dee9, plus two mirrored lines: the semantic extractor's
 // guidance that my private reasoning for a choice is not a fact about another participant and
-// stays marked private and never sent on a node. No
-// rendered fields are stripped.
+// stays marked private and never sent on a node, and the consolidator's guidance that whatever a
+// merge takes from such reasoning stays marked the same way. No rendered fields are stripped.
 function rendererSource(path: string, source: string, names: string[]): string {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const declarations = new Map<string, ts.Statement>();
@@ -337,7 +337,7 @@ function cases(
 }
 
 const baselineCases = cases([first, second], previous, nodes);
-it("preserves the 42bdcacd bytes for merges without corrections", async () => {
+it("preserves the 42bdcacd bytes plus the private-reasoning line for merges without corrections", async () => {
   const [rawOne, rawTwo, version] = [first, second, previous].map((episode, index) => {
     const suffix = String(index + 1).repeat(16);
     return {
@@ -362,12 +362,12 @@ it("preserves the 42bdcacd bytes for merges without corrections", async () => {
     createHash("sha256").update(buildMergePrompt!(candidate, null)).digest("hex"),
   );
   expect(hashes).toEqual([
-    "fac785825faa82b9575bf85d989e111c7d3ed0b1407eb09cc1ded3a1decc88fd",
-    "6deb399d7ec547234545f7041ff755de2598c0191c7f8d0db22c86117d2e5624",
+    "278abf7c84c105e8f920c81eec1ca9925fc83c0fb8289eb96431ad3b3539661e",
+    "6e8b4c56876d138c904b580dcbbf172d9b8bde63b25a1fb3ca8a4ea9a8ef312e",
   ]);
 });
 
-describe("stage-one prompt equivalence to dev b480dee9 plus one mirrored semantic-extractor line", () => {
+describe("stage-one prompt equivalence to dev b480dee9 plus the two mirrored private-reasoning lines", () => {
   for (const [index, fixture] of baselineCases.entries()) {
     const comparison = fixture.expectedOrdinaryPrompt
       ? "ordinary bytes match dev with the text replacement policy"

@@ -422,6 +422,7 @@ function buildMergePrompt(
       "Any complete raw narrative line containing an OUTCOME fp= or decision= token, or beginning with ticket=<X> action=<Y> or action=teams_card, is an opaque dedup record. I copy that complete line verbatim; I never paraphrase, extend, normalize, or omit it.",
       selfEntityGuidance,
       "I treat first-person references inside another participant's message as referring to that participant. When I retell what they said about themselves, I name that participant and preserve who did or experienced what. I preserve the subject of every source statement when merging episodes.",
+      "When a raw episode gives my own private reasoning for a choice of mine, such as why I chose not to reply to a message, everything I take from that reasoning, including a plan or a decision it contains, stays marked in the merged narrative as private reasoning that was never sent or said to anyone, as the raw episode marks it. I never restate it as a plain event, a plain reason or something I said.",
       `${SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE} I apply this to the merged narrative. I keep the title topic-neutral and scannable rather than first-person narration.`,
       MEMORY_SOURCE_LANGUAGE_GUIDANCE,
       EVIDENCE_GUIDANCE,
