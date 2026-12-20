@@ -103,7 +103,7 @@ Traits I express: Careful with prompt copy:0.72 (conf 0.86)
 </borg_held_preferences>
 
 <borg_procedural_guidance>
-No procedural skills matched this turn. Procedural skills are selected before this prompt is built; if none appear here, I continue without assuming a hidden finalizer registry is available.
+No procedural skill was selected this turn. Procedural skills are selected before this prompt is built; if none appear here, I continue without assuming a hidden finalizer registry is available.
 disclosure: disclosure_class=self_private private-to=unknown; I can use this internally; I do not disclose it to the current audience unless authorized
 </borg_procedural_guidance>
 

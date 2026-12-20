@@ -5674,7 +5674,7 @@ describe("buildBaseSystemPrompt", () => {
 
     expect(prompt).toContain("<borg_procedural_guidance>");
     expect(prompt).toContain(
-      "No procedural skills matched this turn. Procedural skills are selected before this prompt is built; if none appear here, I continue without assuming a hidden finalizer registry is available.",
+      "No procedural skill was selected this turn. Procedural skills are selected before this prompt is built; if none appear here, I continue without assuming a hidden finalizer registry is available.",
     );
     expect(prompt).not.toContain("tool.skills.add");
   });
@@ -5688,7 +5688,7 @@ describe("buildBaseSystemPrompt", () => {
     );
 
     expect(prompt).toContain("<borg_procedural_guidance>");
-    expect(prompt).toContain("No procedural skills matched this turn.");
+    expect(prompt).toContain("No procedural skill was selected this turn.");
     expect(prompt).not.toContain("tool.skills.add");
   });
 

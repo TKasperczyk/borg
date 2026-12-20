@@ -3453,14 +3453,16 @@ function summarizeSelectedSkill(
   // Empty-state placeholder: when problem_solving mode is active but no
   // candidates surfaced, render the channel with an honest "nothing here yet"
   // signal so the being can distinguish "no skills exist" from "block doesn't
-  // exist as a feature". Same pattern as the empty-commitments fix.
+  // exist as a feature". Same pattern as the empty-commitments fix. The wording
+  // covers a failed skill search too (retrieval status names skill_selection
+  // then), so it says "selected", not "matched".
   if (
     selectedSkill === null ||
     selectedSkill === undefined ||
     selectedSkill.evaluatedCandidates.length === 0
   ) {
     return [
-      "No procedural skills matched this turn. Procedural skills are selected before this prompt is built; if none appear here, I continue without assuming a hidden finalizer registry is available.",
+      "No procedural skill was selected this turn. Procedural skills are selected before this prompt is built; if none appear here, I continue without assuming a hidden finalizer registry is available.",
       SELF_IDENTITY_DISCLOSURE_LINE,
     ].join("\n");
   }
