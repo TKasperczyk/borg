@@ -415,13 +415,33 @@ export class TurnRetrievalCoordinator {
             },
           )
         : null;
-    const selectedSkill =
-      input.perception.mode === "problem_solving"
-        ? await this.options.skillSelector.select(skillSelectionQuery, {
-            k: 5,
-            ...(proceduralContext === null ? {} : { proceduralContext }),
-          })
-        : null;
+    let selectedSkill: SkillSelectionResult | null = null;
+
+    if (input.perception.mode === "problem_solving") {
+      try {
+        selectedSkill = await this.options.skillSelector.select(skillSelectionQuery, {
+          k: 5,
+          ...(proceduralContext === null ? {} : { proceduralContext }),
+        });
+      } catch (error) {
+        // Skill selection embeds its query. Like every other retrieval lane, a
+        // failed search degrades the turn's context instead of aborting the turn.
+        const degradation = {
+          subsystem: "skill_selection",
+          reason: error instanceof Error ? error.message : String(error),
+        };
+
+        retrievalDegradations.push(degradation);
+
+        if (this.tracer.enabled) {
+          this.tracer.emit("retrieval.degraded", {
+            turnId: input.turnId,
+            session_id: coordinatorContext.sessionId,
+            ...degradation,
+          });
+        }
+      }
+    }
 
     return {
       applicableCommitments,

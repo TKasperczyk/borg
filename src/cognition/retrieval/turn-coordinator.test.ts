@@ -1159,6 +1159,76 @@ describe("TurnRetrievalCoordinator", () => {
     );
   });
 
+  it("degrades skill selection instead of failing the turn when the skill search throws", async () => {
+    const skillSearchError = "Failed to generate embeddings (status=402)";
+    const emit = vi.fn();
+    const select = vi.fn(async () => {
+      throw new Error(skillSearchError);
+    });
+    const coordinator = new TurnRetrievalCoordinator({
+      commitmentRepository: {
+        getApplicable: vi.fn(() => []),
+        list: vi.fn(() => []),
+      },
+      entityRepository: {
+        getSelf: vi.fn(() => makeSelfEntity()),
+      },
+      reviewQueueRepository: {
+        list: vi.fn(() => []),
+      },
+      moodRepository: {
+        current: vi.fn(() => ({
+          session_id: DEFAULT_SESSION_ID,
+          valence: 0,
+          arousal: 0,
+          updated_at: 2_000,
+          half_life_hours: 24,
+          recent_triggers: [],
+        })),
+        history: vi.fn(() => []),
+      },
+      retrievalPipeline: {
+        recallEpisodesForCognition: vi.fn(async () => makeRetrievedContext()),
+      },
+      skillSelector: {
+        select,
+      },
+      tracer: { enabled: true, includePayloads: false, emit },
+      clock: new ManualClock(2_000),
+    });
+
+    const result = await coordinator.coordinate({
+      turnId: "turn-1",
+      userMessage: "yeah, same error",
+      recentMessages: [],
+      cognitionInput: "yeah, same error",
+      isSelfAudience: true,
+      ...makeContexts(),
+      audienceEntity: null,
+      audienceProfile: null,
+      perception: makePerception("problem_solving"),
+      workingMemory: createWorkingMemory(DEFAULT_SESSION_ID, 1_000),
+      selfSnapshot: makeSelfSnapshot(),
+      suppressionSet: SuppressionSet.fromEntries([], 1),
+      llmClient: new FakeLLMClient(),
+      proceduralContextModel: "haiku",
+    });
+
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(result.selectedSkill).toBeNull();
+    expect(result.retrievalDegradations).toEqual([
+      { subsystem: "skill_selection", reason: skillSearchError },
+    ]);
+    expect(emit).toHaveBeenCalledWith(
+      "retrieval.degraded",
+      expect.objectContaining({
+        turnId: "turn-1",
+        subsystem: "skill_selection",
+        reason: skillSearchError,
+      }),
+    );
+  });
+
   it("passes selected executive goal as the primary retrieval goal without dropping other goals", async () => {
     const recallEpisodesForCognition = vi.fn(async () => makeRetrievedContext());
     const coordinator = new TurnRetrievalCoordinator({
