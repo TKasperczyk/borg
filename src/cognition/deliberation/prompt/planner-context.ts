@@ -182,12 +182,17 @@ const PLANNER_COUNTERPART_LAST_CONTACT_TOKENS = 2_417;
 // Replaying the 2026-12-06 16:28 UTC reflection page added 57 estimated tokens
 // at the default cadence and 63 with the operator-bound adjustment shown.
 const PLANNER_REFLECTION_INTERVAL_TOKENS = 63;
+// The disclosure guidance in the static head gained one line about labels that list more than
+// one ID: 440 characters with its line break, so 110 estimated tokens on every page, and the
+// envelope grows by exactly that much.
+const PLANNER_DISCLOSURE_GUIDANCE_MULTI_ID_TOKENS = 110;
 export const COMPACT_PLANNER_TARGET_TOKENS =
   25_200 +
   PLANNER_LIVED_EXPERIENCE_DECISION_ACTS_TOKENS +
   PLANNER_LIVED_EXPERIENCE_DERIVED_ACTS_TOKENS +
   PLANNER_COUNTERPART_LAST_CONTACT_TOKENS +
-  PLANNER_REFLECTION_INTERVAL_TOKENS;
+  PLANNER_REFLECTION_INTERVAL_TOKENS +
+  PLANNER_DISCLOSURE_GUIDANCE_MULTI_ID_TOKENS;
 const PLANNER_LABEL_EXCERPT_CHARS = 320;
 const PLANNER_ATTRIBUTE_EXCERPT_CHARS = 240;
 export const PLANNER_GOAL_TARGET_TOKENS = 12_000;
