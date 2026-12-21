@@ -250,13 +250,13 @@ const evidenceLedgerConfigSchema = z
 const cognitionThinkingConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
-    // "adaptive" (Opus 4.6+/Sonnet 4.6; always on for Opus 5.5)
+    // "adaptive" (Opus 4.6+/Sonnet 4.6; always on for Opus and Sonnet 5.6)
     // lets the model decide thinking depth and uses `effort`; "enabled" is the
     // deprecated manual budget_tokens mode for older models.
     mode: z.enum(["adaptive", "enabled"]).default("adaptive"),
-    // Adaptive-thinking effort -- Borg keeps "high" for cognition and explicitly
-    // defaults all omitted request effort to high (the Opus 5.5 API default is
-    // medium). NOTE: "max" is intentionally NOT
+    // Borg uses "high" for cognition. The client also sends high when effort
+    // is omitted on Opus and Sonnet 5.6, whose API default is medium.
+    // NOTE: "max" is intentionally NOT
     // the default -- empirically it thinks without bound and exhausts max_tokens
     // before emitting a tool, stalling the turn; use "high"/"xhigh" for deep
     // thinking that still emits.
@@ -380,9 +380,11 @@ const maintenanceProcessOverridesSchema = z
   });
 
 export type PostGenerationGuardMode = z.infer<typeof postGenerationGuardModeSchema>;
+const DEFAULT_OPUS_MODEL = "claude-opus-5-6";
+const DEFAULT_SONNET_MODEL = "claude-sonnet-5-6";
 const anthropicModelsConfigSchema = z
   .object({
-    // The main cognition/extraction/background slots default to Opus 5.5.
+    // The main cognition/extraction/background slots default to Opus 5.6.
     // Recall expansion is a small structured fanout task and has its own
     // Haiku slot so it can stay fast without reusing background.
     // Creator-directive extraction is a nuanced semantic classification
@@ -390,18 +392,18 @@ const anthropicModelsConfigSchema = z
     // under-emits; it gets its own Sonnet slot -- stronger than the recall
     // Haiku, cheaper than the Opus cognition slot -- and only fires on
     // creator-in-operator turns, so the cost is bounded.
-    cognition: z.string().min(1).default("claude-opus-5-5"),
-    background: z.string().min(1).default("claude-opus-5-5"),
-    extraction: z.string().min(1).default("claude-opus-5-5"),
+    cognition: z.string().min(1).default(DEFAULT_OPUS_MODEL),
+    background: z.string().min(1).default(DEFAULT_OPUS_MODEL),
+    extraction: z.string().min(1).default(DEFAULT_OPUS_MODEL),
     recallExpansion: z.string().min(1).default("claude-haiku-5-5"),
     // Action-state (including post-generation closes) and goal-promotion extraction.
     // Resolve at the consumer so an omitted slot follows the configured recall model.
     preTurnExtraction: z.string().min(1).optional(),
     // Corrective preferences need careful interpretation of participant restrictions.
-    correctivePreference: z.string().min(1).default("claude-sonnet-5-5"),
+    correctivePreference: z.string().min(1).default(DEFAULT_SONNET_MODEL),
     // Shared-state compilation must distinguish corrections and decisions from completed acts.
-    sharedStateCompiler: z.string().min(1).default("claude-sonnet-5-5"),
-    creatorDirective: z.string().min(1).default("claude-sonnet-5-5"),
+    sharedStateCompiler: z.string().min(1).default(DEFAULT_SONNET_MODEL),
+    creatorDirective: z.string().min(1).default(DEFAULT_SONNET_MODEL),
     imagePerception: z.string().min(1).default("claude-haiku-5-5"),
   })
   .prefault({});

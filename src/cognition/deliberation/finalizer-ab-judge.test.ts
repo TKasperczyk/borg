@@ -337,7 +337,7 @@ describe("finalizer A/B blind judge", () => {
       });
     const error = await callJudgeStructuredTool({
       llmClient: { complete, converse: vi.fn() },
-      request: { model: "claude-opus-5-5", messages: [], budget: "test", max_tokens: 6_000 },
+      request: { model: "claude-opus-5-6", messages: [], budget: "test", max_tokens: 6_000 },
       toolName: "EmitFinalizerAbJudgment",
       parse: (input) => input,
     }).catch((e: unknown) => e);

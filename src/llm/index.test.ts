@@ -30,6 +30,9 @@ import {
 } from "./index.js";
 import { FakeLLMClient } from "./test-support/fake-client.js";
 
+const OPUS_56_MODEL = "claude-opus-5-6";
+const SONNET_56_MODEL = "claude-sonnet-5-6";
+
 function createTempCredentialsPath(tempDirs: string[]): string {
   const tempDir = mkdtempSync(join(tmpdir(), "borg-llm-"));
   tempDirs.push(tempDir);
@@ -198,6 +201,18 @@ describe("llm", () => {
   });
 
   describe("model compatibility", () => {
+    const lookupReminder = {
+      role: "user",
+      content: [{ type: "text", text: "Answer only by calling the lookup tool." }],
+    };
+    const oauthLookupReminder = {
+      role: "user",
+      content: [{ type: "text", text: "Answer only by calling the Lookup tool." }],
+    };
+    const anyToolReminder = {
+      role: "user",
+      content: [{ type: "text", text: "Answer only by calling one of the provided tools." }],
+    };
     const tools = [{ name: "lookup", inputSchema: { type: "object" as const } }];
     const thinkingBlock = { type: "thinking" as const, thinking: "", signature: "sig-reasoning" };
     const toolBlock = {
@@ -219,6 +234,7 @@ describe("llm", () => {
       ["claude-opus-5-5-20261001", false],
       ["claude-opus-4-5-20251101", true],
       ["claude-opus-5-5", false],
+      [OPUS_56_MODEL, false],
       ["claude-opus-6", false],
       ["claude-opus-4-8", true],
       ["claude-fable-5-1", false],
@@ -227,6 +243,7 @@ describe("llm", () => {
       ["claude-mythos-5", true],
       ["claude-sonnet-5", true],
       ["claude-sonnet-5-5", false],
+      [SONNET_56_MODEL, false],
       ["claude-sonnet-6", false],
       ["claude-haiku-4-5-20251001", true],
       ["claude-haiku-5-5", true],
@@ -256,6 +273,33 @@ describe("llm", () => {
       expect(difference === -1 || version![difference]! > minimum[difference]!).toBe(true);
     });
 
+    it.each([OPUS_56_MODEL, SONNET_56_MODEL, "claude-sonnet-5"])(
+      "sends none with adaptive thinking and no tool reminder on %s",
+      async (model) => {
+        const create = vi.fn().mockResolvedValue(noToolResponse);
+        const client = new AnthropicLLMClient({ client: { messages: { create } } });
+        const onToolChoiceTranslated = vi.fn();
+        const thinking = { type: "adaptive" } as const;
+        const tool_choice = { type: "none" } as const;
+        await client.converse({
+          model,
+          messages: [],
+          tools,
+          tool_choice,
+          thinking,
+          budget: "test",
+          onToolChoiceTranslated,
+        });
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(create.mock.lastCall?.[0]).toMatchObject({
+          thinking,
+          tool_choice,
+          tools: [{ name: "lookup", input_schema: tools[0]!.inputSchema }],
+        });
+        expect(onToolChoiceTranslated).not.toHaveBeenCalled();
+      },
+    );
+
     for (const method of ["complete", "converse", "streamComplete", "streamConverse"] as const) {
       it.each([
         { choice: { type: "tool" as const, name: "lookup" }, retry: false },
@@ -276,7 +320,7 @@ describe("llm", () => {
           usageSink,
         });
         const options = {
-          model: "claude-opus-5-5",
+          model: OPUS_56_MODEL,
           tools,
           tool_choice: choice,
           thinking: { type: "adaptive" },
@@ -307,7 +351,7 @@ describe("llm", () => {
           expect(send.mock.calls[1]?.[0].messages).toEqual([
             ...send.mock.calls[0]?.[0].messages,
             { role: "assistant", content: first.content },
-            { role: "user", content: "Answer only by calling the lookup tool." },
+            lookupReminder,
           ]);
         }
         expect(options.messages).toHaveLength(1);
@@ -320,6 +364,9 @@ describe("llm", () => {
           expect(result.text).toBe("");
           expect(result.tool_calls).toEqual([{ id: "toolu_1", name: "lookup", input: { id: 1 } }]);
         } else {
+          expect(result.toolReminderMessages).toEqual(
+            retry ? [{ role: "assistant", content: first.content }, lookupReminder] : undefined,
+          );
           expect(result.messageBlocks).toEqual([
             thinkingBlock,
             { type: "tool_use", id: "toolu_1", name: "lookup", input: { id: 1 } },
@@ -374,7 +421,7 @@ describe("llm", () => {
           .mockReturnValueOnce(messageStream(toolResponse));
         const client = new AnthropicLLMClient({ client: { messages: { create, stream } } });
         const options = {
-          model: "claude-opus-5-5",
+          model: OPUS_56_MODEL,
           tools,
           tool_choice: { type: "any" as const },
           messages: [],
@@ -383,8 +430,13 @@ describe("llm", () => {
         await client[method](options);
         const send = method === "complete" || method === "converse" ? create : stream;
         expect(send.mock.calls[1]?.[0].messages).toEqual([
-          { role: "assistant", content },
-          { role: "user", content: "Answer only by calling the lookup tool." },
+          {
+            role: "assistant",
+            content: content.map((block) =>
+              block.type === "text" ? { type: "text", text: block.text } : block,
+            ),
+          },
+          lookupReminder,
         ]);
         expect(first).toEqual(original);
         // Thinking is not counted; the model reads this text back before the reminder.
@@ -422,7 +474,7 @@ describe("llm", () => {
         );
       const client = new AnthropicLLMClient({ client: { messages: { create: vi.fn(), stream } } });
       await client.streamConverse({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         tools,
         tool_choice: { type: "any" },
         messages: [],
@@ -472,7 +524,7 @@ describe("llm", () => {
         const onTransportRetry = vi.fn();
         const client = new AnthropicLLMClient({ client: { messages: { create, stream } } });
         await client.streamConverse({
-          model: "claude-opus-5-5",
+          model: OPUS_56_MODEL,
           tools,
           tool_choice: { type: "any" },
           messages: [],
@@ -525,7 +577,7 @@ describe("llm", () => {
       const create = vi.fn().mockResolvedValue(toolResponse);
       const client = new AnthropicLLMClient({ client: { messages: { create, stream } } });
       await client.streamConverse({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         tools,
         tool_choice: { type: "any" },
         messages: [],
@@ -550,7 +602,7 @@ describe("llm", () => {
         streamingCallTimeoutMs: 20,
       });
       await client.streamConverse({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         tools,
         tool_choice: { type: "any" },
         messages: [],
@@ -574,7 +626,7 @@ describe("llm", () => {
       });
       expect(create.mock.calls[1]?.[0].messages).toEqual([
         { role: "assistant", content: noToolResponse.content },
-        { role: "user", content: "Answer only by calling one of the provided tools." },
+        anyToolReminder,
       ]);
       expect(log).toHaveBeenCalledWith("llm_call.tool_choice_translated", {
         label: "test",
@@ -595,7 +647,7 @@ describe("llm", () => {
         callStructuredTool({
           llmClient: client,
           request: {
-            model: "claude-opus-5-5",
+            model: OPUS_56_MODEL,
             tools,
             tool_choice: { type: "tool", name: "lookup" },
             messages: [],
@@ -622,7 +674,7 @@ describe("llm", () => {
       const client = new AnthropicLLMClient({ client: { messages: { create } } });
       await expect(
         client.complete({
-          model: "claude-opus-5-5",
+          model: OPUS_56_MODEL,
           tools,
           tool_choice: { type: "tool", name: "lookup" },
           messages: [],
@@ -652,13 +704,13 @@ describe("llm", () => {
       const create = vi.fn().mockResolvedValue(noToolResponse);
       const client = new AnthropicLLMClient({ client: { messages: { create } } });
       await client.complete({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         tools,
         tool_choice: { type: "auto" },
         messages: [],
         budget: "test",
       });
-      await client.complete({ model: "claude-opus-5-5", messages: [], budget: "test" });
+      await client.complete({ model: OPUS_56_MODEL, messages: [], budget: "test" });
       expect(create).toHaveBeenCalledTimes(2);
       expect(create.mock.calls[0]?.[0].tool_choice).toEqual({ type: "auto" });
       expect(create.mock.calls[1]?.[0].tool_choice).toBeUndefined();
@@ -667,6 +719,8 @@ describe("llm", () => {
 
     for (const model of [
       "claude-opus-5-5",
+      OPUS_56_MODEL,
+      SONNET_56_MODEL,
       "claude-opus-10",
       "claude-fable-5-1",
       "claude-mythos-6",
@@ -732,7 +786,7 @@ describe("llm", () => {
             .mockReturnValueOnce(messageStream(toolResponse));
           const client = new AnthropicLLMClient({ client: { messages: { create, stream } } });
           await client[method]({
-            model: "claude-opus-5-5",
+            model: OPUS_56_MODEL,
             tools,
             tool_choice: { type: "any" },
             effort,
@@ -754,7 +808,7 @@ describe("llm", () => {
       const create = vi.fn().mockResolvedValue(toolResponse);
       const client = new AnthropicLLMClient({ client: { messages: { create } } });
       await client.complete({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         tools,
         tool_choice: { type: "any" },
         messages: [],
@@ -769,8 +823,10 @@ describe("llm", () => {
       ["claude-haiku-5-5", undefined],
       ["claude-sonnet-5", undefined],
       ["claude-sonnet-5-5", { effort: "high" }],
+      [SONNET_56_MODEL, { effort: "high" }],
       ["claude-opus-5", undefined],
       ["claude-opus-5-5", { effort: "high" }],
+      [OPUS_56_MODEL, { effort: "high" }],
     ])(
       "sends the shared effort default only where the omitted default changed: %s",
       async (model, expected) => {
@@ -840,7 +896,7 @@ describe("llm", () => {
         if (retry) {
           expect(create.mock.lastCall?.[0].messages).toEqual([
             { role: "assistant", content: noToolResponse.content },
-            { role: "user", content: "Answer only by calling the lookup tool." },
+            lookupReminder,
           ]);
         }
       },
@@ -868,7 +924,7 @@ describe("llm", () => {
       const usageSink = vi.fn();
       const client = new AnthropicLLMClient({ client: { messages: { create } }, usageSink });
       const result = await client.complete({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         tools,
         tool_choice: { type: "any" },
         messages: [],
@@ -883,7 +939,7 @@ describe("llm", () => {
       expect(result).toMatchObject(totals);
       expect(usageSink).toHaveBeenCalledExactlyOnceWith({
         budget: "test",
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         ...totals,
       });
     });
@@ -909,7 +965,7 @@ describe("llm", () => {
         });
         const rejected = expect(
           client[method]({
-            model: "claude-opus-5-5",
+            model: OPUS_56_MODEL,
             tools,
             tool_choice: { type: "any" },
             messages: [],
@@ -924,7 +980,7 @@ describe("llm", () => {
         expect(create.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
         expect(usageSink).toHaveBeenCalledExactlyOnceWith({
           budget: "test",
-          model: "claude-opus-5-5",
+          model: OPUS_56_MODEL,
           input_tokens: 12,
           output_tokens: 7,
         });
@@ -936,7 +992,7 @@ describe("llm", () => {
       const create = vi.fn().mockResolvedValueOnce(noToolResponse).mockResolvedValue(toolResponse);
       const client = new AnthropicLLMClient({ client: { messages: { create } } });
       await client.streamComplete({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         tools,
         tool_choice: { type: "any" },
         messages: [],
@@ -961,7 +1017,7 @@ describe("llm", () => {
 
       await expect(
         client.streamComplete({
-          model: "claude-opus-5-5",
+          model: OPUS_56_MODEL,
           tools,
           tool_choice: { type: "any" },
           messages: [],
@@ -1009,7 +1065,7 @@ describe("llm", () => {
       const client = new AnthropicLLMClient({ client: { messages: { create: vi.fn(), stream } } });
       const chunks: string[] = [];
       const result = await client.streamConverse({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         tools: [{ ...tools[0]!, name: "EmitAnswer" }],
         tool_choice: { type: "auto" },
         thinking: { type: "adaptive" },
@@ -1037,7 +1093,7 @@ describe("llm", () => {
       vi.stubGlobal("fetch", fetchMock);
       const client = new AnthropicLLMClient({ env: { ANTHROPIC_AUTH_TOKEN: "oauth-token" } });
       const result = await client.complete({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         tools,
         tool_choice: { type: "tool", name: "lookup" },
         messages: [],
@@ -1047,9 +1103,11 @@ describe("llm", () => {
       const second = JSON.parse(String(fetchMock.mock.calls[1]?.[1].body));
       expect(first.tool_choice).toEqual({ type: "auto" });
       expect(second.tool_choice).toEqual({ type: "auto" });
+      expect(second.system).toEqual(first.system);
+      expect(second.tools).toEqual(first.tools);
       expect(second.messages).toEqual([
         { role: "assistant", content: noToolResponse.content },
-        { role: "user", content: "Answer only by calling the Lookup tool." },
+        oauthLookupReminder,
       ]);
       expect(result.tool_calls[0]?.name).toBe("lookup");
     });
@@ -1090,7 +1148,7 @@ describe("llm", () => {
       });
       await expect(
         client.complete({
-          model: "claude-opus-5-5",
+          model: OPUS_56_MODEL,
           tools,
           tool_choice: { type: "tool", name: "lookup" },
           messages: [{ role: "user", content: "Retrouve cette information." }],
@@ -1105,18 +1163,18 @@ describe("llm", () => {
       expect(requests[1]?.messages).toEqual([
         { role: "user", content: "Retrouve cette information." },
         { role: "assistant", content: noToolResponse.content },
-        { role: "user", content: "Answer only by calling the Lookup tool." },
+        oauthLookupReminder,
       ]);
       expect(requests[2]?.messages).toEqual(requests[1]?.messages);
       expect(usageSink).toHaveBeenCalledExactlyOnceWith({
         budget: "test",
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         input_tokens: 24,
         output_tokens: 14,
       });
       expect(log).toHaveBeenCalledExactlyOnceWith("llm_call.tool_choice_translated", {
         label: "test",
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         expected_tool: "lookup",
         retry_fired: true,
         attempt: 2,
@@ -1458,7 +1516,9 @@ describe("llm", () => {
     });
   });
 
-  it("capitalizes lowercase OAuth tool names on request and restores them on JSON responses", async () => {
+  it("restores only protocol tool names on OAuth JSON responses", async () => {
+    const wireName = "Lookup";
+    const toolInput = { item: { type: "tool_use", name: wireName } };
     const fetchMock = vi.fn(
       async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
         const url = new URL(String(input));
@@ -1469,8 +1529,8 @@ describe("llm", () => {
           tools: Array<{ name: string }>;
           tool_choice: { name: string };
         };
-        expect(body.tools[0]?.name).toBe("Lookup");
-        expect(body.tool_choice.name).toBe("Lookup");
+        expect(body.tools[0]?.name).toBe(wireName);
+        expect(body.tool_choice.name).toBe(wireName);
 
         return jsonResponse(
           createMessageBody({
@@ -1479,8 +1539,8 @@ describe("llm", () => {
                 type: "tool_use",
                 id: "toolu_1",
                 caller: { type: "direct" },
-                name: "Lookup",
-                input: { id: 1 },
+                name: wireName,
+                input: toolInput,
               },
             ],
             stop_reason: "tool_use",
@@ -1502,6 +1562,7 @@ describe("llm", () => {
     expect(((await response.json()) as Message).content[0]).toMatchObject({
       type: "tool_use",
       name: "lookup",
+      input: toolInput,
     });
   });
 
@@ -2331,7 +2392,7 @@ describe("llm", () => {
         usageSink,
       });
       const request = {
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         messages: [{ role: "user" as const, content: "問い" }],
         budget: "test",
         onTransportRetry: traceLlmCallRetryHook({
@@ -2430,7 +2491,7 @@ describe("llm", () => {
     let error: unknown;
     try {
       await client.complete({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         messages: [{ role: "user", content: "問い" }],
         budget: "test",
         onTransportRetry: retry,
@@ -2465,7 +2526,7 @@ describe("llm", () => {
     let error: unknown;
     try {
       await client.complete({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         messages: [{ role: "user", content: "問い" }],
         budget: "test",
         onTransportRetry: retry,
@@ -2510,7 +2571,7 @@ describe("llm", () => {
       const retry = vi.fn();
       const client = new AnthropicLLMClient({ client: { messages: { create, stream } } });
       const request = {
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         messages: [{ role: "user" as const, content: "問い" }],
         budget: "test",
         onTransportRetry: retry,
@@ -2570,7 +2631,7 @@ describe("llm", () => {
 
     await expect(
       client.streamComplete({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         messages: [{ role: "user", content: "問い" }],
         budget: "test",
         onTransportRetry: retry,
@@ -2611,7 +2672,7 @@ describe("llm", () => {
 
     await expect(
       client.streamComplete({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         messages: [{ role: "user", content: "問い" }],
         budget: "test",
         onTransportRetry: retry,
@@ -2636,7 +2697,7 @@ describe("llm", () => {
       const outputStopReason = await client
         .complete({
           ...STATUS_RETRY_REQUEST,
-          model: "claude-opus-5-5",
+          model: OPUS_56_MODEL,
           tools: [tool],
           tool_choice: { type: "tool", name: tool.name },
           singleAttempt: true,
@@ -2680,7 +2741,7 @@ describe("llm", () => {
     const translated = vi.fn();
     const client = new AnthropicLLMClient({ client: { messages: { create } }, usageSink });
     const request = {
-      model: "claude-opus-5-5",
+      model: OPUS_56_MODEL,
       messages: [{ role: "user" as const, content: "問い" }],
       budget: "test",
       tools: [
@@ -2728,7 +2789,7 @@ describe("llm", () => {
     const usageSink = vi.fn();
     const client = new AnthropicLLMClient({ client: { messages: { create } }, usageSink });
     const call = client.complete({
-      model: "claude-opus-5-5",
+      model: OPUS_56_MODEL,
       messages: [],
       budget: "test",
       timeoutMs: 50,
@@ -3777,7 +3838,7 @@ describe("llm", () => {
 
     await expect(
       client.complete({
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         system: "be concise",
         messages: [{ role: "user", content: "hello" }],
         temperature: 0,
@@ -3943,8 +4004,10 @@ describe("llm", () => {
   it.each([
     ["claude-haiku-5-5", false],
     ["claude-sonnet-5-5", false],
+    [SONNET_56_MODEL, false],
     ["claude-sonnet-6", false],
     ["claude-opus-5-5", false],
+    [OPUS_56_MODEL, false],
     ["claude-haiku-4-5-20251001", true],
     ["claude-sonnet-5", true],
     ["custom-model", true],

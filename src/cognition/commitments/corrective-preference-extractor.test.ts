@@ -713,7 +713,7 @@ describe("CorrectivePreferenceExtractor", () => {
     });
     const extractor = new CorrectivePreferenceExtractor({
       llmClient: llm,
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
     });
 
     await expect(

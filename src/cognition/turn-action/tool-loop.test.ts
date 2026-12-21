@@ -21,6 +21,7 @@ import { ManualClock } from "../../util/clock.js";
 import { LLMError } from "../../util/errors.js";
 import { DEFAULT_SESSION_ID } from "../../util/ids.js";
 import {
+  AnthropicLLMClient,
   LLMRefusalError,
   type LLMContentBlockMessage,
   type LLMConverseOptions,
@@ -689,7 +690,100 @@ describe("executeToolLoop", () => {
       iterations: 2,
       stopReason: "max_iterations",
     });
-    expect(llm.converseRequests[2]?.tools).toBeUndefined();
+    expect(llm.converseRequests[2]?.tools).toEqual(llm.converseRequests[0]?.tools);
+    expect(llm.converseRequests[2]?.tool_choice).toEqual({ type: "none" });
+  });
+
+  it("replays the tool reminder before continuing a signed tool exchange", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
+    tempDirs.push(tempDir);
+    const dispatcher = createDispatcher(tempDir);
+    const toolName = "inspect";
+    dispatcher.register({
+      name: toolName,
+      description: "Inspect test state.",
+      allowedOrigins: ["deliberator"],
+      writeScope: "read",
+      inputSchema: z.object({}),
+      outputSchema: z.object({}),
+      async invoke() {
+        return {};
+      },
+    });
+    const reminderThinking = { type: "thinking", thinking: "", signature: "sig-reminder" };
+    const toolThinking = { ...reminderThinking, signature: "sig-tool" };
+    const callId = "toolu_inspect";
+    const toolUse = { type: "tool_use", id: callId, name: toolName, input: {} };
+    const usage = { input_tokens: 1, output_tokens: 1 };
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce({
+        content: [
+          reminderThinking,
+          { type: "text", text: "One moment.", citations: null },
+          { type: "redacted_thinking", data: "opaque" },
+        ],
+        stop_reason: "end_turn",
+        usage,
+      })
+      .mockResolvedValueOnce({
+        content: [toolThinking, toolUse],
+        stop_reason: "tool_use",
+        usage,
+      })
+      .mockResolvedValueOnce({
+        content: [{ type: "text", text: "done" }],
+        stop_reason: "end_turn",
+        usage,
+      });
+
+    const result = await executeToolLoop({
+      llmClient: new AnthropicLLMClient({ client: { messages: { create } } }),
+      dispatcher,
+      sessionId: DEFAULT_SESSION_ID,
+      model: "claude-opus-5-6",
+      systemPrompt: "Inspect once, then answer.",
+      initialMessages: baseMessages(),
+      tools: dispatcher.listTools("deliberator"),
+      toolChoice: { type: "any" },
+      thinking: { type: "adaptive" },
+      origin: "deliberator",
+      budget: "test",
+      maxIterations: 1,
+    });
+
+    expect(create).toHaveBeenCalledTimes(3);
+    const [first, retry, final] = create.mock.calls.map(([params]) => params);
+    expect(retry).toEqual({
+      ...first,
+      messages: [
+        ...first.messages,
+        {
+          role: "assistant",
+          content: [
+            reminderThinking,
+            { type: "text", text: "One moment." },
+            { type: "redacted_thinking", data: "opaque" },
+          ],
+        },
+        {
+          role: "user",
+          content: [{ type: "text", text: "Answer only by calling the inspect tool." }],
+        },
+      ],
+    });
+    const exchange = [
+      { role: "assistant", content: [toolThinking, toolUse] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: callId, content: "{}" }] },
+    ];
+    expect(final).toEqual({
+      ...retry,
+      tool_choice: { type: "none" },
+      messages: [...retry.messages, ...exchange],
+    });
+    expect(result.text).toBe("done");
+    expect(result.toolExchanges).toEqual(exchange);
+    expect(result.toolReminderDiscardedTexts).toEqual(["One moment."]);
   });
 
   it("returns an error tool result for unknown tools and lets the model recover", async () => {
@@ -1404,7 +1498,8 @@ describe("executeToolLoop", () => {
     expect(llm.converseRequests.slice(0, 8).every((request) => request.tools !== undefined)).toBe(
       true,
     );
-    expect(llm.converseRequests[8]?.tools).toBeUndefined();
+    expect(llm.converseRequests[8]?.tools).toEqual(llm.converseRequests[0]?.tools);
+    expect(llm.converseRequests[8]?.tool_choice).toEqual({ type: "none" });
   });
 
   it.each(["deliberator", "autonomous"] as const)("caps %s rounds at five", async (origin) => {
@@ -1512,7 +1607,8 @@ describe("executeToolLoop", () => {
     expect(result).toMatchObject({ iterations: 1, stopReason: "max_iterations" });
     expect(result.toolCallsMade).toHaveLength(2);
     expect(result.toolCallsMade[1]?.ok).toBe(false);
-    expect(llm.converseRequests[1]?.tools).toBeUndefined();
+    expect(llm.converseRequests[1]?.tools).toEqual(llm.converseRequests[0]?.tools);
+    expect(llm.converseRequests[1]?.tool_choice).toEqual({ type: "none" });
   });
 
   it("cuts off tool rounds at the autonomous wall-clock boundary and still finalizes", async () => {
@@ -1533,6 +1629,7 @@ describe("executeToolLoop", () => {
     };
     dispatcher.register(tool);
     const toolCall = (round: number) => [
+      { type: "thinking" as const, thinking: "", signature: `sig_deadline_${round}` },
       {
         type: "tool_use" as const,
         id: `toolu_deadline_${round}`,
@@ -1553,6 +1650,7 @@ describe("executeToolLoop", () => {
         "finalized after the wall-clock cutoff",
       ],
     });
+    const preparedMessages: LLMConverseOptions["messages"][] = [];
 
     const result = await executeToolLoop({
       llmClient: llm,
@@ -1564,6 +1662,7 @@ describe("executeToolLoop", () => {
       origin: "autonomous",
       budget: "test",
       clock,
+      onRequestPrepared: (request) => preparedMessages.push([...request.messages]),
     });
 
     expect(AUTONOMOUS_TOOL_LOOP_WALL_CLOCK_BUDGET_MS).toBe(24 * 60_000);
@@ -1580,7 +1679,16 @@ describe("executeToolLoop", () => {
     ]);
     expect(llm.converseRequests[0]?.tools).toBeDefined();
     expect(llm.converseRequests[1]?.tools).toBeDefined();
-    expect(llm.converseRequests[2]?.tools).toBeUndefined();
+    expect(llm.converseRequests[2]?.tools).toEqual(llm.converseRequests[0]?.tools);
+    expect(llm.converseRequests[2]?.tool_choice).toEqual({ type: "none" });
+    expect(preparedMessages[2]).toEqual([
+      ...(preparedMessages[1] ?? []),
+      { role: "assistant", content: toolCall(2) },
+      {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "toolu_deadline_2", content: '{"round":2}' }],
+      },
+    ]);
   });
 
   it("returns completed work instead of throwing when the final wall-clock allowance expires", async () => {
@@ -1637,7 +1745,8 @@ describe("executeToolLoop", () => {
     });
     expect(result.toolCallsMade).toHaveLength(1);
     expect(result.toolCallsMade[0]?.ok).toBe(true);
-    expect(llm.converseRequests[1]?.tools).toBeUndefined();
+    expect(llm.converseRequests[1]?.tools).toEqual(llm.converseRequests[0]?.tools);
+    expect(llm.converseRequests[1]?.tool_choice).toEqual({ type: "none" });
   });
 
   it("observes every nonterminal result across iterations without treating the terminal call as replayable", async () => {

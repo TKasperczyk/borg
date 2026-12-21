@@ -45,7 +45,7 @@ import type {
   RejectedOverseerFinding,
 } from "./types.js";
 
-const OVERSEER_MODEL = "claude-opus-5-5";
+const OVERSEER_MODEL = "claude-opus-5-6";
 const OAUTH_BETAS = "oauth-2025-04-20,claude-code-20250219,interleaved-thinking-2025-05-14";
 const SIMULTANEOUS_TS_TOLERANCE_MS = 100;
 const STREAM_ENTRY_ID_PATTERN = /\bstrm_[a-z0-9]+\b/g;

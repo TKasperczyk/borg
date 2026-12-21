@@ -16,7 +16,7 @@ import {
   DEFAULT_LLM_EFFORT,
   needsExplicitEffortDefault,
   createOAuthFetch,
-  isOpusModel,
+  rejectsSamplingParameters,
   toAnthropicContentBlocks,
   type LLMToolResultBlock,
 } from "../src/llm/index.js";
@@ -32,7 +32,7 @@ import type {
   TracePhase,
 } from "./types.js";
 
-export const ASSESSOR_MODEL = "claude-opus-5-5";
+export const ASSESSOR_MODEL = "claude-opus-5-6";
 
 const OAUTH_BETAS = "oauth-2025-04-20,claude-code-20250219,interleaved-thinking-2025-05-14";
 const DEFAULT_MAX_ASSESSOR_LLM_CALLS = 30;
@@ -330,7 +330,7 @@ export class AssessorAgent {
           // tool calls fit under this in practice.
           max_tokens: 32_000,
           ...(needsExplicitEffortDefault(this.model) ? { output_config: { effort: DEFAULT_LLM_EFFORT } } : {}),
-          ...(isOpusModel(this.model) ? {} : { temperature: 0 }),
+          ...(rejectsSamplingParameters(this.model) ? {} : { temperature: 0 }),
         })
         .finalMessage();
       usage = mergeUsage(usage, response);

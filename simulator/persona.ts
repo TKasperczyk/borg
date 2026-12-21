@@ -24,7 +24,7 @@ import {
 
 import type { Persona } from "./types.js";
 
-export const PERSONA_MODEL = "claude-opus-5-5";
+export const PERSONA_MODEL = "claude-opus-5-6";
 
 const OAUTH_BETAS = "oauth-2025-04-20,claude-code-20250219,interleaved-thinking-2025-05-14";
 const DEFAULT_MOCK_MESSAGES = [

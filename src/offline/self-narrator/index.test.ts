@@ -16,6 +16,8 @@ import { createEpisodeFixture, createOfflineTestHarness } from "../test-support.
 import { ReviewResolverProcess } from "../review-resolver/index.js";
 import { SelfNarratorProcess } from "./index.js";
 
+const OPUS_56_MODEL = "claude-opus-5-6";
+
 const SELF_NARRATOR_TOOL_NAME = "EmitSelfNarratorObservations";
 
 function createSelfNarratorResponse(input: {
@@ -68,7 +70,7 @@ function createSelfNarratorResponse(input: {
 
 describe("SelfNarratorProcess", () => {
   describe.each([
-    { model: "claude-opus-5-5", maxOutputTokens: 16_000 },
+    { model: OPUS_56_MODEL, maxOutputTokens: 16_000 },
     { model: "custom-model", maxOutputTokens: 8_192 },
   ])("output limit for $model", ({ model, maxOutputTokens }) => {
     it.each(["partial", "schema-valid"] as const)(
@@ -297,7 +299,7 @@ describe("SelfNarratorProcess", () => {
     });
     const harness = await createOfflineTestHarness({
       llmClient: llm,
-      configOverrides: { anthropic: { models: { background: "claude-opus-5-5" } } },
+      configOverrides: { anthropic: { models: { background: OPUS_56_MODEL } } },
     });
     const process = new SelfNarratorProcess({
       autobiographicalRepository: harness.autobiographicalRepository,

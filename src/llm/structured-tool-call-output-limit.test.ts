@@ -9,7 +9,7 @@ import { LLMToolArgumentsError } from "../util/errors.js";
 
 const schema = z.object({ items: z.array(z.string()), note: z.string().optional() });
 const request = {
-  model: "claude-opus-5-5",
+  model: "claude-opus-5-6",
   max_tokens: 1_000,
   budget: "test",
   messages: [{ role: "user" as const, content: "source" }],

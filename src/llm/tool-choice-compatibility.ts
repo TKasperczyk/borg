@@ -38,18 +38,17 @@ export type LLMToolChoiceTranslationEvent = {
   expected_tool: string | null;
   retry_fired: boolean;
   attempt: number;
-  // Present when retry_fired: the first response, which the caller never receives (its
-  // text goes only to onToolReminderDiscardedText) but the model reads back as its own
-  // turn before the reminder.
+  // Present when retry_fired: the first response, which the model reads back as its own
+  // turn before the reminder. The caller gets its text through onToolReminderDiscardedText
+  // and, from converse, the whole exchange in toolReminderMessages.
   first_stop_reason?: string | null;
   first_text_chars?: number;
 };
 
 /**
  * Sampling parameters (`temperature`, `top_p`, `top_k`) are rejected on every Opus
- * generation this harness runs, and at any non-default value on Sonnet >= 5.5 and
- * Haiku >= 5.5. Callers keep passing their value; the transport drops it for these
- * models instead of each call site branching on the model.
+ * generation this harness runs and restricted on Sonnet >= 5.5 and Haiku >= 5.5.
+ * The transport drops them for these families.
  */
 export function rejectsSamplingParameters(model: string): boolean {
   const parsed = parseClaudeModel(model);
@@ -63,11 +62,9 @@ export function rejectsSamplingParameters(model: string): boolean {
 /**
  * Whether a request that omits `effort` must send the shared default explicitly.
  * The tier that dropped forced tool use (Opus >= 5.5, Sonnet >= 5.5, Fable >= 5.1,
- * Mythos >= 5.1) gets it: Opus 5.5 changed its omitted-effort default to medium, and
- * Sonnet 5.5 already defaults to high, so sending high there changes nothing. Haiku
- * never receives the default: Haiku 4.5 rejects the parameter outright ("This model
- * does not support the effort parameter"), and Haiku 5.5 runs its small structured
- * calls at its own default.
+ * Mythos >= 5.1) gets it. Opus and Sonnet 5.6 default to medium, and Borg
+ * explicitly keeps high. Haiku 4.5 rejects the parameter outright, and Haiku 5.5
+ * runs its small structured calls at its own default.
  */
 export function needsExplicitEffortDefault(model: string): boolean {
   return !supportsForcedToolUse(model);

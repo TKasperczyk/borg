@@ -153,7 +153,7 @@ describe("s2 planner", () => {
       const client = new AnthropicLLMClient({ client: { messages: { create } } });
       const result = await runS2Planner({
         llmClient: client,
-        model: "claude-opus-5-5",
+        model: "claude-opus-5-6",
         baseSystemPrompt: "base",
         dialogueMessages: [{ role: "user", content: "Planifie la suite." }],
         selfSnapshot: { values: [], goals: [], traits: [] },

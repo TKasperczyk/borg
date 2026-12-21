@@ -2,17 +2,24 @@ import { describe, expect, it } from "vitest";
 
 import { clampMaxOutputTokens, getModelMaxOutputTokens } from "./max-tokens.js";
 
+const OPUS_SONNET_CEILING = 64_000;
+
 describe("llm max token ceilings", () => {
   it("returns the Opus ceiling", () => {
     expect(getModelMaxOutputTokens("claude-opus-4-6")).toBe(64_000);
   });
 
-  it("returns the Opus/Sonnet ceiling for newer generations, not the fallback", () => {
+  it.each([
+    "claude-opus-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
+  ])("returns the Opus/Sonnet ceiling for %s", (model) => {
     // Regression guard: a version-pinned family match sent a newer Opus to the
     // 8_192 fallback, silently cutting the output ceiling by ~87% on a model bump.
-    expect(getModelMaxOutputTokens("claude-opus-5-5")).toBe(64_000);
-    expect(getModelMaxOutputTokens("claude-sonnet-5")).toBe(64_000);
-    expect(clampMaxOutputTokens("claude-opus-5-5", 80_000)).toBe(64_000);
+    expect(getModelMaxOutputTokens(model)).toBe(OPUS_SONNET_CEILING);
+    expect(clampMaxOutputTokens(model, 80_000)).toBe(OPUS_SONNET_CEILING);
   });
 
   it("returns the Haiku ceiling", () => {

@@ -19,6 +19,9 @@ import {
   similarityThresholds,
 } from "./index.js";
 
+const OPUS_56_MODEL = "claude-opus-5-6";
+const SONNET_56_MODEL = "claude-sonnet-5-6";
+
 describe("config", () => {
   it("validates the structural locked text write limit", () => {
     for (const maxLockedEntryTextChars of [0, -1, 1.5]) {
@@ -125,7 +128,7 @@ describe("config", () => {
   it("accepts the documented Sol demo config keys without sidecar embedding environment variables", () => {
     // Hand-authored from the accepted merge plan; never read the live bank/config.
     const config = configSchema.parse(solDemoConfigKeys);
-    expect(config.anthropic.models.preTurnExtraction).toBe("claude-sonnet-5-5");
+    expect(config.anthropic.models.preTurnExtraction).toBe(SONNET_56_MODEL);
     expect(config.frameAnomaly).toEqual(solDemoConfigKeys.frameAnomaly);
     expect(config.internalIdentifierGuard).toEqual(solDemoConfigKeys.internalIdentifierGuard);
     expect(config.embedding.model).toBe(solDemoConfigKeys.embedding.model);
@@ -177,13 +180,13 @@ describe("config", () => {
     expect(config.anthropic.auth).toBe("auto");
     expect(config.anthropic.apiKey).toBeUndefined();
     expect(config.anthropic.models).toEqual({
-      cognition: "claude-opus-5-5",
-      background: "claude-opus-5-5",
-      extraction: "claude-opus-5-5",
+      cognition: OPUS_56_MODEL,
+      background: OPUS_56_MODEL,
+      extraction: OPUS_56_MODEL,
       recallExpansion: "claude-haiku-5-5",
-      correctivePreference: "claude-sonnet-5-5",
-      sharedStateCompiler: "claude-sonnet-5-5",
-      creatorDirective: "claude-sonnet-5-5",
+      correctivePreference: SONNET_56_MODEL,
+      sharedStateCompiler: SONNET_56_MODEL,
+      creatorDirective: SONNET_56_MODEL,
       imagePerception: "claude-haiku-5-5",
     });
     expect(config.anthropic).toMatchObject({
@@ -1558,13 +1561,13 @@ describe("config", () => {
 
   it("defaults recall expansion to the dedicated Haiku slot", () => {
     expect(DEFAULT_CONFIG.anthropic.models).toEqual({
-      cognition: "claude-opus-5-5",
-      background: "claude-opus-5-5",
-      extraction: "claude-opus-5-5",
+      cognition: OPUS_56_MODEL,
+      background: OPUS_56_MODEL,
+      extraction: OPUS_56_MODEL,
       recallExpansion: "claude-haiku-5-5",
-      correctivePreference: "claude-sonnet-5-5",
-      sharedStateCompiler: "claude-sonnet-5-5",
-      creatorDirective: "claude-sonnet-5-5",
+      correctivePreference: SONNET_56_MODEL,
+      sharedStateCompiler: SONNET_56_MODEL,
+      creatorDirective: SONNET_56_MODEL,
       imagePerception: "claude-haiku-5-5",
     });
   });
@@ -1578,7 +1581,7 @@ describe("config", () => {
       env: { BORG_MODEL_RECALL_EXPANSION: "custom-recall" },
     });
 
-    expect(config.anthropic.models.correctivePreference).toBe("claude-sonnet-5-5");
+    expect(config.anthropic.models.correctivePreference).toBe(SONNET_56_MODEL);
     expect(config.anthropic.models.recallExpansion).toBe("custom-recall");
   });
 
@@ -1615,7 +1618,7 @@ describe("config", () => {
       env: { BORG_MODEL_RECALL_EXPANSION: "custom-recall" },
     });
 
-    expect(config.anthropic.models.sharedStateCompiler).toBe("claude-sonnet-5-5");
+    expect(config.anthropic.models.sharedStateCompiler).toBe(SONNET_56_MODEL);
     expect(config.anthropic.models.recallExpansion).toBe("custom-recall");
   });
 

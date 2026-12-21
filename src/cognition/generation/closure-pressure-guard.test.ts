@@ -521,7 +521,7 @@ describe("ClosurePressureGuard", () => {
     const tracer = { enabled: true, includePayloads: false, emit: vi.fn() };
     const guard = new ClosurePressureGuard({
       llmClient: llm,
-      auditModel: "claude-opus-5-5",
+      auditModel: "claude-opus-5-6",
       tracer,
     });
     const result = await guard.run({

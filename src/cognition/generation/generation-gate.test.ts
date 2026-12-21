@@ -74,7 +74,7 @@ describe("GenerationGate", () => {
       const gate = new GenerationGate({
         llmClient: llm,
         embeddingClient: new TestEmbeddingClient(),
-        model: "claude-opus-5-5",
+        model: "claude-opus-5-6",
         hardCapTurns: 50,
         onDegraded,
       });

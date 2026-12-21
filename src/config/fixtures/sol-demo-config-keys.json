@@ -33,10 +33,10 @@
   },
   "anthropic": {
     "models": {
-      "cognition": "claude-opus-5-5",
-      "background": "claude-opus-5-5",
-      "extraction": "claude-opus-5-5",
-      "preTurnExtraction": "claude-sonnet-5-5"
+      "cognition": "claude-opus-5-6",
+      "background": "claude-opus-5-6",
+      "extraction": "claude-opus-5-6",
+      "preTurnExtraction": "claude-sonnet-5-6"
     }
   },
   "generation": {

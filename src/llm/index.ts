@@ -73,8 +73,8 @@ const OAUTH_BETAS = "oauth-2025-04-20,claude-code-20250219,interleaved-thinking-
 // model; version 2.1.280 or newer is required". Share this identity with eval clients.
 export const OAUTH_USER_AGENT = "claude-cli/2.1.280 (external, cli)";
 
-// Opus 5.5 defaults to medium at the API; keep Borg's omitted-effort policy
-// explicit and stable across conversation rounds, including SDK-direct clients.
+// Opus and Sonnet 5.6 default to medium at the API. Borg sends its own
+// default explicitly, including in SDK-direct clients.
 export const DEFAULT_LLM_EFFORT = "high";
 
 // Required as the first system block in OAuth mode. The Anthropic OAuth beta
@@ -317,7 +317,11 @@ type LLMCallOptions = {
   // data rather than concatenating free-form text that looks like policy.
   system?: string | readonly LLMSystemBlock[];
   tools?: readonly LLMToolDefinition[];
-  tool_choice?: { type: "tool"; name: string } | { type: "any" } | { type: "auto" };
+  tool_choice?:
+    | { type: "tool"; name: string }
+    | { type: "any" }
+    | { type: "auto" }
+    | { type: "none" };
   output_config?: LLMOutputConfig;
   max_tokens?: number;
   // Shared by structured repair and compatibility reminders. Generic structured
@@ -343,7 +347,8 @@ type LLMCallOptions = {
   onToolChoiceTranslated?: (event: LLMToolChoiceTranslationEvent) => void;
   // Receives the text of a response that held text and no tool call, which a model
   // without forced tool use returned and the client replaced by asking again with a
-  // tool reminder. The caller never receives that response otherwise.
+  // tool reminder. A converse result also carries that response and the reminder in
+  // toolReminderMessages; a complete result does not.
   onToolReminderDiscardedText?: (text: string) => void;
   budget: string;
 };
@@ -469,6 +474,8 @@ export type LLMConverseStreamOptions = LLMConverseOptions & {
 
 export type LLMConverseResult = {
   stop_reason_classification?: LLMStopReasonClassification;
+  /** Messages the client appended before generating messageBlocks during a tool reminder. */
+  toolReminderMessages?: readonly LLMContentBlockMessage[];
   messageBlocks: LLMContentBlock[];
   input_tokens: number;
   output_tokens: number;
@@ -597,10 +604,6 @@ function toAnthropicTools(tools: readonly LLMToolDefinition[] | undefined): Tool
     input_schema: tool.inputSchema,
     ...(tool.cache_control === undefined ? {} : { cache_control: tool.cache_control }),
   }));
-}
-
-function toAnthropicToolChoice(toolChoice: LLMCallOptions["tool_choice"]): ToolChoice | undefined {
-  return toolChoice;
 }
 
 function isToolUseBlock(block: Message["content"][number]): block is ToolUseBlock {
@@ -824,39 +827,29 @@ function mutateOutboundMessageToolUseNames(
   return changed;
 }
 
-function mutateToolUseNames(
-  value: unknown,
+function restoreOAuthToolUseNames(
+  blocks: unknown,
   originalNamesByTransformed: ReadonlyMap<string, string>,
 ): boolean {
-  if (value === null || typeof value !== "object") {
+  if (!Array.isArray(blocks)) {
     return false;
   }
 
   let changed = false;
-
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      if (mutateToolUseNames(entry, originalNamesByTransformed)) {
-        changed = true;
-      }
+  for (const block of blocks) {
+    if (block === null || typeof block !== "object") {
+      continue;
     }
 
-    return changed;
-  }
+    const record = block as Record<string, unknown>;
+    if (record.type !== "tool_use" || typeof record.name !== "string") {
+      continue;
+    }
 
-  const record = value as Record<string, unknown>;
-
-  if (record.type === "tool_use" && typeof record.name === "string") {
+    // Rewrite protocol tool names only. Nested arguments are replayed as data.
     const original = originalNamesByTransformed.get(record.name);
-
     if (original !== undefined && original !== record.name) {
       record.name = original;
-      changed = true;
-    }
-  }
-
-  for (const key of Object.keys(record)) {
-    if (mutateToolUseNames(record[key], originalNamesByTransformed)) {
       changed = true;
     }
   }
@@ -889,9 +882,16 @@ function transformSseEvent(
       }
 
       try {
-        const parsed = JSON.parse(data) as unknown;
-
-        if (mutateToolUseNames(parsed, originalNamesByTransformed)) {
+        const parsed = JSON.parse(data) as {
+          type?: unknown;
+          content_block?: unknown;
+          message?: { content?: unknown };
+        } | null;
+        const blocks =
+          parsed?.type === "content_block_start"
+            ? [parsed.content_block]
+            : parsed?.message?.content;
+        if (restoreOAuthToolUseNames(blocks, originalNamesByTransformed)) {
           return `${prefix}${JSON.stringify(parsed)}`;
         }
 
@@ -1116,6 +1116,7 @@ type AnthropicCallState = {
   // Provider requests made for this logical call, across retries, auth recovery and reminders.
   attempts: number;
   usage: LLMUsage;
+  toolReminderMessages?: readonly LLMContentBlockMessage[];
 };
 
 type AnthropicAttemptProgress = {
@@ -1731,10 +1732,10 @@ export function createOAuthFetch(options: OAuthFetchOptions = {}): typeof fetch 
     if (contentType.includes("application/json") && !contentType.includes("stream")) {
       try {
         const text = await readResponseTextWithTimeout(response, unaryBodyTimeoutMs);
-        let parsed: unknown;
+        let parsed: { content?: unknown } | null;
 
         try {
-          parsed = JSON.parse(text) as unknown;
+          parsed = JSON.parse(text) as typeof parsed;
         } catch {
           return new Response(text, {
             status: response.status,
@@ -1743,7 +1744,7 @@ export function createOAuthFetch(options: OAuthFetchOptions = {}): typeof fetch 
           });
         }
 
-        if (mutateToolUseNames(parsed, originalNamesByTransformed)) {
+        if (restoreOAuthToolUseNames(parsed?.content, originalNamesByTransformed)) {
           return new Response(JSON.stringify(parsed), {
             status: response.status,
             statusText: response.statusText,
@@ -1899,8 +1900,8 @@ function shouldOmitThinking(
     return false;
   }
 
-  // These families always reason adaptively. Both disabled and manually
-  // budgeted thinking are rejected; omission leaves their adaptive default on.
+  // These families use adaptive reasoning. Omit other thinking modes to
+  // use the provider's adaptive default.
   if (!supportsForcedToolUse(options.model) && options.thinking.type !== "adaptive") {
     return true;
   }
@@ -2203,7 +2204,7 @@ export class AnthropicLLMClient implements LLMClient {
       system: this.resolveSystemPrompt(options.system),
       messages,
       tools: toAnthropicTools(options.tools),
-      tool_choice: toAnthropicToolChoice(options.tool_choice),
+      tool_choice: options.tool_choice,
       output_config: outputConfig,
       max_tokens: resolveMaxTokens(options),
       ...(options.temperature !== undefined && !shouldOmitTemperature(options.model)
@@ -2247,6 +2248,7 @@ export class AnthropicLLMClient implements LLMClient {
   private translatedToolChoiceMessage(
     options: LLMCallOptions,
     messages: MessageParam[],
+    callState: AnthropicCallState,
     send: (
       options: LLMCallOptions,
       messages: MessageParam[],
@@ -2287,20 +2289,25 @@ export class AnthropicLLMClient implements LLMClient {
           expectedTool !== null && this.auth?.kind === "oauth"
             ? transformToolNameForOAuth(expectedTool)
             : expectedTool;
+        // Use the same block mapping here and on later rounds so the retry's
+        // response can be replayed with exactly the prefix that produced it.
+        const reminderMessages: LLMContentBlockMessage[] =
+          previous === undefined
+            ? []
+            : [
+                { role: "assistant", content: extractMessageBlocks(previous) },
+                { role: "user", content: [{ type: "text", text: toolUseReminder(wireToolName) }] },
+              ];
         const response = await send(
           compatibleOptions,
           previous === undefined
             ? messages
-            : [
-                ...messages,
-                // Preserve the complete signed reasoning transcript, including empty
-                // and redacted thinking; these are protocol data, not display text.
-                { role: "assistant", content: previous.content },
-                { role: "user", content: toolUseReminder(wireToolName) },
-              ],
+            : [...messages, ...toAnthropicContentBlockMessages(reminderMessages)],
           previous === undefined ? (delta) => buffered.push(delta) : onTextDelta,
         );
-        if (previous === undefined && response.content.some(isToolUseBlock)) {
+        if (previous !== undefined) {
+          callState.toolReminderMessages = reminderMessages;
+        } else if (response.content.some(isToolUseBlock)) {
           for (const delta of buffered) onTextDelta?.(delta);
         }
         return response;
@@ -2319,6 +2326,7 @@ export class AnthropicLLMClient implements LLMClient {
     const translated = this.translatedToolChoiceMessage(
       options,
       messages,
+      callState,
       (compatibleOptions, compatibleMessages) =>
         this.createRawMessage(
           compatibleOptions,
@@ -2436,6 +2444,7 @@ export class AnthropicLLMClient implements LLMClient {
     const translated = this.translatedToolChoiceMessage(
       options,
       messages,
+      callState,
       (compatibleOptions, compatibleMessages, attemptTextDelta) =>
         this.streamRawMessage(
           compatibleOptions,
@@ -2767,33 +2776,7 @@ export class AnthropicLLMClient implements LLMClient {
       callTimeoutMs,
       true,
     );
-    let structuredOutput: unknown;
-
-    try {
-      structuredOutput = extractStructuredOutput(response, options.output_config);
-    } catch (error) {
-      if (error instanceof LLMStructuredOutputParseError) {
-        throw error;
-      }
-
-      throw new LLMError(
-        `Failed to parse Anthropic structured output: ${describeUpstreamError(error)}`,
-        {
-          cause: error,
-          code: "LLM_STRUCTURED_OUTPUT_PARSE_FAILED",
-        },
-      );
-    }
-
-    const result = {
-      messageBlocks: extractMessageBlocks(response),
-      input_tokens: response.usage.input_tokens,
-      output_tokens: response.usage.output_tokens,
-      ...extractCacheUsage(response),
-      stop_reason: response.stop_reason,
-      ...(options.output_config === undefined ? {} : { structured_output: structuredOutput }),
-    } satisfies LLMConverseResult;
-    return result;
+    return this.conversationResult(response, options, callState);
   }
 
   private async streamConversation(
@@ -2810,6 +2793,14 @@ export class AnthropicLLMClient implements LLMClient {
       false,
       options.timeoutMs ?? this.streamingCallTimeoutMs(),
     );
+    return this.conversationResult(response, options, callState);
+  }
+
+  private conversationResult(
+    response: Message,
+    options: LLMConverseOptions,
+    callState: AnthropicCallState,
+  ): LLMConverseResult {
     let structuredOutput: unknown;
 
     try {
@@ -2830,6 +2821,9 @@ export class AnthropicLLMClient implements LLMClient {
 
     const result = {
       messageBlocks: extractMessageBlocks(response),
+      ...(callState.toolReminderMessages === undefined
+        ? {}
+        : { toolReminderMessages: callState.toolReminderMessages }),
       input_tokens: response.usage.input_tokens,
       output_tokens: response.usage.output_tokens,
       ...extractCacheUsage(response),

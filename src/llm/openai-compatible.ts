@@ -23,7 +23,11 @@ import { reportLlmErrorUsage } from "./usage.js";
 
 import { ConfigError, LLMError, LLMToolArgumentsError } from "../util/errors.js";
 import { clampMaxOutputTokens, getModelMaxOutputTokens } from "./max-tokens.js";
-import { toolUseReminder, translateForcedToolUse } from "./tool-choice-compatibility.js";
+import {
+  rejectsSamplingParameters,
+  toolUseReminder,
+  translateForcedToolUse,
+} from "./tool-choice-compatibility.js";
 import type {
   LLMClient,
   LLMCompleteOptions,
@@ -123,7 +127,7 @@ function toOpenAITools(tools: readonly LLMToolDefinition[]): Record<string, unkn
 
 function toOpenAIToolChoice(
   choice: NonNullable<LLMCompleteOptions["tool_choice"]>,
-): "auto" | "required" | Record<string, unknown> {
+): "auto" | "none" | "required" | Record<string, unknown> {
   switch (choice.type) {
     case "tool":
       // True single-tool forcing.
@@ -131,7 +135,8 @@ function toOpenAIToolChoice(
     case "any":
       return "required";
     case "auto":
-      return "auto";
+    case "none":
+      return choice.type;
   }
 }
 
@@ -441,7 +446,7 @@ export class OpenAICompatibleLLMClient implements LLMClient {
       messages,
       [this.maxTokensField]: clampMaxOutputTokens(options.model, requestedMaxTokens),
     };
-    if (options.temperature !== undefined) {
+    if (options.temperature !== undefined && !rejectsSamplingParameters(options.model)) {
       params.temperature = options.temperature;
     }
     if (hasTools) {

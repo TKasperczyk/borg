@@ -131,7 +131,7 @@ describe("AffectiveExtractor", () => {
     const llm = new FakeLLMClient({ responses: [cut, cut] });
     const extractor = new AffectiveExtractor({
       llmClient: llm,
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       onDegraded,
     });
     expect(await extractor.analyze("A new message.")).toEqual({

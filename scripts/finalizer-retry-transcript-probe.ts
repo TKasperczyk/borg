@@ -4,7 +4,7 @@
  *
  * Input: a JSON file holding ONE `llm_call.started` event as the turn tracer writes it with
  * payloads on (BORG_TRACE_PROMPTS=1). Give it the LAST request of a first attempt, so its
- * messages are the original messages followed by that attempt's completed tool exchanges.
+ * messages are the original messages followed by completed tool exchanges and any tool reminders.
  * --original-message-count is the number of original messages: the `message_count` of the
  * attempt's `deliberation.finalizer_context.completed` event, or the message count of the
  * attempt's first `llm_call.started`.
@@ -184,31 +184,43 @@ function readTracedRequest(path: string): TracedRequest {
   return parsed.data;
 }
 
-// Each completed exchange is an assistant message with tool calls, then a user message holding
-// exactly their results in order -- the shape the tool loop appends.
-function assertCompletedExchanges(exchanges: readonly LLMContentBlockMessage[]): void {
+// The tool loop may append an assistant response and a text reminder before
+// a completed tool exchange. Regeneration carries only the calls and results.
+function completedExchanges(messages: readonly LLMContentBlockMessage[]): LLMContentBlockMessage[] {
   const fail = (index: number): never => {
     throw new ProbeSetupError(
       `Message ${index} after the original messages is not part of a completed tool exchange; check --original-message-count.`,
     );
   };
-  if (exchanges.length % 2 !== 0) fail(exchanges.length - 1);
-  for (let index = 0; index < exchanges.length; index += 2) {
-    const call = exchanges[index]!;
-    const results = exchanges[index + 1]!;
+  if (messages.length % 2 !== 0) fail(messages.length - 1);
+  const exchanges: LLMContentBlockMessage[] = [];
+  for (let index = 0; index < messages.length; index += 2) {
+    const call = messages[index]!;
+    const results = messages[index + 1]!;
+    if (call.role !== "assistant") fail(index);
+    if (results.role !== "user") fail(index + 1);
     const callIds = call.content.flatMap((block) => (block.type === "tool_use" ? [block.id] : []));
+    if (
+      callIds.length === 0 &&
+      results.content.length === 1 &&
+      results.content[0]?.type === "text" &&
+      index + 2 < messages.length
+    ) {
+      continue;
+    }
     const resultIds = results.content.flatMap((block) =>
       block.type === "tool_result" ? [block.tool_use_id] : [],
     );
-    if (call.role !== "assistant" || callIds.length === 0) fail(index);
+    if (callIds.length === 0) fail(index);
     if (
-      results.role !== "user" ||
       resultIds.length !== results.content.length ||
       resultIds.join("\n") !== callIds.join("\n")
     ) {
       fail(index + 1);
     }
+    exchanges.push(call, results);
   }
+  return exchanges;
 }
 
 function countThinkingBlocks(messages: readonly LLMContentBlockMessage[]): number {
@@ -230,8 +242,7 @@ function buildSecondAttemptMessages(
     );
   }
   const original = tracedMessages.slice(0, originalMessageCount);
-  const exchanges = tracedMessages.slice(originalMessageCount);
-  assertCompletedExchanges(exchanges);
+  const exchanges = completedExchanges(tracedMessages.slice(originalMessageCount));
   // The active participation policy enables every emission tool the finalizer advertises.
   const tracedToolNames = new Set(traced.prompt.tools.map((tool) => tool.name));
   const availableEmissionNames = resolveAvailableEmissionNames(undefined, "autonomous").filter(

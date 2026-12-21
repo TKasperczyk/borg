@@ -89,6 +89,8 @@ import { createGoalFollowupDueTrigger } from "../autonomy/triggers/goal-followup
 import { getExecutiveFocusGoalStaleBackoffProcessName } from "../autonomy/executive-focus-stale-backoff.js";
 import { TurnSelfContextBuilder } from "./self/turn-self-context.js";
 
+const OPUS_56_MODEL = "claude-opus-5-6";
+
 type TraceEvent = {
   event: string;
   turnId: string;
@@ -9334,7 +9336,7 @@ describe("TurnOrchestrator unsent closing-step writings", () => {
       id: "msg_unsent_writing",
       container: null,
       content,
-      model: "claude-opus-5-5",
+      model: OPUS_56_MODEL,
       role: "assistant",
       stop_details: null,
       stop_reason: stopReason,
@@ -9427,7 +9429,7 @@ describe("TurnOrchestrator unsent closing-step writings", () => {
     const { result, entries } = await runOneTurn(
       turnResponses([createRecallExpansionResponse(), viaSharedClient, viaSharedClient]),
       {
-        anthropic: { models: { cognition: "claude-opus-5-5" } },
+        anthropic: { models: { cognition: OPUS_56_MODEL } },
         generation: { cognition: { thinking: { enabled: true, mode: "adaptive" } } },
       },
     );
@@ -9435,7 +9437,7 @@ describe("TurnOrchestrator unsent closing-step writings", () => {
     expect(create).toHaveBeenCalledTimes(3);
     expect(create.mock.calls[2]?.[0].messages.at(-1)).toEqual({
       role: "user",
-      content: "Answer only by calling one of the provided tools.",
+      content: [{ type: "text", text: "Answer only by calling one of the provided tools." }],
     });
     expect(result.response).toBe(reply);
     expect(entries.filter(isUnsentWriting).map((entry) => entry.content)).toEqual([
@@ -9485,7 +9487,7 @@ describe("TurnOrchestrator unsent closing-step writings", () => {
         createRecallExpansionResponse(),
         (options: LLMConverseOptions) => anthropic.converse(options),
       ]),
-      { anthropic: { models: { cognition: "claude-opus-5-5" } } },
+      { anthropic: { models: { cognition: OPUS_56_MODEL } } },
     );
 
     expect(create).toHaveBeenCalledTimes(2);

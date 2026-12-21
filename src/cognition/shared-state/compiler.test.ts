@@ -81,10 +81,12 @@ import { sharedStatePatchSchema } from "./types.js";
 import type { SharedStatePromptSummary } from "./summary.js";
 import * as sharedStateSummary from "./summary.js";
 
+const OPUS_56_MODEL = "claude-opus-5-6";
+
 const UNKNOWN_MODEL_OUTPUT_TOKEN_CAP = 8_192;
 const COMPILER_MODEL_CAP_CASES = [
   { model: "unknown-compiler-model", maxOutputTokens: UNKNOWN_MODEL_OUTPUT_TOKEN_CAP },
-  { model: "claude-opus-5-5", maxOutputTokens: MAX_PATCH_OUTPUT_TOKENS },
+  { model: OPUS_56_MODEL, maxOutputTokens: MAX_PATCH_OUTPUT_TOKENS },
 ] as const;
 
 // Production always requests full active locked exposure. Supply deliberately incomplete
@@ -5145,7 +5147,7 @@ describe("compileSharedStateArtifact", () => {
           id: "msg_compiler",
           type: "message",
           role: "assistant",
-          model: "claude-opus-5-5",
+          model: OPUS_56_MODEL,
           content: cut
             ? [{ type: "text", text: "Unfinished output.", citations: null }]
             : [{ type: "tool_use", ...valid.tool_calls[0]! }],
@@ -5158,7 +5160,7 @@ describe("compileSharedStateArtifact", () => {
 
       const patch = await compileSharedStateArtifact({
         ...baseInput(llmClient),
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         tracer: trace,
       });
 

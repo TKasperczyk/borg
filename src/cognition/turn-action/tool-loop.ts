@@ -335,10 +335,9 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
   const autonomousToolRoundDeadline = loopStartedAt + AUTONOMOUS_TOOL_LOOP_TOOL_ROUND_BUDGET_MS;
   const autonomousLoopDeadline = loopStartedAt + AUTONOMOUS_TOOL_LOOP_WALL_CLOCK_BUDGET_MS;
   const messages = options.initialMessages.map((message) => cloneMessage(message));
-  // Everything after the initial messages is a completed exchange: the loop appends an
-  // assistant tool-call message together with its results, and never the final response.
-  const completedToolExchanges = (): LLMContentBlockMessage[] =>
-    messages.slice(options.initialMessages.length);
+  // Regeneration carries completed tool calls and results. The client reminder
+  // exchange is needed only for the signed transcript within this loop.
+  const toolExchanges: LLMContentBlockMessage[] = [];
   const anthropicTools = toAnthropicToolDefinitions(options.tools);
   const allowedToolNames = new Set(options.tools.map((tool) => tool.name));
   const unavailableToolNames = new Set(options.unavailableToolNames ?? []);
@@ -346,7 +345,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
   const toolCallsMade: ToolLoopCallRecord[] = [];
   const toolReminderDiscardedTexts: string[] = [];
   let iterations = 0;
-  let toolsEnabled = anthropicTools.length > 0;
+  let toolsEnabled = anthropicTools.length > 0 && options.toolChoice?.type !== "none";
   let forcedTextOnly = false;
   let lastResponseText = "";
   let usage: ToolLoopUsage = {
@@ -388,7 +387,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
           text: lastResponseText,
           iterations,
           toolCallsMade,
-          toolExchanges: completedToolExchanges(),
+          toolExchanges,
           terminalToolCalls: [],
           stopReason: "max_iterations",
           usage,
@@ -426,10 +425,11 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
       model: options.model,
       system: options.systemPrompt,
       messages,
-      ...(toolsEnabled
+      // Replayed thinking is bound to the tool list from its original request.
+      ...(anthropicTools.length > 0
         ? {
             tools: anthropicTools,
-            ...(options.toolChoice === undefined ? {} : { tool_choice: options.toolChoice }),
+            tool_choice: toolsEnabled ? options.toolChoice : { type: "none" },
           }
         : {}),
       max_tokens: options.maxTokens,
@@ -496,7 +496,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         text: lastResponseText,
         iterations,
         toolCallsMade,
-        toolExchanges: completedToolExchanges(),
+        toolExchanges,
         terminalToolCalls: [],
         stopReason: "max_iterations",
         usage,
@@ -546,7 +546,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         text: extractText(response.messageBlocks),
         iterations,
         toolCallsMade,
-        toolExchanges: completedToolExchanges(),
+        toolExchanges,
         terminalToolCalls,
         stopReason: "terminal_tool",
         usage,
@@ -559,18 +559,13 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         text: extractText(response.messageBlocks),
         iterations,
         toolCallsMade,
-        toolExchanges: completedToolExchanges(),
+        toolExchanges,
         terminalToolCalls: [],
         stopReason: forcedTextOnly ? "max_iterations" : "text",
         usage,
         toolReminderDiscardedTexts,
       };
     }
-
-    messages.push({
-      role: "assistant",
-      content: [...response.messageBlocks],
-    });
 
     const runnableBlocks = toolUseBlocks.slice(0, maxToolCallsPerIteration);
     const droppedBlocks = toolUseBlocks.slice(maxToolCallsPerIteration);
@@ -817,10 +812,12 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
       }
     }
 
-    messages.push({
-      role: "user",
-      content: toolResultBlocks,
-    });
+    const exchange: LLMContentBlockMessage[] = [
+      { role: "assistant", content: [...response.messageBlocks] },
+      { role: "user", content: toolResultBlocks },
+    ];
+    messages.push(...(response.toolReminderMessages ?? []), ...exchange);
+    toolExchanges.push(...exchange);
 
     iterations += 1;
 

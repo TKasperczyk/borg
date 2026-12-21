@@ -10,6 +10,8 @@ import { ConfigError, LLMError, LLMToolArgumentsError } from "../util/errors.js"
 import { BudgetTracker, wrapLlmClientWithSink } from "../offline/budget.js";
 import { getLlmErrorUsage } from "./usage.js";
 
+const OPUS_56_MODEL = "claude-opus-5-6";
+
 type CapturedParams = Record<string, unknown>;
 
 function fakeClient(
@@ -130,8 +132,8 @@ describe("OpenAICompatibleLLMClient", () => {
 
   for (const method of ["complete", "converse"] as const) {
     it.each([
-      { choice: { type: "any" as const }, retry: false, model: "claude-opus-5-5" },
-      { choice: { type: "any" as const }, retry: true, model: "claude-opus-5-5" },
+      { choice: { type: "any" as const }, retry: false, model: OPUS_56_MODEL },
+      { choice: { type: "any" as const }, retry: true, model: OPUS_56_MODEL },
       {
         choice: { type: "tool" as const, name: TOOL.name },
         retry: false,
@@ -219,6 +221,31 @@ describe("OpenAICompatibleLLMClient", () => {
     );
   }
 
+  it("sends none with the original tool list and skips the reminder", async () => {
+    const create = vi.fn().mockResolvedValue({
+      choices: [{ message: { content: "done" }, finish_reason: "stop" }],
+    });
+    const client = new OpenAICompatibleLLMClient({ client: { chat: { completions: { create } } } });
+    const onToolChoiceTranslated = vi.fn();
+    const options: LLMConverseOptions = {
+      model: OPUS_56_MODEL,
+      messages: [{ role: "user", content: [{ type: "text", text: "finish" }] }],
+      tools: [TOOL],
+      temperature: 0,
+      budget: "test",
+      onToolChoiceTranslated,
+    };
+    await client.converse(options);
+    await client.converse({ ...options, tool_choice: { type: "none" } });
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls[1]?.[0]).toEqual({
+      ...create.mock.calls[0]?.[0],
+      tool_choice: "none",
+    });
+    expect(create.mock.calls[1]?.[0]).not.toHaveProperty("temperature");
+    expect(onToolChoiceTranslated).not.toHaveBeenCalled();
+  });
+
   it("leaves gateway missing-tool errors to the structured caller after one unnamed reminder", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const create = vi.fn().mockResolvedValue({
@@ -230,7 +257,7 @@ describe("OpenAICompatibleLLMClient", () => {
       callStructuredTool({
         llmClient: client,
         request: completeOptions({
-          model: "claude-opus-5-5",
+          model: OPUS_56_MODEL,
           tool_choice: { type: "any" },
           tools: [TOOL, { ...TOOL, name: "Other" }],
         }),
@@ -258,9 +285,7 @@ describe("OpenAICompatibleLLMClient", () => {
       })
       .mockRejectedValueOnce(failure);
     const client = new OpenAICompatibleLLMClient({ client: { chat: { completions: { create } } } });
-    await expect(client.complete(completeOptions({ model: "claude-opus-5-5" }))).rejects.toBe(
-      failure,
-    );
+    await expect(client.complete(completeOptions({ model: OPUS_56_MODEL }))).rejects.toBe(failure);
     expect(getLlmErrorUsage(failure)).toEqual({ input_tokens: 2, output_tokens: 3 });
     expect(create).toHaveBeenCalledTimes(2);
   });

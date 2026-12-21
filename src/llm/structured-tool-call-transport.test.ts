@@ -15,7 +15,7 @@ const TOOL_NAME = "EmitResult";
 const REPAIR = "The previous output was cut. Emit one complete result within 16000 output tokens.";
 const schema = z.object({ value: z.string() });
 const request = {
-  model: "claude-opus-5-5",
+  model: "claude-opus-5-6",
   tools: [{ name: TOOL_NAME, inputSchema: { type: "object" as const } }],
   tool_choice: { type: "tool" as const, name: TOOL_NAME },
   messages: [{ role: "user" as const, content: "Produce the result." }],
@@ -168,7 +168,13 @@ describe.each(["anthropic", "openai"] as const)(
           messages: [
             ...request.messages,
             expect.objectContaining({ role: "assistant" }),
-            { role: "user", content: `Answer only by calling the ${TOOL_NAME} tool.` },
+            {
+              role: "user",
+              content:
+                provider === "anthropic"
+                  ? [{ type: "text", text: `Answer only by calling the ${TOOL_NAME} tool.` }]
+                  : `Answer only by calling the ${TOOL_NAME} tool.`,
+            },
           ],
         });
       },

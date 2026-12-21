@@ -79,6 +79,8 @@ import {
   createWorkingMemoryFixture,
 } from "../../offline/test-support.js";
 
+const OPUS_56_MODEL = "claude-opus-5-6";
+
 function createTurnSelectionScoreBasis() {
   return {
     score_context: "turn_selection" as const,
@@ -4024,7 +4026,7 @@ describe("reflector", () => {
     const reflector = createHarnessReflector(harness, {
       clock: harness.clock,
       llmClient: harness.llmClient,
-      model: "claude-opus-5-5",
+      model: OPUS_56_MODEL,
     });
 
     await reflector.reflect(createOpenQuestionReflectionContext(), harness.streamWriter);
@@ -4043,7 +4045,7 @@ describe("reflector", () => {
     const reflector = createHarnessReflector(harness, {
       clock: harness.clock,
       llmClient: harness.llmClient,
-      model: "claude-opus-5-5",
+      model: OPUS_56_MODEL,
     });
     const context = createOpenQuestionReflectionContext();
 
@@ -4100,7 +4102,7 @@ describe("reflector", () => {
     const reflector = createHarnessReflector(harness, {
       clock: harness.clock,
       llmClient: harness.llmClient,
-      model: "claude-opus-5-5",
+      model: OPUS_56_MODEL,
     });
     const context = createOpenQuestionReflectionContext();
     const longError = `ToolError: ${"ż".repeat(1_500)}`;
@@ -5664,7 +5666,7 @@ describe("reflector", () => {
       });
       const reflector = createHarnessReflector(h, {
         llmClient: llm,
-        model: "claude-opus-5-5",
+        model: OPUS_56_MODEL,
         maxTokens: 2_000,
         tracer,
         identityService: h.identityService,

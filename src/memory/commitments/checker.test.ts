@@ -10,6 +10,8 @@ import { commitmentMigrations } from "./migrations.js";
 import { CommitmentChecker, formatCommitmentsForPrompt } from "./checker.js";
 import { CommitmentRepository, EntityRepository } from "./repository.js";
 
+const OPUS_56_MODEL = "claude-opus-5-6";
+
 const JUDGE_TOOL = "EmitCommitmentViolations";
 
 function judgeResponse(
@@ -85,8 +87,8 @@ describe("commitment checker", () => {
         });
         const checker = new CommitmentChecker({
           llmClient: llm,
-          detectionModel: "claude-opus-5-5",
-          rewriteModel: "claude-opus-5-5",
+          detectionModel: OPUS_56_MODEL,
+          rewriteModel: OPUS_56_MODEL,
           entityRepository: entities,
         });
         const result = await checker.check({
@@ -138,8 +140,8 @@ describe("commitment checker", () => {
       });
       const checker = new CommitmentChecker({
         llmClient: llm,
-        detectionModel: "claude-opus-5-5",
-        rewriteModel: "claude-opus-5-5",
+        detectionModel: OPUS_56_MODEL,
+        rewriteModel: OPUS_56_MODEL,
         entityRepository: entities,
       });
       const result = await checker.check({
@@ -182,8 +184,8 @@ describe("commitment checker", () => {
       const llm = new FakeLLMClient({ responses: [cut, cut, judgeResponse([])] });
       const checker = new CommitmentChecker({
         llmClient: llm,
-        detectionModel: "claude-opus-5-5",
-        rewriteModel: "claude-opus-5-5",
+        detectionModel: OPUS_56_MODEL,
+        rewriteModel: OPUS_56_MODEL,
         entityRepository: entities,
       });
       const result = await checker.check({

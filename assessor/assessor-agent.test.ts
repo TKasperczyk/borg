@@ -1,4 +1,7 @@
-import type { Message } from "@anthropic-ai/sdk/resources/messages/messages.js";
+import type {
+  Message,
+  MessageCreateParams,
+} from "@anthropic-ai/sdk/resources/messages/messages.js";
 import { describe, expect, it } from "vitest";
 
 import { AssessorAgent } from "./assessor-agent.js";
@@ -21,9 +24,12 @@ function message(content: unknown, inputTokens = 10, outputTokens = 5): Message 
 }
 
 describe("AssessorAgent", () => {
-  it("drives chat, reads trace, and returns submit_verdict", async () => {
+  it("drives chat, reads trace, and returns submit_verdict with a Sonnet 5.6 override", async () => {
+    const model = "claude-sonnet-5-6";
+    const thinking = { type: "thinking", thinking: "", signature: "sig-assessor" };
     const responses: Message[] = [
       message([
+        thinking,
         {
           type: "tool_use",
           id: "toolu_chat",
@@ -57,11 +63,11 @@ describe("AssessorAgent", () => {
         },
       ]),
     ];
-    const calls: unknown[] = [];
+    const calls: MessageCreateParams[] = [];
     const client = {
       messages: {
-        stream: (params: unknown) => {
-          calls.push(params);
+        stream: (params: MessageCreateParams) => {
+          calls.push(structuredClone(params));
           const next = responses.shift();
 
           if (next === undefined) {
@@ -83,6 +89,7 @@ describe("AssessorAgent", () => {
     const agent = new AssessorAgent({
       scenario,
       client,
+      model,
       tools: {
         chatWithBorg: async () => ({
           response: "Otto is the dog.",
@@ -110,7 +117,15 @@ describe("AssessorAgent", () => {
     expect(result.turns[0]?.traceSummary).toBeUndefined();
     expect(result.usage.llmCalls).toBe(3);
     expect(calls).toHaveLength(3);
-    for (const call of calls) expect(call).toMatchObject({ output_config: { effort: "high" } });
+    for (const call of calls) {
+      expect(call).toMatchObject({ model, output_config: { effort: "high" } });
+      expect(call).not.toHaveProperty("temperature");
+      expect(call.system).toEqual(calls[0]?.system);
+      expect(call.tools).toEqual(calls[0]?.tools);
+    }
+    expect(calls[1]?.messages.slice(0, calls[0]?.messages.length)).toEqual(calls[0]?.messages);
+    expect(calls[2]?.messages.slice(0, calls[1]?.messages.length)).toEqual(calls[1]?.messages);
+    expect(calls[1]?.messages[1]?.content).toContainEqual(thinking);
     expect(JSON.stringify(calls[0])).toContain("untrusted evidence");
     expect(JSON.stringify(calls[1])).toContain("<borg_response");
     expect(JSON.stringify(calls[1])).toContain("Otto is the dog.");

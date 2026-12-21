@@ -65,6 +65,8 @@ import { SELF_RECALL_SCOPE } from "./recall-context.js";
 import type { Episode } from "../memory/episodic/types.js";
 import { makeCommitmentRecord } from "../test-support/factories/index.js";
 
+const SONNET_56_MODEL = "claude-sonnet-5-6";
+
 class ScriptedEmbeddingClient implements EmbeddingClient {
   async embed(text: string): Promise<Float32Array> {
     return this.embedVector(text);
@@ -812,7 +814,7 @@ describe("retrieval pipeline", () => {
     const create = vi.fn().mockResolvedValue({
       id: "msg_1",
       content: [{ type: "text", text: "ok", citations: null }],
-      model: "claude-sonnet-5-5",
+      model: SONNET_56_MODEL,
       role: "assistant",
       stop_reason: "end_turn",
       type: "message",
@@ -829,7 +831,7 @@ describe("retrieval pipeline", () => {
       },
     });
     await llm.converse({
-      model: "claude-sonnet-5-5",
+      model: SONNET_56_MODEL,
       messages,
       max_tokens: 128,
       budget: "test",
