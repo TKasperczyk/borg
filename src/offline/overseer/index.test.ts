@@ -12,7 +12,13 @@ import {
   type TurnTracer,
 } from "../../tracing/tracer.js";
 import { FixedClock, ManualClock } from "../../util/clock.js";
-import { createEntityId, createMaintenanceRunId, createStreamEntryId } from "../../util/ids.js";
+import {
+  DEFAULT_SESSION_ID,
+  createEntityId,
+  createEpisodeId,
+  createMaintenanceRunId,
+  createStreamEntryId,
+} from "../../util/ids.js";
 
 import {
   createEpisodeFixture,
@@ -20,9 +26,11 @@ import {
   createSemanticNodeFixture,
 } from "../test-support.js";
 import { OVERSEER_TOOLS, OverseerProcess } from "./index.js";
+import { renderSourceBundleForPrompt } from "./source-grounding.js";
 import { ReviewResolverProcess } from "../review-resolver/index.js";
 
 const OVERSEER_TOOL_NAME = "EmitOverseerFlags";
+const SOURCE_CONTENT_JSON_PREFIX = "content_json=";
 // The model emits times as ISO-8601; the harness parses them to epoch ms.
 const CORRECTED_START_TIME_MS = 1_500;
 const CORRECTED_START_TIME_ISO = new Date(CORRECTED_START_TIME_MS).toISOString();
@@ -105,6 +113,48 @@ function maxChecksConfig(maxChecksPerRun = 1) {
     },
   };
 }
+
+it("renders a multiline source as one JSON string that decodes to the original text", () => {
+  const quotedBlock = `> The marker said "A".\n> The marker said "B".`;
+  const content = `Notes from the tide survey:\n\n${quotedBlock}`;
+  const episodeId = createEpisodeId();
+  const sourceEpisodeIds = [episodeId];
+  const streamId = createStreamEntryId();
+  const prompt = renderSourceBundleForPrompt({
+    target_type: "episode",
+    target_id: episodeId,
+    source_episode_ids: sourceEpisodeIds,
+    source_stream_ids: [streamId],
+    source_episodes: [
+      { id: episodeId, audience_entity_id: null, origin_audience_entity_ids: [], shared: true },
+    ],
+    audience_entities: [],
+    entries: [
+      {
+        source_episode_ids: sourceEpisodeIds,
+        entry: {
+          id: streamId,
+          session_id: DEFAULT_SESSION_ID,
+          timestamp: 1000,
+          kind: "user_msg",
+          content,
+          compressed: false,
+          sender_entity_id: null,
+          reply_target_entity_id: null,
+        },
+      },
+    ],
+    missing_episode_ids: [],
+    missing_stream_ids: [],
+  });
+
+  expect(prompt).not.toContain(quotedBlock);
+  const contentLines = prompt
+    .split("\n")
+    .filter((line) => line.startsWith(SOURCE_CONTENT_JSON_PREFIX));
+  expect(contentLines).toHaveLength(1);
+  expect(JSON.parse(contentLines[0]!.slice(SOURCE_CONTENT_JSON_PREFIX.length))).toBe(content);
+});
 
 describe("overseer process", () => {
   const cleanup: Array<() => Promise<void>> = [];
@@ -418,7 +468,7 @@ describe("overseer process", () => {
     });
   });
 
-  it("includes raw source entries for episode targets", async () => {
+  it("includes JSON-encoded source content for episode targets", async () => {
     const nowMs = 10 * 24 * 60 * 60 * 1_000;
     const llm = new FakeLLMClient({
       responses: [createOverseerResponse([])],
@@ -463,7 +513,8 @@ describe("overseer process", () => {
     expect(prompt).toContain(`stream_id=${agentSource.id}`);
     expect(prompt).toContain("kind=user_msg");
     expect(prompt).toContain("kind=agent_msg");
-    expect(prompt).toContain("Maya is my partner.");
+    expect(prompt).toContain(`${SOURCE_CONTENT_JSON_PREFIX}${JSON.stringify(userSource.content)}`);
+    expect(prompt).toContain(`${SOURCE_CONTENT_JSON_PREFIX}${JSON.stringify(agentSource.content)}`);
   });
 
   it("labels self values and traits in the self-state prompt rows", async () => {
@@ -540,7 +591,7 @@ describe("overseer process", () => {
     expect(currentPeriodLine).toContain('"disclosure_class":"self_private"');
   });
 
-  it("includes raw source entries for semantic node targets", async () => {
+  it("includes JSON-encoded source content for semantic node targets", async () => {
     const nowMs = 10 * 24 * 60 * 60 * 1_000;
     const llm = new FakeLLMClient({
       responses: [createOverseerResponse([])],
@@ -590,7 +641,7 @@ describe("overseer process", () => {
     const prompt = requestPrompt(llm);
     expect(prompt).toContain(`source_episode_ids: ${episode.id}`);
     expect(prompt).toContain(`stream_id=${source.id}`);
-    expect(prompt).toContain("The user said Maya is my partner.");
+    expect(prompt).toContain(`${SOURCE_CONTENT_JSON_PREFIX}${JSON.stringify(source.content)}`);
     expect(llm.requests[0]?.tools).toEqual([OVERSEER_TOOLS.semantic_node]);
     expect(prompt).toContain(
       "For a temporal claim in the node text that the sources contradict, use misattribution.",
@@ -599,7 +650,7 @@ describe("overseer process", () => {
     expect(prompt).not.toContain("corrected_start_time");
   });
 
-  it("includes raw source entries for semantic edge targets", async () => {
+  it("includes JSON-encoded source content for semantic edge targets", async () => {
     const nowMs = 10 * 24 * 60 * 60 * 1_000;
     const llm = new FakeLLMClient({
       responses: [createOverseerResponse([])],
@@ -670,7 +721,7 @@ describe("overseer process", () => {
     const prompt = requestPrompt(llm);
     expect(prompt).toContain(`target_id: ${edge.id}`);
     expect(prompt).toContain(`stream_id=${source.id}`);
-    expect(prompt).toContain("Maya supports the user's household planning.");
+    expect(prompt).toContain(`${SOURCE_CONTENT_JSON_PREFIX}${JSON.stringify(source.content)}`);
   });
 
   it("marks missing stream source IDs as provenance-insufficient in the prompt", async () => {

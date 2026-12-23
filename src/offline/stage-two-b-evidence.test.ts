@@ -240,7 +240,7 @@ describe("stage 2b prompt envelopes", () => {
     },
   };
   it.each(["episode", "semantic_node"] as const)(
-    "overseer ordinary %s prompts match cc7877c4 with the revised repair instructions",
+    "overseer ordinary %s prompts match the frozen renderer with the revised repair instructions",
     async (kind) => {
       for (const episodes of [[], originals]) {
         const baseline = await renderSurface("overseer", episodes, true, kind);
@@ -259,7 +259,7 @@ describe("stage 2b prompt envelopes", () => {
       }
     },
   );
-  it("overseer ordinary semantic edge prompt is byte-identical to cc7877c4", async () => {
+  it("overseer ordinary semantic edge prompt matches the frozen renderer with JSON source content", async () => {
     const kind = "semantic_edge";
     expect(await renderSurface("overseer", originals, false, kind)).toBe(
       await renderSurface("overseer", originals, true, kind),

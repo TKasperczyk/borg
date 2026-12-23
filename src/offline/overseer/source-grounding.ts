@@ -502,9 +502,7 @@ export async function resolveTargetSourceBundle(
 function entryContent(entry: StreamEntry): string {
   return [
     renderFrameAnomalyAnnotations(entry.frame_anomalies),
-    typeof entry.content === "string"
-      ? entry.content
-      : (JSON.stringify(entry.content) ?? String(entry.content)),
+    `content_json=${JSON.stringify(entry.content) ?? JSON.stringify(String(entry.content))}`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -596,7 +594,10 @@ export function sourceBundlePromptParts(
     return lines;
   }
 
-  lines.push("Resolved source entries:");
+  lines.push(
+    "Resolved source entries:",
+    "Each source entry's content is given as JSON in content_json, with text encoded as a JSON string.",
+  );
   const labelsByEpisodeId = sourceEpisodeLabels(bundle.source_episodes);
 
   for (const [index, source] of bundle.entries.entries()) {

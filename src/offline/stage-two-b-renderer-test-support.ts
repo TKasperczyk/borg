@@ -8,7 +8,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 type Renderer = (...args: any[]) => any;
 
 // Execute the actual renderer declarations, including their private helper dependencies.
-// Dev declarations are frozen verbatim from cc7877c4; no rendered fields are stripped.
+// Dev declarations are frozen from cc7877c4 with the revised overseer source encoding.
 function rendererSource(path: string, source: string, names: string[]): string {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const declarations = new Map<string, ts.Statement>();
