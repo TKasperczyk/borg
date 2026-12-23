@@ -12,6 +12,7 @@ import {
 } from "../../memory/common/disclosure-label.js";
 import type { ReviewQueueItem } from "../../memory/review-queue/index.js";
 import type { Episode } from "../../memory/episodic/index.js";
+import { RecordCorrectionService } from "../../memory/lifecycle-ops/correct-record.js";
 import type { AutobiographicalPeriod } from "../../memory/self/index.js";
 import {
   createAutobiographicalPeriodId,
@@ -28,6 +29,7 @@ import {
   createOfflineTestHarness,
   createSemanticNodeFixture,
 } from "../test-support.js";
+import { offlineProcessPlanSchema } from "../plan-file.js";
 import { REVIEW_RESOLVER_REASON_SENTINEL, ReviewResolverProcess } from "./index.js";
 import { createRetiredEvidenceFixture, recordTestAnnotation } from "../evidence-test-support.js";
 
@@ -1590,16 +1592,25 @@ describe("review resolver process", () => {
       expect(harness.openQuestionsRepository.get(question.id)?.status).toBe("open");
       clock.advance(100);
 
-      const result = await runResolver(harness);
+      const process = new ReviewResolverProcess({ db: harness.db });
+      const ctx = harness.createContext();
+      const plan = offlineProcessPlanSchema.parse(
+        JSON.parse(JSON.stringify(await process.plan(ctx))),
+      );
+      expect(plan.process).toBe(PROCESS_NAME);
+      if (plan.process !== PROCESS_NAME) throw new Error("Expected a review resolver plan");
+      const closure = { question_id: question.id, review_id: item.id };
+      const changes = [
+        { process: PROCESS_NAME, action: "resolve_open_question", targets: closure },
+      ];
+      expect(plan.question_closures).toEqual([closure]);
+      expect(process.preview(plan)).toMatchObject({ dryRun: true, changes });
+      expect(harness.openQuestionsRepository.get(question.id)?.status).toBe("open");
+
+      const result = await process.apply(ctx, plan);
       const closed = harness.openQuestionsRepository.get(question.id);
       expect(result.errors).toEqual([]);
-      expect(result.changes).toEqual([
-        {
-          process: PROCESS_NAME,
-          action: "resolve_open_question",
-          targets: { question_id: question.id, review_id: item.id },
-        },
-      ]);
+      expect(result.changes).toEqual(changes);
       expect(closed).toMatchObject({
         status: "resolved",
         resolution_note: [
@@ -1620,6 +1631,129 @@ describe("review resolver process", () => {
       expect(llm.requests).toEqual([]);
     },
   );
+
+  it.each(["settle", "catch-up"] as const)(
+    "carries a private correction into the question label during %s",
+    async (phase) => {
+      const llm = new FakeLLMClient();
+      const harness = await createOfflineTestHarness({ llmClient: llm });
+      cleanup.push(harness.cleanup);
+      const audienceId = createEntityId();
+      const { episode } = await insertSource(harness, "Public context for both records.");
+      const { episode: privateEpisode } = await insertSource(
+        harness,
+        "Private correction evidence.",
+        {
+          audience_entity_id: audienceId,
+          shared: false,
+        },
+      );
+      const nodeInput = { source_episode_ids: [episode.id] };
+      const first = await harness.semanticNodeRepository.insert(
+        createSemanticNodeFixture(nodeInput),
+      );
+      const second = await harness.semanticNodeRepository.insert(
+        createSemanticNodeFixture(nodeInput),
+      );
+      harness.semanticEdgeRepository.addEdge({
+        from_node_id: first.id,
+        to_node_id: second.id,
+        relation: "contradicts",
+        confidence: 0.8,
+        evidence_episode_ids: [episode.id],
+        created_at: harness.clock.now(),
+        last_verified_at: harness.clock.now(),
+      });
+      const review = harness.reviewQueueRepository.list({
+        kind: "contradiction",
+        openOnly: true,
+      })[0]!;
+      const question = addContradictionQuestion(harness, review.id);
+      const ctx = harness.createContext();
+      const correction = "The private record supplies a narrower context.";
+      await new RecordCorrectionService({ ...harness, entryIndex: ctx.entryIndex! }).correct(
+        {
+          target_id: phase === "settle" ? first.id : episode.id,
+          correction_note: correction,
+          evidence: [{ id: privateEpisode.id, basis: "own_read" }],
+        },
+        {
+          turnId: "correction-turn",
+          turnOrigin: "user",
+          path: "reflector",
+          streamWriter: harness.streamWriter,
+        },
+      );
+      const decision = { verdict: "keep_both", reason: correction, confidence: "high" };
+      if (phase === "settle") {
+        llm.pushResponse(() => {
+          // The sent packet remains the source of the label even if the annotations change.
+          vi.spyOn(harness.identityEventRepository, "listAnnotationsForTargets").mockReturnValue(
+            [],
+          );
+          return semanticPairResolverResponse(decision);
+        });
+      } else {
+        await harness.reviewQueueRepository.resolve(review.id, {
+          decision: "keep_both",
+          reason: correction,
+        });
+      }
+
+      expect((await runResolver(harness)).errors).toEqual([]);
+      expect(harness.openQuestionsRepository.get(question.id)).toMatchObject({
+        status: "resolved",
+        resolution_note: expect.stringContaining(correction),
+        resolution_evidence_episode_ids: [episode.id],
+        resolution_disclosure_label: relationshipPrivateMemoryDisclosureLabel([audienceId]),
+      });
+      if (phase === "settle") {
+        const prompt = JSON.parse(String(llm.requests[0]?.messages[0]?.content));
+        expect(prompt.candidates[0].annotations).toMatchObject([
+          {
+            text: correction,
+            disclosure_label: { disclosure_class: "relationship_private" },
+          },
+        ]);
+      } else {
+        expect(llm.requests).toEqual([]);
+      }
+    },
+  );
+
+  it("leaves a previously planned closure open when its pair and edge are gone", async () => {
+    const harness = await createOfflineTestHarness();
+    cleanup.push(harness.cleanup);
+    const { episode } = await insertSource(harness, "Source for the retired pair.");
+    const nodeInput = { source_episode_ids: [episode.id] };
+    const first = await harness.semanticNodeRepository.insert(createSemanticNodeFixture(nodeInput));
+    const second = await harness.semanticNodeRepository.insert(
+      createSemanticNodeFixture(nodeInput),
+    );
+    const edge = harness.semanticEdgeRepository.addEdge({
+      from_node_id: first.id,
+      to_node_id: second.id,
+      relation: "contradicts",
+      confidence: 0.8,
+      evidence_episode_ids: [episode.id],
+      created_at: harness.clock.now(),
+      last_verified_at: harness.clock.now(),
+    });
+    const [item] = harness.reviewQueueRepository.list({ kind: "contradiction", openOnly: true });
+    const question = addContradictionQuestion(harness, item!.id);
+    await harness.reviewQueueRepository.resolve(item!.id, "keep_both");
+    const process = new ReviewResolverProcess({ db: harness.db });
+    const ctx = harness.createContext();
+    const plan = await process.plan(ctx);
+    expect(plan.question_closures).toHaveLength(1);
+
+    await harness.semanticNodeRepository.delete(first.id);
+    await harness.semanticNodeRepository.delete(second.id);
+    expect(harness.semanticEdgeRepository.getEdge(edge.id)).toBeNull();
+    expect(await process.apply(ctx, plan)).toMatchObject({ changes: [], errors: [] });
+    expect(await process.plan(ctx)).toMatchObject({ question_closures: [] });
+    expect(harness.openQuestionsRepository.get(question.id)?.status).toBe("open");
+  });
 
   it("accepts an old-shaped new insight using the original six-episode sample", async () => {
     const llm = new FakeLLMClient();

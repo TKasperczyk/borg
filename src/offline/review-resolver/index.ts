@@ -1,5 +1,8 @@
 import { z } from "zod";
-import type { AnnotationPromptFields } from "../../memory/common/evidence-prompt.js";
+import type {
+  AnnotationPromptFields,
+  EpisodeEvidenceContext,
+} from "../../memory/common/evidence-prompt.js";
 
 import {
   callStructuredTool,
@@ -15,6 +18,7 @@ import {
 import {
   combineDisclosureLabelForEpisodeIds,
   combineMemoryDisclosureLabels,
+  memoryDisclosureLabelFromMetadata,
   resolveDisclosureLabelsByEpisodeId,
   unknownMemoryDisclosureLabel,
   type MemoryDisclosureLabel,
@@ -49,6 +53,7 @@ import {
   resolveOpenQuestionThroughIdentityService,
 } from "../../memory/lifecycle-ops/index.js";
 import { episodeIdSchema, type Episode } from "../../memory/episodic/index.js";
+import { openQuestionIdSchema } from "../../memory/self/index.js";
 import { streamEntryIdSchema, type StreamEntry } from "../../stream/index.js";
 import type { SqliteDatabase } from "../../storage/sqlite/index.js";
 import { dedupePreservingOrder } from "../../util/collections.js";
@@ -56,7 +61,7 @@ import { BudgetExceededError, IdentityCasMismatchError, SemanticError } from "..
 import { isPlainRecord } from "../../util/guards.js";
 import { positiveIntegerValue } from "../../util/parse.js";
 import { serializeJsonValue } from "../../util/json-value.js";
-import type { OpenQuestionId, StreamEntryId } from "../../util/ids.js";
+import type { StreamEntryId } from "../../util/ids.js";
 import { estimatePromptTokens } from "../../util/token-estimate.js";
 import { getBudgetErrorTokens, withBudget } from "../budget.js";
 import {
@@ -232,9 +237,16 @@ const vectorOnlyDuplicateReviewRefsSchema = z
   })
   .strict();
 
+const questionClosureSchema = z.object({
+  question_id: openQuestionIdSchema,
+  review_id: reviewResolverCandidateSchema.shape.review_id,
+});
+type QuestionClosure = z.infer<typeof questionClosureSchema>;
+
 export const reviewResolverPlanSchema = z.object({
   process: z.literal(PROCESS_NAME),
   items: z.array(reviewResolverCandidateSchema),
+  question_closures: z.array(questionClosureSchema).default([]),
   budget: z.number().int().positive().nullable().default(null),
   max_items: z.number().int().positive().default(DEFAULT_REVIEW_RESOLVER_MAX_ITEMS_PER_PASS),
   skipped_over_cap: z.number().int().nonnegative().default(0),
@@ -244,7 +256,9 @@ export const reviewResolverPlanSchema = z.object({
         process: z.literal(PROCESS_NAME),
         message: z.string(),
         code: z.string().optional(),
-        target_type: z.enum(["episode", "semantic_node", "semantic_edge"]).optional(),
+        target_type: z
+          .enum(["episode", "semantic_node", "semantic_edge", "open_question"])
+          .optional(),
         target_id: z.string().optional(),
       }),
     )
@@ -350,6 +364,7 @@ type PreparedDecision = (
         "accept" | "dismiss" | "reject" | "supersede" | "keep_both" | "invalidate"
       >;
       reason: string;
+      judgmentDisclosure?: MemoryDisclosureLabel;
       appliedResolution:
         | "accept"
         | "dismiss"
@@ -662,6 +677,31 @@ function semanticPairPromptPayload(input: {
       }),
     ),
   });
+}
+
+function semanticPairJudgmentDisclosure(prompt: string): MemoryDisclosureLabel {
+  // Read only label fields from the rendered packet, after annotation and lineage admission.
+  type LabeledRow = { disclosure_label?: unknown } & AnnotationPromptFields;
+  const packet = JSON.parse(prompt) as {
+    review: LabeledRow;
+    candidates: LabeledRow[];
+    evidence_by_node: { episodes: (LabeledRow & EpisodeEvidenceContext)[] }[];
+  };
+  const records = [
+    packet.review,
+    ...packet.candidates,
+    ...packet.evidence_by_node.flatMap(({ episodes }) =>
+      episodes.flatMap((episode) => [episode, ...(episode.visible_lineage ?? [])]),
+    ),
+  ];
+  return combineMemoryDisclosureLabels(
+    records.flatMap(({ disclosure_label, annotations }) =>
+      [
+        disclosure_label,
+        ...(annotations ?? []).map((annotation) => annotation.disclosure_label),
+      ].map((label) => memoryDisclosureLabelFromMetadata(label) ?? unknownMemoryDisclosureLabel()),
+    ),
+  );
 }
 
 function newInsightTargetSourceEpisodeIds(
@@ -1079,8 +1119,7 @@ async function evaluateNewInsightDecision(input: {
 async function evaluateSemanticPairDecision(input: {
   ctx: OfflineContext;
   llmClient: LLMClient;
-  item: ReviewQueueItem;
-  loaded: LoadedSemanticPairContext;
+  prompt: string;
 }): Promise<SemanticPairReviewResolverVerdict> {
   try {
     return (
@@ -1093,7 +1132,7 @@ async function evaluateSemanticPairDecision(input: {
           messages: [
             {
               role: "user",
-              content: semanticPairPromptPayload(input),
+              content: input.prompt,
             },
           ],
           tools: [semanticPairReviewResolverTool],
@@ -1530,31 +1569,19 @@ async function loadSemanticPairEvidence(
   };
 }
 
+function semanticPairNodeRefs(refs: ReviewQueueItem["refs"]): SemanticPairNodeReviewRefs | null {
+  const parsed = semanticPairReviewRefsSchema.safeParse(stripReviewResolverRefs(refs));
+  return parsed.success && "node_ids" in parsed.data ? parsed.data : null;
+}
+
 async function loadSemanticPairNodes(
   ctx: OfflineContext,
-  item: ReviewQueueItem,
-): Promise<LoadedSemanticPairNodes | null> {
-  const parsed = semanticPairReviewRefsSchema.safeParse(item.refs);
-
-  if (!parsed.success || !("node_ids" in parsed.data)) {
-    return null;
-  }
-
-  const refs = parsed.data;
-  const nodes = await ctx.semanticNodeRepository.getMany(refs.node_ids, {
+  refs: SemanticPairNodeReviewRefs,
+): Promise<[SemanticNode | null, SemanticNode | null]> {
+  const [first, second] = await ctx.semanticNodeRepository.getMany(refs.node_ids, {
     includeArchived: true,
   });
-  const first = nodes[0];
-  const second = nodes[1];
-
-  if (first === null || first === undefined || second === null || second === undefined) {
-    return null;
-  }
-
-  return {
-    refs,
-    nodes: withSemanticNodeEvidenceContext(ctx, [first, second]) as [SemanticNode, SemanticNode],
-  };
+  return [first ?? null, second ?? null];
 }
 
 async function expandSemanticPairContext(
@@ -1563,6 +1590,7 @@ async function expandSemanticPairContext(
 ): Promise<LoadedSemanticPairContext> {
   return {
     ...loaded,
+    nodes: withSemanticNodeEvidenceContext(ctx, loaded.nodes) as LoadedSemanticPairNodes["nodes"],
     labelsByEpisodeId: await disclosureLabelsForSemanticNodes(ctx, loaded.nodes),
     evidence: [
       await loadSemanticPairEvidence(ctx, loaded.nodes[0]),
@@ -1888,28 +1916,30 @@ async function prepareSemanticPairDecision(input: {
   llmClient: LLMClient;
   item: ReviewQueueItem;
 }): Promise<PreparedDecision> {
-  const loadedNodes = await loadSemanticPairNodes(input.ctx, input.item);
-
-  if (loadedNodes === null) {
+  const refs = semanticPairNodeRefs(input.item.refs);
+  const [first, second] =
+    refs === null ? [null, null] : await loadSemanticPairNodes(input.ctx, refs);
+  if (refs === null || first === null || second === null) {
     return needsManual(
       "semantic pair refs are malformed or targets could not be loaded",
       "malformed_or_missing_semantic_pair_refs",
     );
   }
+  const nodes: LoadedSemanticPairNodes["nodes"] = [first, second];
 
-  const guarded = distinctIdentifierKeepBoth(loadedNodes.nodes);
+  const guarded = distinctIdentifierKeepBoth(nodes);
 
   if (guarded !== null) {
     return guarded;
   }
 
-  const loaded = await expandSemanticPairContext(input.ctx, loadedNodes);
+  const loaded = await expandSemanticPairContext(input.ctx, { refs, nodes });
+  const prompt = semanticPairPromptPayload({ item: input.item, loaded });
 
   const verdict = await evaluateSemanticPairDecision({
     ctx: input.ctx,
     llmClient: input.llmClient,
-    item: input.item,
-    loaded,
+    prompt,
   });
 
   if (verdict.verdict === "needs_manual") {
@@ -1923,6 +1953,9 @@ async function prepareSemanticPairDecision(input: {
       resolution: verdict.verdict,
       reason: verdict.reason,
       appliedResolution: verdict.verdict,
+      ...(input.item.kind === "contradiction"
+        ? { judgmentDisclosure: semanticPairJudgmentDisclosure(prompt) }
+        : {}),
     };
   }
 
@@ -2840,13 +2873,23 @@ async function applyPreparedDecision(input: {
   });
 }
 
-async function closeSettledContradictionQuestion(input: {
-  ctx: OfflineContext;
-  questionId: OpenQuestionId;
-  review: ReviewQueueItem;
-  settlingReason?: string;
-}): Promise<OfflineChange | null> {
-  const { ctx, questionId, review } = input;
+function linkedReviewQuestions(ctx: OfflineContext): QuestionClosure[] {
+  return ctx.openQuestionsRepository
+    .listAllOpen()
+    .flatMap((question) =>
+      question.review_id == null
+        ? []
+        : [{ question_id: question.id, review_id: question.review_id }],
+    );
+}
+
+function questionClosureChange(closure: QuestionClosure): OfflineChange {
+  return { process: PROCESS_NAME, action: "resolve_open_question", targets: closure };
+}
+
+async function loadSettledContradiction(ctx: OfflineContext, reviewId: number) {
+  const review = ctx.reviewQueueRepository.get(reviewId);
+  if (review === null) return null;
   const verdict = review.resolution;
   const repair = review.refs[REVIEW_RESOLVER_REPAIR_REF_KEY];
   if (
@@ -2858,27 +2901,71 @@ async function closeSettledContradictionQuestion(input: {
     return null;
   }
 
-  const parsed = semanticPairReviewRefsSchema.safeParse(stripReviewResolverRefs(review.refs));
-  if (!parsed.success || !("node_ids" in parsed.data)) return null;
+  const refs = semanticPairNodeRefs(review.refs);
+  if (refs === null) return null;
 
-  const { node_ids: nodeIds, edge_id: edgeId } = parsed.data;
+  const { node_ids: nodeIds, edge_id: edgeId } = refs;
   const referencedEdge = edgeId === undefined ? null : ctx.semanticEdgeRepository.getEdge(edgeId);
   const edge =
     referencedEdge !== null && isContradictionForNodePair(referencedEdge, nodeIds)
       ? referencedEdge
       : null;
-  const nodes = await ctx.semanticNodeRepository.getMany(nodeIds, { includeArchived: true });
+  const nodes = await loadSemanticPairNodes(ctx, refs);
   const episodeIds = dedupePreservingOrder([
     ...nodes.flatMap((node) => node?.source_episode_ids ?? []),
     ...(edge?.evidence_episode_ids ?? []),
   ]);
+  return episodeIds.length === 0 ? null : { review, verdict, refs, edge, nodes, episodeIds };
+}
+
+type SettlingDecision = { reason: string; judgmentDisclosure?: MemoryDisclosureLabel };
+
+async function rebuildJudgmentDisclosure(
+  ctx: OfflineContext,
+  settled: NonNullable<Awaited<ReturnType<typeof loadSettledContradiction>>>,
+): Promise<MemoryDisclosureLabel> {
+  const {
+    review,
+    refs,
+    nodes: [first, second],
+  } = settled;
+  if (first === null || second === null) return unknownMemoryDisclosureLabel();
+  const loaded = await expandSemanticPairContext(ctx, { refs, nodes: [first, second] });
+  const item = { ...review, refs: stripReviewResolverRefs(review.refs) };
+  try {
+    return semanticPairJudgmentDisclosure(semanticPairPromptPayload({ item, loaded }));
+  } catch (error) {
+    if (error instanceof BudgetExceededError) return unknownMemoryDisclosureLabel();
+    throw error;
+  }
+}
+
+async function closeSettledContradictionQuestion(
+  ctx: OfflineContext,
+  closure: QuestionClosure,
+  settlingDecision: SettlingDecision | undefined,
+): Promise<OfflineChange | null> {
+  const { question_id: questionId, review_id: reviewId } = closure;
+  const question = ctx.openQuestionsRepository.get(questionId);
+  if (question?.status !== "open" || question.review_id !== reviewId) return null;
+  const settled = await loadSettledContradiction(ctx, reviewId);
+  if (settled === null) return null;
+
+  const { review, verdict, refs, edge, nodes, episodeIds } = settled;
   const evidenceDisclosure = await combineDisclosureLabelForEpisodeIds(episodeIds, (ids) =>
     ctx.episodicRepository.getMany(ids),
   );
-  const disclosureLabel =
-    nodes.some((node) => node === null) || (edgeId !== undefined && edge === null)
-      ? combineMemoryDisclosureLabels([evidenceDisclosure, unknownMemoryDisclosureLabel()])
-      : evidenceDisclosure;
+  const judgmentDisclosure =
+    settlingDecision === undefined
+      ? await rebuildJudgmentDisclosure(ctx, settled)
+      : settlingDecision.judgmentDisclosure;
+  const disclosureLabel = combineMemoryDisclosureLabels([
+    evidenceDisclosure,
+    ...(judgmentDisclosure === undefined ? [] : [judgmentDisclosure]),
+    ...(nodes.some((node) => node === null) || (refs.edge_id !== undefined && edge === null)
+      ? [unknownMemoryDisclosureLabel()]
+      : []),
+  ]);
 
   // Decode the handler's machine-written envelope. The backfill marker has no rationale.
   const prefix = semanticPairReviewReasonPrefix(verdict);
@@ -2888,7 +2975,7 @@ async function closeSettledContradictionQuestion(input: {
     edge.invalidated_reason?.startsWith(prefix)
       ? edge.invalidated_reason.slice(prefix.length)
       : undefined;
-  const reason = input.settlingReason ?? storedReason;
+  const reason = settlingDecision?.reason ?? storedReason;
   const reasonSentence =
     !reason || reason === REVIEW_RESOLVER_REASON_SENTINEL
       ? "No reason was recorded."
@@ -2915,11 +3002,7 @@ async function closeSettledContradictionQuestion(input: {
   if (result.status === "conflict") throw result.error;
   if (result.status === "no_op") return null;
 
-  return {
-    process: PROCESS_NAME,
-    action: "resolve_open_question",
-    targets: { question_id: questionId, review_id: review.id },
-  };
+  return questionClosureChange(closure);
 }
 
 function emptyCounters(): ApplyCounters {
@@ -2943,10 +3026,15 @@ export class ReviewResolverProcess implements OfflineProcess<ReviewResolverPlan>
   ): Promise<ReviewResolverPlan> {
     const maxItems = configuredMaxItems(ctx, opts, this.options.maxItemsPerPass);
     const { selected, skippedOverCap } = selectOpenReviewItems(ctx, maxItems);
+    const questionClosures: QuestionClosure[] = [];
+    for (const closure of linkedReviewQuestions(ctx)) {
+      if (await loadSettledContradiction(ctx, closure.review_id)) questionClosures.push(closure);
+    }
 
     return reviewResolverPlanSchema.parse({
       process: this.name,
       items: selected,
+      question_closures: questionClosures,
       budget: opts.budget ?? ctx.config.offline.reviewResolver.budget,
       max_items: maxItems,
       skipped_over_cap: skippedOverCap,
@@ -2962,7 +3050,10 @@ export class ReviewResolverProcess implements OfflineProcess<ReviewResolverPlan>
     return {
       process: this.name,
       dryRun: true,
-      changes: parsed.items.map((item) => candidateChange(item)),
+      changes: [
+        ...parsed.items.map(candidateChange),
+        ...parsed.question_closures.map(questionClosureChange),
+      ],
       tokens_used: parsed.tokens_used,
       errors: parsed.errors,
       budget_exhausted: parsed.budget_exhausted,
@@ -2978,7 +3069,7 @@ export class ReviewResolverProcess implements OfflineProcess<ReviewResolverPlan>
     const plan = reviewResolverPlanSchema.parse(rawPlan);
     const changes: OfflineChange[] = [];
     const errors: OfflineProcessError[] = [...plan.errors];
-    const settlingReasons = new Map<number, string>();
+    const settlingDecisions = new Map<number, SettlingDecision>();
     const counters = emptyCounters();
     const budget = plan.budget;
     let tokensUsed = plan.tokens_used;
@@ -3060,7 +3151,7 @@ export class ReviewResolverProcess implements OfflineProcess<ReviewResolverPlan>
             countDecision(counters, decision);
             changes.push(change);
             if (current.kind === "contradiction" && decision.action === "resolve") {
-              settlingReasons.set(current.id, decision.reason);
+              settlingDecisions.set(current.id, decision);
             }
           } catch (error) {
             if (error instanceof BudgetExceededError) {
@@ -3086,24 +3177,23 @@ export class ReviewResolverProcess implements OfflineProcess<ReviewResolverPlan>
       errors.push(offlineProcessError(this.name, error));
     }
 
-    for (const question of ctx.openQuestionsRepository.listAllOpen()) {
-      if (question.review_id == null) continue;
-      const review = ctx.reviewQueueRepository.get(question.review_id);
-      if (review === null) continue;
-
+    const freshClosures =
+      settlingDecisions.size === 0
+        ? []
+        : linkedReviewQuestions(ctx).filter(({ review_id }) => settlingDecisions.has(review_id));
+    for (const closure of [...plan.question_closures, ...freshClosures]) {
       try {
-        const change = await closeSettledContradictionQuestion({
+        const change = await closeSettledContradictionQuestion(
           ctx,
-          questionId: question.id,
-          review,
-          settlingReason: settlingReasons.get(review.id),
-        });
+          closure,
+          settlingDecisions.get(closure.review_id),
+        );
         if (change !== null) changes.push(change);
       } catch (error) {
         errors.push(
           offlineProcessError(this.name, error, {
             target_type: "open_question",
-            target_id: question.id,
+            target_id: closure.question_id,
           }),
         );
       }
