@@ -253,6 +253,9 @@ describe("compact terminal finalizer context", () => {
       '<borg_finalizer_tool_availability turn_origin="autonomous" participation_policy="active" outbound_post="available"',
     );
     expect(withAction.system[3]?.text).toContain(
+      "This step allows 8 tool rounds and up to 5 tool calls per round. After the last round, only a terminal emission call is accepted.",
+    );
+    expect(withAction.system[3]?.text).toContain(
       '<borg_directed_outbound_instruction mode="action_available">',
     );
     expect(

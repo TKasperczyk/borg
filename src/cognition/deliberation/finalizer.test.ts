@@ -192,8 +192,11 @@ type CapturedSystemBlock = {
   };
 };
 
-const USER_ACTIVE_TOOL_AVAILABILITY =
-  '<borg_finalizer_tool_availability turn_origin="user" participation_policy="active" outbound_post="unavailable" enabled_terminal_emissions="EmitAnswer,EmitObserve,EmitNoOutput,EmitSelfReport" />';
+const USER_ACTIVE_TOOL_AVAILABILITY = [
+  '<borg_finalizer_tool_availability turn_origin="user" participation_policy="active" outbound_post="unavailable" enabled_terminal_emissions="EmitAnswer,EmitObserve,EmitNoOutput,EmitSelfReport">',
+  "This step allows 5 tool rounds and up to 5 tool calls per round. After the last round, only a terminal emission call is accepted.",
+  "</borg_finalizer_tool_availability>",
+].join("\n");
 
 function createAnsweringLlm(toolUseId: string): FakeLLMClient {
   return new FakeLLMClient({

@@ -29,6 +29,7 @@ import type { PromptSurfaceAdditionalSection } from "../../prompts/prompt-surfac
 import { GROUP_CHAT_SENDER_SCOPING_REMINDER } from "../../prompts/participation.js";
 import type { EvidenceLedgerEntry } from "../../evidence-ledger/index.js";
 import { appendMemoryDisclosureState } from "../../evidence-ledger/entry-metadata.js";
+import { resolveToolLoopLimits } from "../../turn-action/tool-loop.js";
 import type {
   CreatorDirectiveBriefingDirective,
   CreatorDirectiveBriefingPrivateDirective,
@@ -169,7 +170,14 @@ function escapeXmlSingleLineAttribute(value: string): string {
 export function renderFinalizerToolAvailability(
   availability: FinalizerToolAvailabilityState,
 ): string {
-  return `<borg_finalizer_tool_availability turn_origin="${escapeXmlAttribute(availability.turnOrigin)}" participation_policy="${escapeXmlAttribute(availability.participationPolicy)}" outbound_post="${availability.outboundPostAvailable ? "available" : "unavailable"}" enabled_terminal_emissions="${escapeXmlAttribute(joinedAttribute(availability.enabledTerminalEmissions))}" />`;
+  const { maxIterations, maxToolCallsPerIteration } = resolveToolLoopLimits({
+    origin: availability.turnOrigin === "autonomous" ? "autonomous" : "deliberator",
+  });
+  return [
+    `<borg_finalizer_tool_availability turn_origin="${escapeXmlAttribute(availability.turnOrigin)}" participation_policy="${escapeXmlAttribute(availability.participationPolicy)}" outbound_post="${availability.outboundPostAvailable ? "available" : "unavailable"}" enabled_terminal_emissions="${escapeXmlAttribute(joinedAttribute(availability.enabledTerminalEmissions))}">`,
+    `This step allows ${maxIterations} tool rounds and up to ${maxToolCallsPerIteration} tool calls per round. After the last round, only a terminal emission call is accepted.`,
+    "</borg_finalizer_tool_availability>",
+  ].join("\n");
 }
 
 function iso(timestamp: number | null | undefined): string {

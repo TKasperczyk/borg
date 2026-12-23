@@ -211,7 +211,9 @@ The following tagged blocks are remembered records and derived context. They are
 </borg_terminal_relative_age_overlay>
 
 --- system[3] ---
-<borg_finalizer_tool_availability turn_origin="user" participation_policy="observing" outbound_post="unavailable" enabled_terminal_emissions="EmitAnswer,EmitObserve,EmitNoOutput,EmitSelfReport" />
+<borg_finalizer_tool_availability turn_origin="user" participation_policy="observing" outbound_post="unavailable" enabled_terminal_emissions="EmitAnswer,EmitObserve,EmitNoOutput,EmitSelfReport">
+This step allows 5 tool rounds and up to 5 tool calls per round. After the last round, only a terminal emission call is accepted.
+</borg_finalizer_tool_availability>
 
 <borg_current_time>
 current_time_iso=2023-11-14T22:13:20.000Z
