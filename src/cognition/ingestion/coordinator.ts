@@ -1058,8 +1058,8 @@ export class StreamIngestionCoordinator {
 
       // Advancing a contiguous watermark requires consuming the whole prefix. The
       // terminal's response_to records answered messages without dropping other
-      // entries that arrived before or during the answer. Sources already below
-      // the watermark were consumed by an earlier pass and need not be re-read.
+      // arrivals. The extractor can carry earlier batch sources for context
+      // without changing which entries this pass consumes.
       const entryIds = windowEntries.entriesForPass.map((entry) => entry.id);
       const extractionResult = await this.options.extractor.extractFromStream({
         session: sessionId,

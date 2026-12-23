@@ -121,6 +121,7 @@ const EPISODIC_CONTEXT_STREAM_KINDS = [
   "user_msg",
   "agent_msg",
   "agent_suppressed",
+  "agent_observed",
   "perception",
   "internal_event",
 ] as const;
@@ -183,7 +184,11 @@ function estimateTokens(entry: StreamEntry): number {
   return estimatePromptTokens(stringifyPromptContent(entry.content));
 }
 
-function chunkEntries(entries: readonly StreamEntry[], maxTokens: number): StreamEntry[][] {
+function chunkEntries(
+  entries: readonly StreamEntry[],
+  maxTokens: number,
+  carriedBacklogSources: ReadonlyMap<StreamEntryId, readonly StreamEntry[]>,
+): StreamEntry[][] {
   if (entries.length === 0) {
     return [];
   }
@@ -193,7 +198,12 @@ function chunkEntries(entries: readonly StreamEntry[], maxTokens: number): Strea
   let currentTokens = 0;
 
   for (const entry of entries) {
-    const entryTokens = estimateTokens(entry);
+    // Keep a closing record and its recovered sources together at the chunk boundary.
+    const carried = carriedBacklogSources.get(entry.id) ?? [];
+    const entryTokens = carried.reduce(
+      (tokens, source) => tokens + estimateTokens(source),
+      estimateTokens(entry),
+    );
 
     if (currentChunk.length > 0 && currentTokens + entryTokens > maxTokens) {
       chunks.push(currentChunk);
@@ -201,7 +211,7 @@ function chunkEntries(entries: readonly StreamEntry[], maxTokens: number): Strea
       currentTokens = 0;
     }
 
-    currentChunk.push(entry);
+    currentChunk.push(...carried, entry);
     currentTokens += entryTokens;
   }
 
@@ -216,31 +226,25 @@ function uniqueStreamEntryIds(entries: readonly StreamEntry[]): Episode["source_
   return [...new Set(entries.map((entry) => entry.id))];
 }
 
-function suppressedUserEntryIdsFromMarker(entry: StreamEntry): string[] {
-  if (entry.kind !== "agent_suppressed") {
-    return [];
+function suppressionSources(entry: StreamEntry): {
+  userEntryIds: string[];
+  hasBatchStamp: boolean;
+} | null {
+  if (entry.kind !== "agent_suppressed" || !isPlainRecord(entry.content)) {
+    return null;
   }
 
-  if (entry.content === null || typeof entry.content !== "object" || Array.isArray(entry.content)) {
-    return [];
-  }
-
-  const content = entry.content as { user_entry_id?: unknown; user_entry_ids?: unknown };
-  const userEntryIds = new Set<string>();
-
-  if (typeof content.user_entry_id === "string" && content.user_entry_id.length > 0) {
-    userEntryIds.add(content.user_entry_id);
-  }
-
-  if (Array.isArray(content.user_entry_ids)) {
-    for (const userEntryId of content.user_entry_ids) {
-      if (typeof userEntryId === "string" && userEntryId.length > 0) {
-        userEntryIds.add(userEntryId);
-      }
-    }
-  }
-
-  return [...userEntryIds];
+  const { user_entry_id: legacyId, user_entry_ids: batch } = entry.content;
+  const batchIds = Array.isArray(batch)
+    ? batch.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
+  return {
+    userEntryIds: uniqueStrings([
+      ...(typeof legacyId === "string" && legacyId.length > 0 ? [legacyId] : []),
+      ...batchIds,
+    ]),
+    hasBatchStamp: batchIds.length > 0,
+  };
 }
 
 const CHOSEN_SILENCE_RATIONALE_KEY =
@@ -499,14 +503,25 @@ function buildExtractorPrompt(
     protectedSourceEntryIds: readonly StreamEntryId[];
     taskEventContexts: ReadonlyMap<string, TaskEventExtractionContext>;
     chosenSilences: ReadonlyMap<string, ChosenSilenceExtractionContext>;
+    batchUserEntryIds: ReadonlySet<string> | null;
+    carriedBacklogSources: ReadonlyMap<StreamEntryId, readonly StreamEntry[]>;
   },
 ): string {
   const sendersById = new Map(
     senderParticipants.map((participant) => [participant.entity_id, participant]),
   );
+  let hasOutsideTurnBatch = false;
+  let hasCarriedBacklogSources = false;
   const lines = chunk.map((entry) => {
     const taskContext = options.taskEventContexts.get(entry.id);
     const chosenSilence = options.chosenSilences.get(entry.id);
+    const carried = options.carriedBacklogSources.get(entry.id);
+    const outsideTurnBatch =
+      entry.kind === "user_msg" &&
+      options.batchUserEntryIds !== null &&
+      !options.batchUserEntryIds.has(entry.id);
+    hasOutsideTurnBatch ||= outsideTurnBatch;
+    hasCarriedBacklogSources ||= carried !== undefined;
     const sender =
       entry.sender_entity_id === null || entry.sender_entity_id === undefined
         ? undefined
@@ -519,7 +534,9 @@ function buildExtractorPrompt(
       kind: entry.kind,
       sender_entity_id: entry.sender_entity_id ?? undefined,
       sender_display_name: sender?.display_name,
-      content: entry.content,
+      // An observe's stored reason is private reasoning with no framing in this prompt,
+      // so its line carries structure only.
+      content: entry.kind === "agent_observed" ? undefined : entry.content,
       ...frameAnomalyAnnotationFields(entry.frame_anomalies),
       conversation: entry.conversation,
       audience:
@@ -542,6 +559,8 @@ function buildExtractorPrompt(
               message_ids: chosenSilence.messageIds,
               your_private_reasoning_never_sent: chosenSilence.rationale,
             },
+      carried_user_entry_ids: carried?.map((source) => source.id),
+      outside_turn_batch: outsideTurnBatch ? true : undefined,
     });
   });
   const perceptionLines = perceptionContextEntries.flatMap((entry) => {
@@ -605,6 +624,16 @@ function buildExtractorPrompt(
           'Keep that reasoning out of the sender\'s facts: it is your judgment about whether to reply, not something the sender said, did, or is. A reason such as "no new material in it" must not become a judgment about the sender, and it is never evidence for relational_slot_updates.',
           "Choosing not to reply is your own action. Whether the message and that choice warrant an episode stays your judgment.",
         ]),
+    ...(hasCarriedBacklogSources
+      ? [
+          "A closing record's carried_user_entry_ids link to incoming messages in its batch recovered from outside this window. Cite the messages you use in source_stream_ids and read agent_observed as an observation without a reply.",
+        ]
+      : []),
+    ...(hasOutsideTurnBatch
+      ? [
+          "An outside_turn_batch mark means this message was outside every recorded turn batch covered by this pass and this pass cannot tell whether or how you answered it, so say nothing about its answer status.",
+        ]
+      : []),
     "Narrative should be 2-5 concise sentences.",
     "Calibrate significance as lasting importance, separate from confidence. Use the full range and interpolate between these anchors:",
     "- about 0.2: routine lookup or minor exchange;",
@@ -1363,7 +1392,11 @@ export class EpisodicExtractor {
         audience: resolved.entityId,
       };
     };
-    const activeContextEntries = filterActiveStreamEntries(contextEntries.map(normalizeAudience));
+    const activeWindowEntries = filterActiveStreamEntries(
+      contextEntries.map((entry) =>
+        entry.kind === "agent_observed" ? entry : normalizeAudience(entry),
+      ),
+    );
     const windowUserEntryIds = new Set<string>(
       contextEntries.flatMap((entry) => (entry.kind === "user_msg" ? [entry.id] : [])),
     );
@@ -1373,10 +1406,38 @@ export class EpisodicExtractor {
     const suppressedUserEntryIds = new Set<string>();
     const chosenSilenceByUserEntryId = new Map<string, ChosenSilence>();
     const carriedUserEntryIds = new Set<string>();
+    const missingBacklogSources = new Map<StreamEntryId, StreamEntryId[]>();
+    const repliedOrObservedUserEntryIds = new Set<string>();
+    const batchUserEntryIds = new Set<string>();
+    let hasBatchStamp = false;
 
-    for (const entry of activeContextEntries) {
+    for (const entry of activeWindowEntries) {
+      const stamp = entry.response_to;
+      if (
+        (entry.kind === "agent_msg" || entry.kind === "agent_observed") &&
+        stamp?.kind === "stream_backlog" &&
+        stamp.source_entry_ids.length > 0
+      ) {
+        hasBatchStamp = true;
+        const missingIds: StreamEntryId[] = [];
+        for (const id of stamp.source_entry_ids) {
+          batchUserEntryIds.add(id);
+          repliedOrObservedUserEntryIds.add(id);
+          if (!windowUserEntryIds.has(id)) {
+            carriedUserEntryIds.add(id);
+            missingIds.push(id);
+          }
+        }
+        if (missingIds.length > 0) missingBacklogSources.set(entry.id, missingIds);
+        continue;
+      }
+
+      const suppression = suppressionSources(entry);
+      if (suppression === null) continue;
+      const { userEntryIds } = suppression;
+      hasBatchStamp ||= suppression.hasBatchStamp;
+      for (const id of userEntryIds) batchUserEntryIds.add(id);
       const rationale = chosenSilenceRationale(entry);
-      const userEntryIds = suppressedUserEntryIdsFromMarker(entry);
       if (rationale === null) {
         for (const userEntryId of userEntryIds) {
           suppressedUserEntryIds.add(userEntryId);
@@ -1395,11 +1456,11 @@ export class EpisodicExtractor {
       }
     }
 
-    // The watermark can already cover every message named by a new chosen silence.
-    // Recover those source lines only for this extraction pass.
+    // A closing record can name messages already covered by the watermark.
+    // Recover their source lines only for this extraction pass.
+    const carriedEntries: StreamEntry[] = [];
     if (carriedUserEntryIds.size > 0) {
       const { dataDir, entryIndex, entityRepository } = this.options;
-      const carriedEntries: StreamEntry[] = [];
       if (entryIndex !== undefined) {
         const records = [...entryIndex.lookupMany([...carriedUserEntryIds]).values()]
           .filter((record) => record.active && record.session_id === session)
@@ -1416,7 +1477,7 @@ export class EpisodicExtractor {
             entry.id === record.entry_id &&
             entry.session_id === session
           ) {
-            carriedEntries.push(entityRepository.resolveReferences(entry));
+            carriedEntries.push(normalizeAudience(entityRepository.resolveReferences(entry)));
           }
         }
       } else {
@@ -1427,22 +1488,50 @@ export class EpisodicExtractor {
             entry.session_id === session &&
             carriedUserEntryIds.has(entry.id)
           ) {
-            carriedEntries.push(entry);
+            carriedEntries.push(normalizeAudience(entry));
           }
         }
       }
-      activeContextEntries.unshift(...carriedEntries.map(normalizeAudience));
     }
 
+    const carriedById = new Map(carriedEntries.map((entry) => [entry.id, entry]));
+    const carriedBacklogSources = new Map<StreamEntryId, StreamEntry[]>();
+    for (const [terminalId, ids] of missingBacklogSources) {
+      const sources = [...new Set(ids)].flatMap((id) => carriedById.get(id) ?? []);
+      if (sources.length > 0) carriedBacklogSources.set(terminalId, sources);
+    }
+
+    const extractionWindow = activeWindowEntries.flatMap((entry) =>
+      entry.kind !== "agent_observed"
+        ? [entry]
+        : carriedBacklogSources.has(entry.id)
+          ? [normalizeAudience(entry)]
+          : [],
+    );
+    const activeContextEntries = [...carriedEntries, ...extractionWindow];
+    if (
+      carriedBacklogSources.size > 0 &&
+      activeContextEntries.every((entry) => entry.entry_index !== undefined)
+    ) {
+      activeContextEntries.sort((left, right) => left.entry_index! - right.entry_index!);
+    }
+    const streamOrder = streamOrderComparator(
+      new Map(activeContextEntries.map((entry, index) => [entry.id, index])),
+    );
     const activeContextById = new Map(activeContextEntries.map((entry) => [entry.id, entry]));
-    const extractableStreamEntries = activeContextEntries
-      .filter(isEpisodicSourceEntry)
-      .filter(
-        (entry) =>
+    const extractableStreamEntries = [
+      ...carriedEntries.filter((entry) => chosenSilenceByUserEntryId.has(entry.id)),
+      ...extractionWindow.filter((entry) => {
+        if (entry.kind === "agent_observed") return true;
+        if (!isEpisodicSourceEntry(entry)) return false;
+        return (
           entry.kind !== "user_msg" ||
           !suppressedUserEntryIds.has(entry.id) ||
-          chosenSilenceByUserEntryId.has(entry.id),
-      );
+          chosenSilenceByUserEntryId.has(entry.id) ||
+          repliedOrObservedUserEntryIds.has(entry.id)
+        );
+      }),
+    ];
 
     if (extractableStreamEntries.length === 0) {
       return {
@@ -1455,11 +1544,17 @@ export class EpisodicExtractor {
     let inserted = 0;
     let updated = 0;
     let skipped = 0;
-    const chunks = chunkEntries(extractableStreamEntries, this.chunkTokenLimit);
+    const chunks = chunkEntries(
+      extractableStreamEntries,
+      this.chunkTokenLimit,
+      carriedBacklogSources,
+    );
     const selfEntity = this.options.entityRepository.getSelf();
 
-    for (const chunk of chunks) {
-      const chunkById = new Map(chunk.map((entry) => [entry.id, entry]));
+    for (const entries of chunks) {
+      const chunkById = new Map(entries.map((entry) => [entry.id, entry]));
+      const chunk =
+        carriedBacklogSources.size === 0 ? entries : [...chunkById.values()].sort(streamOrder);
       const taskEventContexts = taskEventContextsForChunk(chunk, activeContextById);
       const chosenSilences = chosenSilenceContextsForChunk(chunk, chosenSilenceByUserEntryId);
       const protectedSourceEntryIds = this.salienceGateEnabled
@@ -1504,6 +1599,8 @@ export class EpisodicExtractor {
                       protectedSourceEntryIds,
                       taskEventContexts,
                       chosenSilences,
+                      batchUserEntryIds: hasBatchStamp ? batchUserEntryIds : null,
+                      carriedBacklogSources,
                     },
                   ),
                 },

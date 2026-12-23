@@ -14,6 +14,8 @@ import {
   StreamWatermarkRepository,
   StreamWriter,
   streamWatermarkMigrations,
+  type StreamBacklogResponseTo,
+  type StreamEntry,
 } from "../../stream/index.js";
 import type { TurnTracer } from "../../tracing/tracer.js";
 import { LanceDbStore } from "../../storage/lancedb/index.js";
@@ -2953,6 +2955,254 @@ describe("episodic extractor", () => {
     expect(llm.requests).toHaveLength(0);
   });
 
+  function extractorFor(
+    harness: Awaited<ReturnType<typeof createRelationalExtractorHarness>>,
+    llm: FakeLLMClient,
+  ) {
+    return new EpisodicExtractor({
+      dataDir: harness.tempDir,
+      episodicRepository: harness.repo,
+      embeddingClient: new TitleEmbeddingClient(),
+      llmClient: llm,
+      model: "claude-haiku",
+      entityRepository: harness.entityRepository,
+      relationalSlotRepository: harness.relationalSlotRepository,
+      clock: harness.clock,
+    });
+  }
+
+  function promptOf(llm: FakeLLMClient): string {
+    return String(llm.requests[0]?.messages[0]?.content ?? "");
+  }
+
+  function chunkLineFor(prompt: string, entryId: string): Record<string, unknown> {
+    const lines = prompt
+      .split("\n")
+      .filter((candidate) => candidate.startsWith(`{"id":"${entryId}"`));
+
+    expect(lines).toHaveLength(1);
+    return JSON.parse(lines[0]!) as Record<string, unknown>;
+  }
+
+  function backlogStamp(...sources: StreamEntry[]): StreamBacklogResponseTo {
+    const last = sources.at(-1)!;
+    return {
+      kind: "stream_backlog",
+      from_cursor_exclusive: null,
+      through_cursor_inclusive: { ts: last.timestamp, entryId: last.id },
+      source_entry_ids: sources.map((source) => source.id),
+      count: sources.length,
+    };
+  }
+
+  it("preserves the prompt byte-for-byte with no stamp or with a fully covered batch", async () => {
+    const harness = await createRelationalExtractorHarness();
+    const user = await harness.writer.append({ kind: "user_msg", content: "Kiedy odbiór?" });
+    harness.clock.advance(1);
+    const reply = { kind: "agent_msg", content: "W piątek." } as const;
+    const unstamped = await harness.writer.append(reply);
+    const stamped = await harness.writer.append({ ...reply, response_to: backlogStamp(user) });
+    const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+    const stampedLlm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+
+    await extractorFor(harness, llm).extractFromStream({ entryIds: [user.id, unstamped.id] });
+    await extractorFor(harness, stampedLlm).extractFromStream({ entryIds: [user.id, stamped.id] });
+
+    const prompt = promptOf(llm);
+    const defaultUserId = harness.entityRepository.resolve("user", {
+      kind: "person",
+      provenance: "config_default_user",
+    });
+    expect(
+      prompt
+        .replace(user.id, "se_fixture_user")
+        .replace(unstamped.id, "se_fixture_reply")
+        .replace(defaultUserId, "ent_fixture_user"),
+    ).toMatchInlineSnapshot(`
+        "You extract episodic memories from a stream chunk.
+        Emit your result by calling the EmitEpisodeCandidates tool exactly once.
+        source_stream_ids MUST only reference ids present in the chunk.
+        Perception context is advisory only; NEVER include perception context entries in source_stream_ids.
+        Salience gate: emitting an empty episodes array is valid, expected, and preferred when the chunk has no durable informational value.
+        Form an episode only when at least one source turn contains at least one of:
+        - a decision;
+        - an outcome, error, or incident;
+        - a novel durable fact, such as a config value, system behavior, or access constraint;
+        - a stated preference or correction;
+        - an identity or relationship fact about a person;
+        - an explicit request to remember the content.
+        Form no episode for pure command echoes or directory listings; greetings or smalltalk with no informational delta; offers, intentions, or plans with no reported result; or restatements of already-covered episodic content that add no new durable information.
+        Do not emit an episode merely to summarize a non-salient exchange.
+        Narrative should be 2-5 concise sentences.
+        Calibrate significance as lasting importance, separate from confidence. Use the full range and interpolate between these anchors:
+        - about 0.2: routine lookup or minor exchange;
+        - about 0.4: useful durable fact or small decision;
+        - about 0.6: notable decision or change, or a per-person preference;
+        - about 0.8: incident, outage, or major decision with lasting consequences;
+        - about 0.95: critical incident or foundational commitment.
+        Messages with kind agent_msg are your own; write your own actions, statements, and decisions in first person; refer to every other sender by name or stable handle.
+        First-person references inside another participant's message refer to that participant. When retelling what they said about themselves, name that participant and preserve who did or experienced what.
+        Self-referential memory voice: when a prompt-visible structure identifies content as self-owned, I write self-referential content -- what I did, decided, believe, wonder, or commit to -- in the first person, in the same language as the memory, using that language's natural grammar. In pro-drop languages, first person may be carried by verb conjugation; I do not force a pronoun token or use any language-specific pronoun list. I refer to every other participant by their canonical name or stable handle; I do not use deictic participant placeholders for other people. For joint actions involving me and others, I name the others explicitly rather than collapsing the memory into a first-person-plural group reference; this keeps the memory stable when recalled for a different audience. I keep statements about the world, or about what other agents did or said, in their natural third-person form. Apply this to the narrative body. Keep the title topic-neutral and scannable rather than first-person narration.
+        I write every part of the memory I emit -- title and narrative alike, including third-person world facts -- in the language of the raw source evidence. I never translate a memory into another language, and when the sources share one language I stay in it throughout.
+        For each user_msg with sender_display_name, attribute that message to the exact display name (for example, ‘Name asked …’), never to a generic user.
+        Any complete source line containing an OUTCOME fp= or decision= token, or beginning with ticket=<X> action=<Y> or action=teams_card, is an opaque dedup record. Copy that complete line verbatim into the episode narrative; never paraphrase, translate, normalize, or omit it.
+        When a source contains multiple substantive threads, the episode narrative should cover each substantive thread, not only the headline topic. Details that merely elaborate one core thread are not separate threads.
+        A thread is substantive when the user introduces a specific name, place, observation, callback, or concrete detail; trivial filler does not count.
+        The narrative may be slightly longer when needed for multi-thread coverage, but prioritize coverage over length.
+        For each episode, emit emotional_arc directly from the episode text and user signals. Use null only when there is no meaningful affective signal.
+        Also emit relational_slot_updates for user-asserted relational attributes whose subject_entity_id is either an entity_id from the supplied relational slot subject manifest or the reserved @current_sender sentinel.
+        When the user asserts a relational attribute about the current message sender / self, set subject_entity_id to @current_sender. Do not emit pronoun text or translated self-reference words.
+        Use relational_slot_updates only for direct user assertions, not assistant statements, guesses, corrections, denials, or uncertainty.
+        If an assistant introduced a person name and a later user merely reuses that name, do not emit a relational_slot_update for the name. Bare adoption is not explicit confirmation.
+        Stream entry audience fields are audience routing labels, not evidence that the user self-declared the label as their name.
+        Explicit confirmation can support a relational_slot_update, for example "her name is Marta", "yes, Marta", or "Marta is the tutor".
+        For every relational_slot_update, emit confirmation_kind as "direct" for an ordinary user assertion or "explicit" when the user is explicitly confirming a previously uncertain, assistant-seeded, or contested value.
+        relational_slot_updates.source_stream_entry_ids MUST reference user_msg ids present in the chunk.
+        Use compact slot_key dot paths such as "partner.name", "partner.role", or "dog.name".
+        Chunk:
+        {"id":"se_fixture_user","timestamp":1000,"kind":"user_msg","content":"Kiedy odbiór?"}
+        {"id":"se_fixture_reply","timestamp":1001,"kind":"agent_msg","content":"W piątek."}
+        <relational_slot_subjects>
+        {"entity_id":"ent_fixture_user","label":"(config default user) user","source":"default_user","routing_label":"user"}
+        </relational_slot_subjects>"
+      `);
+    expect(promptOf(stampedLlm).replace(stamped.id, unstamped.id)).toBe(prompt);
+  });
+
+  it("marks only the incoming message outside every batch in the window", async () => {
+    const harness = await createRelationalExtractorHarness();
+    const [replied, observed, silenced, gated, outside] = await harness.writer.appendMany([
+      { kind: "user_msg", content: "Kiedy odbiór?" },
+      { kind: "user_msg", content: "Mam nowy adres." },
+      { kind: "user_msg", content: "Przesyłam ten sam link." },
+      { kind: "user_msg", content: "Wiadomość zatrzymana przez bramkę." },
+      { kind: "user_msg", content: "Czy trzeba zadzwonić?" },
+    ]);
+    const reply = await harness.writer.append({
+      kind: "agent_msg",
+      content: "W piątek.",
+      response_to: backlogStamp(replied!),
+    });
+    await harness.writer.appendMany([
+      {
+        kind: "agent_observed",
+        content: { reason: "Recorded." },
+        response_to: backlogStamp(observed!),
+      },
+      {
+        kind: "agent_suppressed",
+        content: { user_entry_ids: [silenced!.id], decision_rationale: "Znam już ten link." },
+      },
+      {
+        kind: "agent_suppressed",
+        content: { user_entry_ids: [gated!.id], reason: "generation_gate" },
+      },
+    ]);
+    const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+
+    await extractorFor(harness, llm).extractFromStream();
+
+    const prompt = promptOf(llm);
+    for (const entry of [replied!, reply, observed!, silenced!]) {
+      expect(chunkLineFor(prompt, entry.id)).not.toHaveProperty("outside_turn_batch");
+    }
+    expect(chunkLineFor(prompt, outside!.id)).toHaveProperty("outside_turn_batch", true);
+    expect(prompt).not.toContain(gated!.id);
+    expect(prompt.match(/"outside_turn_batch":true/g)).toHaveLength(1);
+    expect(prompt.split("\n").filter((line) => line.startsWith("An outside_turn_batch"))).toEqual([
+      "An outside_turn_batch mark means this message was outside every recorded turn batch covered by this pass and this pass cannot tell whether or how you answered it, so say nothing about its answer status.",
+    ]);
+  });
+
+  it.each(["agent_msg", "agent_observed"] as const)(
+    "keeps carried sources and their %s together across a chunk boundary",
+    async (kind) => {
+      const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+      const harness = await createOfflineTestHarness({ llmClient: llm });
+      cleanup.push(harness.cleanup);
+      const { streamWriter, episodicRepository: repo, db, clock } = harness;
+      const { entryIndex } = harness.createContext();
+      const first = await streamWriter.append({ kind: "user_msg", content: "Czy odbiór jutro?" });
+      const second = await streamWriter.append({ kind: "user_msg", content: "W porcie?" });
+      const outside = await streamWriter.append({ kind: "user_msg", content: "Mam nowy adres." });
+      const responseTo = backlogStamp(first, second);
+      const terminal = await streamWriter.append({
+        kind,
+        content: kind === "agent_msg" ? "Tak, o dziesiątej." : { reason: "Recorded." },
+        response_to: responseTo,
+      });
+      const sourceIds = [first.id, second.id, terminal.id];
+      llm.pushResponse(
+        createEpisodeToolResponse([
+          {
+            title: "Odbiór w porcie",
+            narrative: "Dostałem pytania o termin odbioru w porcie.",
+            source_stream_ids: sourceIds,
+            participants: [],
+            tags: [],
+            confidence: 0.9,
+            significance: 0.4,
+          },
+        ]),
+      );
+      const watermarkRepository = new StreamWatermarkRepository({ db, clock });
+      const processName = "episodic-extractor";
+      watermarkRepository.set(processName, DEFAULT_SESSION_ID, {
+        lastTs: second.timestamp,
+        lastEntryId: second.id,
+      });
+      const coordinator = new StreamIngestionCoordinator({
+        extractor: new EpisodicExtractor({
+          dataDir: harness.tempDir,
+          episodicRepository: repo,
+          embeddingClient: harness.embeddingClient,
+          llmClient: llm,
+          model: "claude-haiku",
+          entityRepository: harness.entityRepository,
+          entryIndex,
+          chunkTokenLimit: 1,
+        }),
+        entryIndex,
+        watermarkRepository,
+        dataDir: harness.tempDir,
+      });
+      const terminalCursor = { ts: terminal.timestamp, entryId: terminal.id };
+
+      await expect(
+        coordinator.ingest(DEFAULT_SESSION_ID, {
+          answeredWindow: { responseTo, terminalCursor },
+        }),
+      ).resolves.toMatchObject({
+        ran: true,
+        processedEntries: 2,
+        extractionResult: { inserted: 1 },
+      });
+
+      expect(llm.requests).toHaveLength(2);
+      expect(chunkLineFor(promptOf(llm), outside.id)).toHaveProperty("outside_turn_batch", true);
+      const answerPrompt = String(llm.requests[1]!.messages[0]!.content);
+      expect(answerPrompt.match(/^\{"id":"[^"]+"/gm)).toEqual(
+        sourceIds.map((id) => `{"id":"${id}"`),
+      );
+      expect(chunkLineFor(answerPrompt, terminal.id)).toMatchObject({
+        kind,
+        carried_user_entry_ids: [first.id, second.id],
+      });
+      if (kind === "agent_observed") {
+        expect(chunkLineFor(answerPrompt, terminal.id)).not.toHaveProperty("content");
+        expect(answerPrompt).not.toContain("Recorded.");
+      }
+      expect(answerPrompt).not.toContain("outside_turn_batch");
+      expect(await repo.findBySourceStreamIds(sourceIds)).toMatchObject({
+        source_stream_ids: sourceIds,
+      });
+      expect(watermarkRepository.get(processName, DEFAULT_SESSION_ID)).toMatchObject({
+        lastTs: terminalCursor.ts,
+        lastEntryId: terminalCursor.entryId,
+      });
+    },
+  );
+
   describe("a turn that ended in a silence the entity chose", () => {
     const rationale = "Nie ma w tym nic nowego, więc nie odpowiadam.";
     const guidance = [
@@ -2960,35 +3210,6 @@ describe("episodic extractor", () => {
       "your_private_reasoning_never_sent is your own private reasoning for that choice and was never sent to anyone. Do not quote it or carry its phrases over unchanged, and do not turn it into a claim that you said something to the sender. The narrative may give that reason in your own words; whenever it does, it states plainly that the reason was your private reasoning and was never sent or said to anyone. Everything the narrative takes from that reasoning stays inside that framing, as what you reasoned at the time, including anything it says you read, checked, or did; nothing from it is stated as an event or a fact on its own, because it is your account at that moment and not a verified record.",
       "Keep that reasoning out of the sender's facts: it is your judgment about whether to reply, not something the sender said, did, or is.",
     ];
-
-    function extractorFor(
-      harness: Awaited<ReturnType<typeof createRelationalExtractorHarness>>,
-      llm: FakeLLMClient,
-    ) {
-      return new EpisodicExtractor({
-        dataDir: harness.tempDir,
-        episodicRepository: harness.repo,
-        embeddingClient: new TitleEmbeddingClient(),
-        llmClient: llm,
-        model: "claude-haiku",
-        entityRepository: harness.entityRepository,
-        relationalSlotRepository: harness.relationalSlotRepository,
-        clock: harness.clock,
-      });
-    }
-
-    function promptOf(llm: FakeLLMClient): string {
-      return String(llm.requests[0]?.messages[0]?.content ?? "");
-    }
-
-    function chunkLineFor(prompt: string, entryId: string): Record<string, unknown> {
-      const lines = prompt
-        .split("\n")
-        .filter((candidate) => candidate.startsWith(`{"id":"${entryId}"`));
-
-      expect(lines).toHaveLength(1);
-      return JSON.parse(lines[0]!) as Record<string, unknown>;
-    }
 
     it("extracts the message and gives the model the stored reason as private reasoning", async () => {
       const harness = await createRelationalExtractorHarness();
