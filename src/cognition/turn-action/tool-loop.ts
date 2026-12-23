@@ -330,6 +330,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
   const isToolAvailable = (name: string): boolean =>
     allowedToolNames.has(name) && !unavailableToolNames.has(name);
   const terminalToolNames = new Set(options.terminalToolNames?.filter(isToolAvailable));
+  const hasCallableTerminalTool = terminalToolNames.size > 0;
   const toolCallsMade: ToolLoopCallRecord[] = [];
   const toolReminderDiscardedTexts: string[] = [];
   let iterations = 0;
@@ -391,8 +392,9 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         toolsEnabled && !toolRoundsExhausted ? autonomousToolRoundDeadline : autonomousLoopDeadline;
     }
 
+    const iteration = iterations + 1;
     const canRunTools = toolsEnabled && !toolRoundsExhausted;
-    const terminalOnly = toolRoundsExhausted && terminalToolNames.size > 0;
+    const terminalOnly = toolRoundsExhausted && hasCallableTerminalTool;
     if (terminalOnly) {
       const notice = { type: "text", text: TERMINAL_ONLY_NOTICE } as const;
       const lastResult = toolExchanges.at(-1);
@@ -408,7 +410,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
     }
 
     const callTrace = {
-      iteration: iterations + 1,
+      iteration,
       ...(terminalOnly ? { terminalOnly: true } : {}),
     };
     if (traceEnabled && options.turnId !== undefined) {
@@ -467,7 +469,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
           }),
       budget: options.budget,
     } satisfies LLMConverseOptions;
-    options.onRequestPrepared?.(converseOptions, iterations + 1);
+    options.onRequestPrepared?.(converseOptions, iteration);
     let response: LLMConverseResult;
 
     try {
@@ -546,7 +548,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
       return finish(responseText, toolRoundsExhausted ? "max_iterations" : "text");
     }
 
-    const toolResultBlocks: Array<Extract<LLMContentBlock, { type: "tool_result" }>> = [];
+    const toolResultBlocks: LLMContentBlock[] = [];
     const callsWithinCap = toolUseBlocks.slice(0, maxToolCallsPerIteration).length;
 
     for (const [index, block] of toolUseBlocks.entries()) {
@@ -627,7 +629,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
       if (options.toolResultObserver !== undefined) {
         observeToolResult(options.toolResultObserver, {
           ordinal: toolCallsMade.length,
-          iteration: iterations + 1,
+          iteration,
           batchPosition: toolResultBlocks.length,
           callId: result.callId,
           toolName: result.toolName,
@@ -651,6 +653,14 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
       }
     }
 
+    const roundsLeft = maxIterations - iteration;
+    if (canRunTools && hasCallableTerminalTool && Number.isFinite(roundsLeft) && roundsLeft > 0) {
+      toolResultBlocks.push({
+        type: "text",
+        text: `Tool round ${iteration} of ${maxIterations} is complete, leaving up to ${roundsLeft} more ${roundsLeft === 1 ? "round" : "rounds"}.`,
+      });
+    }
+
     const exchange: LLMContentBlockMessage[] = [
       { role: "assistant", content: terminalOnly ? toolUseBlocks : [...response.messageBlocks] },
       { role: "user", content: toolResultBlocks },
@@ -661,7 +671,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
     }
 
     messages.push(...(response.toolReminderMessages ?? []), ...exchange);
-    iterations += 1;
+    iterations = iteration;
     toolRoundsExhausted = iterations >= maxIterations;
   }
 }

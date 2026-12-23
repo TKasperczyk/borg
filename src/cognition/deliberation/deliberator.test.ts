@@ -825,6 +825,10 @@ function readToolCallResponse(callId: string, note: string) {
 
 const CARRIED_CALLS_LINE =
   "The tool calls and results between that message and this note are mine, made earlier in this same turn; each result shows what its call did.";
+const FIRST_ROUND_COUNTER = {
+  type: "text",
+  text: "Tool round 1 of 5 is complete, leaving up to 4 more rounds.",
+};
 
 // The fake client keeps each request's options by reference, and the tool loop keeps appending
 // to the messages array it sent, so a stored request can show messages it never carried. This
@@ -840,7 +844,7 @@ function recordSentMessages() {
   return { sent, respond };
 }
 
-// The same exchange as a later attempt receives it: the call and its result, no thinking.
+// The exchange as a later attempt receives it, with the tool result and round counter.
 function carriedReadExchange(callId: string, note: string) {
   return [
     {
@@ -855,6 +859,7 @@ function carriedReadExchange(callId: string, note: string) {
           tool_use_id: callId,
           content: JSON.stringify({ text: `contents of ${note}` }),
         },
+        FIRST_ROUND_COUNTER,
       ],
     },
   ];
@@ -2079,7 +2084,7 @@ describe("deliberator", () => {
     );
   });
 
-  it("closes after exhausting tool rounds and carries the last exchange into guard regeneration", async () => {
+  it("closes after exhausting tool rounds and carries their notices into guard regeneration", async () => {
     const { sent, respond } = recordSentMessages();
     const tracer = new CapturingTracer();
     const rounds = Array.from({ length: 5 }, (_, index) =>
@@ -2115,6 +2120,7 @@ describe("deliberator", () => {
     expect(tracer.events.filter((entry) => entry.event === "finalizer.completed")).toMatchObject([
       { data: { decision: "answer", attempt: "initial" } },
     ]);
+    expect(sent[1]?.at(-1)?.content.at(-1)).toEqual(FIRST_ROUND_COUNTER);
     const closingRequest = sent.at(-1)!;
     expect(requestLastMessageText(closingRequest)).toContain(
       "The tool rounds for this step are used up.",
@@ -2168,7 +2174,10 @@ describe("deliberator", () => {
       firstAttemptLastRequest
         .slice(originalMessages.length)
         .map((message) => message.content.map((block) => block.type)),
-    ).toEqual([["thinking", "tool_use"], ["tool_result"]]);
+    ).toEqual([
+      ["thinking", "tool_use"],
+      ["tool_result", "text"],
+    ]);
     const retryMessages = sent[2]!;
     expect(retryMessages).toHaveLength(originalMessages.length + 3);
     expect(retryMessages.slice(0, originalMessages.length)).toEqual(originalMessages);

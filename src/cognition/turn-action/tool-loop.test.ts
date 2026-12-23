@@ -40,6 +40,10 @@ import {
 
 const TERMINAL_ONLY_NOTICE =
   "The tool rounds for this step are used up. Only a terminal emission call is accepted in the next response.";
+const FIRST_CONVERSATION_ROUND_COUNTER = {
+  type: "text",
+  text: "Tool round 1 of 5 is complete, leaving up to 4 more rounds.",
+};
 const TERMINAL_DEFERRED_REASON = "terminal_deferred_for_unavailable_sibling";
 const TERMINAL_DEFERRED_MESSAGE =
   "Terminal emission was not accepted because a sibling tool call was unavailable. Handle the tool error, then call exactly one enabled terminal emission tool again.";
@@ -663,27 +667,13 @@ describe("executeToolLoop", () => {
           return { echoed: input.value };
         },
       });
-      const llm = new FakeLLMClient({
-        responses: [
-          [
-            {
-              type: "tool_use",
-              id: "toolu_1",
-              name: toolName,
-              input: { value: "one" },
-            },
-          ],
-          [
-            {
-              type: "tool_use",
-              id: "toolu_2",
-              name: toolName,
-              input: { value: "two" },
-            },
-          ],
-          finalText,
-        ],
-      });
+      const calls = ["one", "two"].map((value, index) => ({
+        type: "tool_use" as const,
+        id: `toolu_${index + 1}`,
+        name: toolName,
+        input: { value },
+      }));
+      const llm = new FakeLLMClient({ responses: [...calls.map((call) => [call]), finalText] });
 
       const result = await executeToolLoop({
         llmClient: llm,
@@ -704,12 +694,25 @@ describe("executeToolLoop", () => {
         iterations: 2,
         stopReason: "max_iterations",
       });
-      expect(llm.converseRequests[2]?.tools).toEqual(llm.converseRequests[0]?.tools);
-      expect(llm.converseRequests[2]?.tool_choice).toEqual({ type: "none" });
-      expect(llm.converseRequests[2]?.messages.at(-1)?.content).not.toContainEqual({
-        type: "text",
-        text: TERMINAL_ONLY_NOTICE,
-      });
+      const finalRequest = llm.converseRequests.at(-1);
+      expect(finalRequest?.tools).toEqual(llm.converseRequests[0]?.tools);
+      expect(finalRequest?.tool_choice).toEqual({ type: "none" });
+      expect(
+        finalRequest?.messages
+          .slice(1)
+          .filter((message) => message.role === "user")
+          .map((message) => message.content),
+      ).toEqual(
+        calls.map((call) => [
+          {
+            type: "tool_result",
+            tool_use_id: call.id,
+            ...(advertised
+              ? { content: `tool ${toolName} not available in this context`, is_error: true }
+              : { content: JSON.stringify({ echoed: call.input.value }) }),
+          },
+        ]),
+      );
     },
   );
 
@@ -1258,6 +1261,7 @@ describe("executeToolLoop", () => {
           content: `tool ${blockedTerminal.name} not available in this context`,
           is_error: true,
         },
+        FIRST_CONVERSATION_ROUND_COUNTER,
       ],
     });
     expect(result.stopReason).toBe("terminal_tool");
@@ -1362,6 +1366,7 @@ describe("executeToolLoop", () => {
           content: `tool ${unavailableOutbound.name} not available in this context`,
           is_error: true,
         },
+        FIRST_CONVERSATION_ROUND_COUNTER,
       ],
     });
     const skippedCalls = new StreamReader({
@@ -1671,15 +1676,18 @@ describe("executeToolLoop", () => {
     }
   });
 
-  it("runs the eighth autonomous tool round and forces the ninth request to finalize", async () => {
+  it.each([
+    { origin: "deliberator", limit: 5 },
+    { origin: "autonomous", limit: 8 },
+  ] as const)("reports each of the $limit tool rounds for $origin", async ({ origin, limit }) => {
     const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
     tempDirs.push(tempDir);
     const clock = new ManualClock(2_000);
     const dispatcher = createDispatcher(tempDir, clock);
     const tool: ToolDefinition = {
-      name: "tool.test.eight-round-boundary",
-      description: "Record one autonomous boundary action.",
-      allowedOrigins: ["autonomous"],
+      name: "tool.test.round-boundary",
+      description: "Record a tool round.",
+      allowedOrigins: [origin],
       writeScope: "write",
       inputSchema: z.object({ round: z.number().int().positive() }).strict(),
       outputSchema: z.object({ round: z.number().int().positive() }).strict(),
@@ -1688,9 +1696,17 @@ describe("executeToolLoop", () => {
       },
     };
     dispatcher.register(tool);
+    const terminalTool = { ...tool, name: "emit" };
+    const emission: LLMToolUseBlock = {
+      type: "tool_use",
+      id: "toolu_emit",
+      name: terminalTool.name,
+      input: {},
+    };
     const llm = new FakeLLMClient({
       responses: [
-        ...Array.from({ length: 8 }, (_, index) => [
+        ...Array.from({ length: limit }, (_, index) => [
+          { type: "thinking" as const, thinking: "", signature: `sig_round_${index + 1}` },
           {
             type: "tool_use" as const,
             id: `toolu_round_${index + 1}`,
@@ -1698,34 +1714,51 @@ describe("executeToolLoop", () => {
             input: { round: index + 1 },
           },
         ]),
-        "finalized after eight rounds",
+        [emission],
       ],
     });
+    const initialMessages = baseMessages();
+    const preparedMessages: LLMConverseOptions["messages"][] = [];
 
     const result = await executeToolLoop({
       llmClient: llm,
       dispatcher,
       sessionId: DEFAULT_SESSION_ID,
       model: "fake",
-      initialMessages: baseMessages(),
-      tools: [tool],
-      origin: "autonomous",
+      initialMessages,
+      tools: [tool, terminalTool],
+      terminalToolNames: [terminalTool.name],
+      origin,
       budget: "test",
       clock,
+      onRequestPrepared: (request) => preparedMessages.push([...request.messages]),
     });
 
     expect(result).toMatchObject({
-      text: "finalized after eight rounds",
-      iterations: 8,
-      stopReason: "max_iterations",
+      iterations: limit,
+      stopReason: "terminal_tool",
+      terminalToolCalls: [emission],
     });
-    expect(result.toolCallsMade).toHaveLength(8);
-    expect(llm.converseRequests).toHaveLength(9);
-    expect(llm.converseRequests.slice(0, 8).every((request) => request.tools !== undefined)).toBe(
-      true,
-    );
-    expect(llm.converseRequests[8]?.tools).toEqual(llm.converseRequests[0]?.tools);
-    expect(llm.converseRequests[8]?.tool_choice).toEqual({ type: "none" });
+    expect(result.toolCallsMade).toHaveLength(limit);
+    expect(llm.converseRequests).toHaveLength(limit + 1);
+    for (const [index, messages] of preparedMessages.slice(1).entries()) {
+      const round = index + 1;
+      const left = limit - round;
+      const notice =
+        left === 0
+          ? TERMINAL_ONLY_NOTICE
+          : `Tool round ${round} of ${limit} is complete, leaving up to ${left} more ${left === 1 ? "round" : "rounds"}.`;
+      expect(messages.at(-1)?.content).toEqual([
+        {
+          type: "tool_result",
+          tool_use_id: `toolu_round_${round}`,
+          content: JSON.stringify({ round }),
+        },
+        { type: "text", text: notice },
+      ]);
+      expect(messages.slice(0, -2)).toEqual(preparedMessages[index]);
+    }
+    expect(preparedMessages[limit]?.slice(initialMessages.length)).toEqual(result.toolExchanges);
   });
 
   it.each(["deliberator", "autonomous"] as const)("caps %s rounds at five", async (origin) => {
@@ -1921,6 +1954,11 @@ describe("executeToolLoop", () => {
       expect(llm.converseRequests[1]?.tools).toBeDefined();
       expect(llm.converseRequests[2]?.tools).toEqual(llm.converseRequests[0]?.tools);
       expect(llm.converseRequests[2]?.tool_choice).toBeUndefined();
+      const roundCounters = [
+        { type: "text", text: "Tool round 1 of 8 is complete, leaving up to 7 more rounds." },
+        { type: "text", text: "Tool round 2 of 8 is complete, leaving up to 6 more rounds." },
+      ];
+      expect(preparedMessages[1]?.at(-1)?.content.at(-1)).toEqual(roundCounters[0]);
       expect(preparedMessages[2]).toEqual([
         ...(preparedMessages[completedRounds - 1] ?? []),
         { role: "assistant", content: toolCall(completedRounds) },
@@ -1932,6 +1970,7 @@ describe("executeToolLoop", () => {
               tool_use_id: `toolu_deadline_${completedRounds}`,
               content: JSON.stringify({ round: completedRounds }),
             },
+            roundCounters[completedRounds - 1],
             { type: "text", text: TERMINAL_ONLY_NOTICE },
           ],
         },
