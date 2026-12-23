@@ -37,6 +37,9 @@ import { serializeJsonValue } from "../../util/json-value.js";
 const DEFAULT_MAX_ITERATIONS = 5;
 const DEFAULT_MAX_TOOL_CALLS_PER_ITERATION = 5;
 const AUTONOMOUS_MAX_ITERATIONS = 8;
+const TOOL_ROUNDS_EXHAUSTED = "tool_rounds_exhausted";
+const TERMINAL_ONLY_NOTICE =
+  "The tool rounds for this step are used up. Only a terminal emission call is accepted in the next response.";
 export const AUTONOMOUS_TOOL_LOOP_WALL_CLOCK_BUDGET_MS =
   2 * DEFAULT_DELIBERATION_PLAN_CALL_TIMEOUT_MS;
 export const AUTONOMOUS_TOOL_LOOP_TOOL_ROUND_BUDGET_MS =
@@ -69,7 +72,11 @@ export type ToolLoopResultObservation = {
   callId: string;
   toolName: string;
   rawArguments: unknown;
-  disposition: "dispatched" | "skipped_unavailable" | "skipped_iteration_cap";
+  disposition:
+    | "dispatched"
+    | "skipped_unavailable"
+    | "skipped_iteration_cap"
+    | "skipped_tool_rounds";
   result: { ok: true; output: unknown } | { ok: false; error: string };
   durationMs: number;
 };
@@ -127,9 +134,9 @@ export type ToolLoopResult = {
   iterations: number;
   toolCallsMade: ToolLoopCallRecord[];
   /**
-   * The completed tool exchanges, in order: each assistant message that called tools
-   * (all its blocks), then the user message carrying their results. The final response
-   * is never among them. Empty when no tool was called.
+   * Each completed exchange pairs an assistant tool-call message with its user
+   * result message. A terminal-only response contributes just its skipped calls
+   * and their error results.
    */
   toolExchanges: LLMContentBlockMessage[];
   terminalToolCalls: LLMToolUseBlock[];
@@ -141,6 +148,18 @@ export type ToolLoopResult = {
    */
   toolReminderDiscardedTexts: string[];
 };
+
+export function resolveToolLoopLimits(
+  options: Pick<ExecuteToolLoopOptions, "origin" | "maxIterations" | "maxToolCallsPerIteration">,
+): { maxIterations: number; maxToolCallsPerIteration: number } {
+  return {
+    maxIterations:
+      options.maxIterations ??
+      (options.origin === "autonomous" ? AUTONOMOUS_MAX_ITERATIONS : DEFAULT_MAX_ITERATIONS),
+    maxToolCallsPerIteration:
+      options.maxToolCallsPerIteration ?? DEFAULT_MAX_TOOL_CALLS_PER_ITERATION,
+  };
+}
 
 function sumOptional(current: number | undefined, next: number | undefined): number | undefined {
   if (current === undefined && next === undefined) {
@@ -199,41 +218,6 @@ function buildToolResultBlock(
     type: "tool_result",
     tool_use_id: result.callId,
     content: result.error,
-    is_error: true,
-  };
-}
-
-function buildDroppedToolResultBlock(
-  block: LLMToolUseBlock,
-  maxToolCallsPerIteration: number,
-): Extract<LLMContentBlock, { type: "tool_result" }> {
-  return {
-    type: "tool_result",
-    tool_use_id: block.id,
-    content: `Skipped because this turn allows at most ${maxToolCallsPerIteration} tool calls per iteration.`,
-    is_error: true,
-  };
-}
-
-function buildUnavailableToolResultBlock(
-  block: LLMToolUseBlock,
-): Extract<LLMContentBlock, { type: "tool_result" }> {
-  return {
-    type: "tool_result",
-    tool_use_id: block.id,
-    content: `tool ${block.name} not available in this context`,
-    is_error: true,
-  };
-}
-
-function buildDeferredTerminalToolResultBlock(
-  block: LLMToolUseBlock,
-): Extract<LLMContentBlock, { type: "tool_result" }> {
-  return {
-    type: "tool_result",
-    tool_use_id: block.id,
-    content:
-      "Terminal emission was not accepted because a sibling tool call was unavailable. Handle the tool error, then call exactly one enabled terminal emission tool again.",
     is_error: true,
   };
 }
@@ -325,11 +309,7 @@ async function dispatchToolUseBlock(
  * passed into this loop plus the dispatcher's origin checks.
  */
 export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<ToolLoopResult> {
-  const maxIterations =
-    options.maxIterations ??
-    (options.origin === "autonomous" ? AUTONOMOUS_MAX_ITERATIONS : DEFAULT_MAX_ITERATIONS);
-  const maxToolCallsPerIteration =
-    options.maxToolCallsPerIteration ?? DEFAULT_MAX_TOOL_CALLS_PER_ITERATION;
+  const { maxIterations, maxToolCallsPerIteration } = resolveToolLoopLimits(options);
   const wallClock = options.clock ?? new SystemClock();
   const loopStartedAt = wallClock.now();
   const autonomousToolRoundDeadline = loopStartedAt + AUTONOMOUS_TOOL_LOOP_TOOL_ROUND_BUDGET_MS;
@@ -341,12 +321,14 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
   const anthropicTools = toAnthropicToolDefinitions(options.tools);
   const allowedToolNames = new Set(options.tools.map((tool) => tool.name));
   const unavailableToolNames = new Set(options.unavailableToolNames ?? []);
-  const terminalToolNames = new Set(options.terminalToolNames ?? []);
+  const isToolAvailable = (name: string): boolean =>
+    allowedToolNames.has(name) && !unavailableToolNames.has(name);
+  const terminalToolNames = new Set(options.terminalToolNames?.filter(isToolAvailable));
   const toolCallsMade: ToolLoopCallRecord[] = [];
   const toolReminderDiscardedTexts: string[] = [];
   let iterations = 0;
-  let toolsEnabled = anthropicTools.length > 0 && options.toolChoice?.type !== "none";
-  let forcedTextOnly = false;
+  const toolsEnabled = anthropicTools.length > 0 && options.toolChoice?.type !== "none";
+  let toolRoundsExhausted = false;
   let lastResponseText = "";
   let usage: ToolLoopUsage = {
     input_tokens: 0,
@@ -370,6 +352,20 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
   const onToolReminderDiscardedText = (text: string): void => {
     toolReminderDiscardedTexts.push(text);
   };
+  const finish = (
+    text: string,
+    stopReason: ToolLoopResult["stopReason"],
+    terminalToolCalls: LLMToolUseBlock[] = [],
+  ): ToolLoopResult => ({
+    text,
+    iterations,
+    toolCallsMade,
+    toolExchanges,
+    terminalToolCalls,
+    stopReason,
+    usage,
+    toolReminderDiscardedTexts,
+  });
 
   while (true) {
     let autonomousRequestDeadline: number | null = null;
@@ -377,35 +373,44 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
     if (options.origin === "autonomous") {
       const nowMs = wallClock.now();
 
-      if (toolsEnabled && nowMs >= autonomousToolRoundDeadline) {
-        toolsEnabled = false;
-        forcedTextOnly = true;
-      }
-
       if (nowMs >= autonomousLoopDeadline) {
-        return {
-          text: lastResponseText,
-          iterations,
-          toolCallsMade,
-          toolExchanges,
-          terminalToolCalls: [],
-          stopReason: "max_iterations",
-          usage,
-          toolReminderDiscardedTexts,
-        };
+        return finish(lastResponseText, "max_iterations");
       }
 
-      autonomousRequestDeadline = toolsEnabled
-        ? autonomousToolRoundDeadline
-        : autonomousLoopDeadline;
+      if (toolsEnabled && nowMs >= autonomousToolRoundDeadline) {
+        toolRoundsExhausted = true;
+      }
+
+      autonomousRequestDeadline =
+        toolsEnabled && !toolRoundsExhausted ? autonomousToolRoundDeadline : autonomousLoopDeadline;
     }
 
+    const canRunTools = toolsEnabled && !toolRoundsExhausted;
+    const terminalOnly = toolRoundsExhausted && terminalToolNames.size > 0;
+    if (terminalOnly) {
+      const notice = { type: "text", text: TERMINAL_ONLY_NOTICE } as const;
+      const lastResult = toolExchanges.at(-1);
+      if (lastResult === undefined) {
+        messages.push({ role: "user", content: [notice] });
+      } else {
+        // This is the latest result, after every thinking block we are replaying.
+        // Store the same message in the exchange that regeneration will carry.
+        const resultWithNotice = { ...lastResult, content: [...lastResult.content, notice] };
+        messages[messages.length - 1] = resultWithNotice;
+        toolExchanges[toolExchanges.length - 1] = resultWithNotice;
+      }
+    }
+
+    const callTrace = {
+      iteration: iterations + 1,
+      ...(terminalOnly ? { terminalOnly: true } : {}),
+    };
     if (traceEnabled && options.turnId !== undefined) {
       options.tracer?.emit("llm_call.started", {
         turnId: options.turnId,
         session_id: options.sessionId,
         label: traceLabel,
-        iteration: iterations + 1,
+        ...callTrace,
         model: options.model,
         promptCharCount: countConversePromptChars(options.systemPrompt, messages),
         toolSchemas: summarizeToolSchemas(anthropicTools),
@@ -429,7 +434,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
       ...(anthropicTools.length > 0
         ? {
             tools: anthropicTools,
-            tool_choice: toolsEnabled ? options.toolChoice : { type: "none" },
+            tool_choice: canRunTools || terminalOnly ? options.toolChoice : { type: "none" },
           }
         : {}),
       max_tokens: options.maxTokens,
@@ -474,7 +479,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         sessionId: options.sessionId,
         label: traceLabel,
         error,
-        extra: { iteration: iterations + 1 },
+        extra: callTrace,
       });
       const autonomousBudgetExpired =
         autonomousRequestDeadline !== null &&
@@ -486,46 +491,32 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
         throw error;
       }
 
-      if (toolsEnabled) {
-        toolsEnabled = false;
-        forcedTextOnly = true;
+      if (canRunTools) {
+        toolRoundsExhausted = true;
         continue;
       }
 
-      return {
-        text: lastResponseText,
-        iterations,
-        toolCallsMade,
-        toolExchanges,
-        terminalToolCalls: [],
-        stopReason: "max_iterations",
-        usage,
-        toolReminderDiscardedTexts,
-      };
+      return finish(lastResponseText, "max_iterations");
     }
     options.onPromptPresented?.();
     usage = aggregateUsage(usage, response);
-    lastResponseText = extractText(response.messageBlocks) || lastResponseText;
+    const responseText = extractText(response.messageBlocks);
+    lastResponseText = responseText || lastResponseText;
 
     const toolUseBlocks = response.messageBlocks.filter(isToolUseBlock);
-    const terminalToolCalls = toolUseBlocks.filter(
-      (block) =>
-        allowedToolNames.has(block.name) &&
-        !unavailableToolNames.has(block.name) &&
-        terminalToolNames.has(block.name),
-    );
-    const unavailableToolCalls = toolUseBlocks.filter(
-      (block) => !allowedToolNames.has(block.name) || unavailableToolNames.has(block.name),
-    );
+    const terminalToolCalls = toolUseBlocks.filter((block) => terminalToolNames.has(block.name));
     const deferTerminalAcceptance =
-      toolsEnabled && terminalToolCalls.length > 0 && unavailableToolCalls.length > 0;
+      terminalToolCalls.length > 0 && toolUseBlocks.some((block) => !isToolAvailable(block.name));
+    const acceptedTerminalCalls =
+      (canRunTools || terminalOnly) && !deferTerminalAcceptance ? terminalToolCalls : [];
 
     if (traceEnabled && options.turnId !== undefined) {
       options.tracer?.emit("llm_call.completed", {
         turnId: options.turnId,
         session_id: options.sessionId,
         label: traceLabel,
-        iteration: iterations + 1,
+        ...callTrace,
+        ...(terminalOnly ? { acceptedTerminalToolCalls: acceptedTerminalCalls.length } : {}),
         responseShape: summarizeResponseShape(response.messageBlocks),
         stopReason: response.stop_reason,
         stopReasonClassification:
@@ -541,290 +532,143 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
       });
     }
 
-    if (toolsEnabled && terminalToolCalls.length > 0 && !deferTerminalAcceptance) {
-      return {
-        text: extractText(response.messageBlocks),
-        iterations,
-        toolCallsMade,
-        toolExchanges,
-        terminalToolCalls,
-        stopReason: "terminal_tool",
-        usage,
-        toolReminderDiscardedTexts,
-      };
+    if (canRunTools && acceptedTerminalCalls.length > 0) {
+      return finish(responseText, "terminal_tool", acceptedTerminalCalls);
     }
 
-    if (!toolsEnabled || toolUseBlocks.length === 0) {
-      return {
-        text: extractText(response.messageBlocks),
-        iterations,
-        toolCallsMade,
-        toolExchanges,
-        terminalToolCalls: [],
-        stopReason: forcedTextOnly ? "max_iterations" : "text",
-        usage,
-        toolReminderDiscardedTexts,
-      };
+    if ((!canRunTools && !terminalOnly) || toolUseBlocks.length === 0) {
+      return finish(responseText, toolRoundsExhausted ? "max_iterations" : "text");
     }
 
-    const runnableBlocks = toolUseBlocks.slice(0, maxToolCallsPerIteration);
-    const droppedBlocks = toolUseBlocks.slice(maxToolCallsPerIteration);
+    const callsToProcess = terminalOnly
+      ? toolUseBlocks.filter((block) => !acceptedTerminalCalls.includes(block))
+      : toolUseBlocks;
     const toolResultBlocks: Array<Extract<LLMContentBlock, { type: "tool_result" }>> = [];
+    const callsWithinCap = toolUseBlocks.slice(0, maxToolCallsPerIteration).length;
 
-    for (const block of runnableBlocks) {
-      if (traceEnabled && options.turnId !== undefined) {
-        options.tracer?.emit("tool_call.started", {
-          turnId: options.turnId,
-          session_id: options.sessionId,
-          callId: block.id,
-          toolName: block.name,
-        });
-      }
-
-      if (!allowedToolNames.has(block.name) || unavailableToolNames.has(block.name)) {
-        const skippedResult = await options.dispatcher.recordSkippedCall({
-          callId: block.id,
-          toolName: block.name,
-          input: block.input,
-          sessionId: options.sessionId,
-          turnId: options.turnId,
-          origin: options.origin,
-          turnOrigin: options.turnOrigin,
-          currentSenderBorgRole: options.currentSenderBorgRole,
-          sessionAudienceRole: options.sessionAudienceRole,
-          provenance: options.provenance,
-          skipReason: "tool_not_available_in_context",
-        });
-        toolCallsMade.push(toCallRecord(block, skippedResult));
-        const toolResultBlock = buildUnavailableToolResultBlock(block);
-        toolResultBlocks.push(toolResultBlock);
-        if (options.toolResultObserver !== undefined) {
-          observeToolResult(options.toolResultObserver, {
-            ordinal: toolCallsMade.length,
-            iteration: iterations + 1,
-            batchPosition: toolResultBlocks.length,
-            callId: skippedResult.callId,
-            toolName: skippedResult.toolName,
-            rawArguments: block.input,
-            disposition: "skipped_unavailable",
-            result: { ok: false, error: String(toolResultBlock.content) },
-            durationMs: skippedResult.durationMs,
-          });
-        }
-        if (traceEnabled && options.turnId !== undefined) {
-          options.tracer?.emit("tool_call.completed", {
-            turnId: options.turnId,
-            session_id: options.sessionId,
-            callId: skippedResult.callId,
-            toolName: skippedResult.toolName,
-            success: skippedResult.ok,
-            ms: skippedResult.durationMs,
-          });
-        }
-        continue;
-      }
-
-      if (deferTerminalAcceptance && terminalToolNames.has(block.name)) {
-        const toolResultBlock = buildDeferredTerminalToolResultBlock(block);
-        const skippedResult = await options.dispatcher.recordSkippedCall({
-          callId: block.id,
-          toolName: block.name,
-          input: block.input,
-          sessionId: options.sessionId,
-          turnId: options.turnId,
-          origin: options.origin,
-          turnOrigin: options.turnOrigin,
-          currentSenderBorgRole: options.currentSenderBorgRole,
-          sessionAudienceRole: options.sessionAudienceRole,
-          provenance: options.provenance,
-          skipReason: "terminal_deferred_for_unavailable_sibling",
-          error: String(toolResultBlock.content),
-        });
-        toolCallsMade.push(toCallRecord(block, skippedResult));
-        toolResultBlocks.push(toolResultBlock);
-        if (options.toolResultObserver !== undefined) {
-          observeToolResult(options.toolResultObserver, {
-            ordinal: toolCallsMade.length,
-            iteration: iterations + 1,
-            batchPosition: toolResultBlocks.length,
-            callId: skippedResult.callId,
-            toolName: skippedResult.toolName,
-            rawArguments: block.input,
-            disposition: "skipped_unavailable",
-            result: { ok: false, error: String(toolResultBlock.content) },
-            durationMs: skippedResult.durationMs,
-          });
-        }
-        if (traceEnabled && options.turnId !== undefined) {
-          options.tracer?.emit("tool_call.completed", {
-            turnId: options.turnId,
-            session_id: options.sessionId,
-            callId: skippedResult.callId,
-            toolName: skippedResult.toolName,
-            success: skippedResult.ok,
-            ms: skippedResult.durationMs,
-          });
-        }
-        continue;
-      }
-
-      const dispatchResult = await dispatchToolUseBlock(
-        options.dispatcher,
-        {
-          sessionId: options.sessionId,
-          origin: options.origin,
-          turnOrigin: options.turnOrigin,
-          turnId: options.turnId,
-          audienceEntityId: options.audienceEntityId,
-          currentSenderBorgRole: options.currentSenderBorgRole,
-          sessionAudienceRole: options.sessionAudienceRole,
-          provenance: options.provenance,
-          onRetrievalDegraded: options.onRetrievalDegraded,
-        },
-        block,
-      );
-      toolCallsMade.push(toCallRecord(block, dispatchResult));
-      toolResultBlocks.push(buildToolResultBlock(dispatchResult));
-      if (options.toolResultObserver !== undefined) {
-        observeToolResult(options.toolResultObserver, {
-          ordinal: toolCallsMade.length,
-          iteration: iterations + 1,
-          batchPosition: toolResultBlocks.length,
-          callId: dispatchResult.callId,
-          toolName: dispatchResult.toolName,
-          rawArguments: block.input,
-          disposition: "dispatched",
-          result: dispatchResult.ok
-            ? { ok: true, output: dispatchResult.output }
-            : { ok: false, error: dispatchResult.error },
-          durationMs: dispatchResult.durationMs,
-        });
-      }
-      if (traceEnabled && options.turnId !== undefined) {
-        options.tracer?.emit("tool_call.completed", {
-          turnId: options.turnId,
-          session_id: options.sessionId,
-          callId: dispatchResult.callId,
-          toolName: dispatchResult.toolName,
-          success: dispatchResult.ok,
-          ms: dispatchResult.durationMs,
-        });
-      }
-    }
-
-    for (const block of droppedBlocks) {
-      const droppedBecauseUnavailable =
-        !allowedToolNames.has(block.name) || unavailableToolNames.has(block.name);
-      if (traceEnabled && options.turnId !== undefined) {
-        options.tracer?.emit("tool_call.started", {
-          turnId: options.turnId,
-          session_id: options.sessionId,
-          callId: block.id,
-          toolName: block.name,
-          skipped: true,
-          reason: droppedBecauseUnavailable
-            ? "tool_not_available_in_context"
-            : "max_tool_calls_per_iteration",
-        });
-      }
-
-      if (droppedBecauseUnavailable) {
-        const skippedResult = await options.dispatcher.recordSkippedCall({
-          callId: block.id,
-          toolName: block.name,
-          input: block.input,
-          sessionId: options.sessionId,
-          origin: options.origin,
-          turnOrigin: options.turnOrigin,
-          currentSenderBorgRole: options.currentSenderBorgRole,
-          sessionAudienceRole: options.sessionAudienceRole,
-          turnId: options.turnId,
-          provenance: options.provenance,
-          skipReason: "tool_not_available_in_context",
-        });
-        toolCallsMade.push(toCallRecord(block, skippedResult));
-        const toolResultBlock = buildUnavailableToolResultBlock(block);
-        toolResultBlocks.push(toolResultBlock);
-        if (options.toolResultObserver !== undefined) {
-          observeToolResult(options.toolResultObserver, {
-            ordinal: toolCallsMade.length,
-            iteration: iterations + 1,
-            batchPosition: toolResultBlocks.length,
-            callId: skippedResult.callId,
-            toolName: skippedResult.toolName,
-            rawArguments: block.input,
-            disposition: "skipped_unavailable",
-            result: { ok: false, error: String(toolResultBlock.content) },
-            durationMs: skippedResult.durationMs,
-          });
-        }
-        if (traceEnabled && options.turnId !== undefined) {
-          options.tracer?.emit("tool_call.completed", {
-            turnId: options.turnId,
-            session_id: options.sessionId,
-            callId: skippedResult.callId,
-            toolName: skippedResult.toolName,
-            success: skippedResult.ok,
-            ms: skippedResult.durationMs,
-          });
-        }
-        continue;
-      }
-
-      const skippedResult = await options.dispatcher.recordSkippedCall({
-        callId: block.id,
-        toolName: block.name,
-        input: block.input,
-        sessionId: options.sessionId,
-        origin: options.origin,
-        turnOrigin: options.turnOrigin,
-        currentSenderBorgRole: options.currentSenderBorgRole,
-        sessionAudienceRole: options.sessionAudienceRole,
-        turnId: options.turnId,
-        provenance: options.provenance,
-        skipReason: "max_tool_calls_per_iteration",
-      });
-      toolCallsMade.push(toCallRecord(block, skippedResult));
-      const toolResultBlock = buildDroppedToolResultBlock(block, maxToolCallsPerIteration);
-      toolResultBlocks.push(toolResultBlock);
-      if (options.toolResultObserver !== undefined) {
-        observeToolResult(options.toolResultObserver, {
-          ordinal: toolCallsMade.length,
-          iteration: iterations + 1,
-          batchPosition: toolResultBlocks.length,
-          callId: skippedResult.callId,
-          toolName: skippedResult.toolName,
-          rawArguments: block.input,
+    for (const [index, block] of callsToProcess.entries()) {
+      const overCallCap = !terminalOnly && index >= callsWithinCap;
+      let skip:
+        | {
+            reason: string;
+            disposition: Exclude<ToolLoopResultObservation["disposition"], "dispatched">;
+            message: string;
+            error?: string;
+          }
+        | undefined;
+      if (deferTerminalAcceptance && terminalToolNames.has(block.name) && !overCallCap) {
+        const message =
+          "Terminal emission was not accepted because a sibling tool call was unavailable. Handle the tool error, then call exactly one enabled terminal emission tool again.";
+        skip = {
+          reason: "terminal_deferred_for_unavailable_sibling",
+          disposition: "skipped_unavailable",
+          message,
+          error: message,
+        };
+      } else if (terminalOnly) {
+        skip = {
+          reason: TOOL_ROUNDS_EXHAUSTED,
+          disposition: "skipped_tool_rounds",
+          message: "Skipped because the tool rounds for this step are used up.",
+        };
+      } else if (!isToolAvailable(block.name)) {
+        skip = {
+          reason: "tool_not_available_in_context",
+          disposition: "skipped_unavailable",
+          message: `tool ${block.name} not available in this context`,
+        };
+      } else if (overCallCap) {
+        skip = {
+          reason: "max_tool_calls_per_iteration",
           disposition: "skipped_iteration_cap",
-          result: { ok: false, error: String(toolResultBlock.content) },
-          durationMs: skippedResult.durationMs,
+          message: `Skipped because this turn allows at most ${maxToolCallsPerIteration} tool calls per iteration.`,
+        };
+      }
+
+      if (traceEnabled && options.turnId !== undefined) {
+        options.tracer?.emit("tool_call.started", {
+          turnId: options.turnId,
+          session_id: options.sessionId,
+          callId: block.id,
+          toolName: block.name,
+          ...(skip !== undefined && (terminalOnly || overCallCap)
+            ? { skipped: true, reason: skip.reason }
+            : {}),
+        });
+      }
+
+      const result =
+        skip === undefined
+          ? await dispatchToolUseBlock(options.dispatcher, options, block)
+          : await options.dispatcher.recordSkippedCall({
+              callId: block.id,
+              toolName: block.name,
+              input: block.input,
+              sessionId: options.sessionId,
+              turnId: options.turnId,
+              origin: options.origin,
+              turnOrigin: options.turnOrigin,
+              audienceEntityId: options.audienceEntityId,
+              currentSenderBorgRole: options.currentSenderBorgRole,
+              sessionAudienceRole: options.sessionAudienceRole,
+              provenance: options.provenance,
+              skipReason: skip.reason,
+              ...(skip.error === undefined ? {} : { error: skip.error }),
+            });
+      toolCallsMade.push(toCallRecord(block, result));
+      toolResultBlocks.push(
+        skip === undefined
+          ? buildToolResultBlock(result)
+          : { type: "tool_result", tool_use_id: block.id, content: skip.message, is_error: true },
+      );
+      if (options.toolResultObserver !== undefined) {
+        observeToolResult(options.toolResultObserver, {
+          ordinal: toolCallsMade.length,
+          iteration: iterations + 1,
+          batchPosition: toolResultBlocks.length,
+          callId: result.callId,
+          toolName: result.toolName,
+          rawArguments: block.input,
+          disposition: skip?.disposition ?? "dispatched",
+          result: result.ok
+            ? { ok: true, output: result.output }
+            : { ok: false, error: skip?.message ?? result.error },
+          durationMs: result.durationMs,
         });
       }
       if (traceEnabled && options.turnId !== undefined) {
         options.tracer?.emit("tool_call.completed", {
           turnId: options.turnId,
           session_id: options.sessionId,
-          callId: skippedResult.callId,
-          toolName: skippedResult.toolName,
-          success: skippedResult.ok,
-          ms: skippedResult.durationMs,
+          callId: result.callId,
+          toolName: result.toolName,
+          success: result.ok,
+          ms: result.durationMs,
         });
       }
     }
 
-    const exchange: LLMContentBlockMessage[] = [
-      { role: "assistant", content: [...response.messageBlocks] },
-      { role: "user", content: toolResultBlocks },
-    ];
-    messages.push(...(response.toolReminderMessages ?? []), ...exchange);
-    toolExchanges.push(...exchange);
+    if (callsToProcess.length > 0) {
+      const exchange: LLMContentBlockMessage[] = [
+        { role: "assistant", content: terminalOnly ? callsToProcess : [...response.messageBlocks] },
+        { role: "user", content: toolResultBlocks },
+      ];
+      toolExchanges.push(...exchange);
+      if (!terminalOnly) {
+        messages.push(...(response.toolReminderMessages ?? []), ...exchange);
+      }
+    }
+
+    if (terminalOnly) {
+      return finish(
+        responseText,
+        acceptedTerminalCalls.length > 0 ? "terminal_tool" : "max_iterations",
+        acceptedTerminalCalls,
+      );
+    }
 
     iterations += 1;
-
-    if (iterations >= maxIterations) {
-      toolsEnabled = false;
-      forcedTextOnly = true;
-    }
+    toolRoundsExhausted = iterations >= maxIterations;
   }
 }
 

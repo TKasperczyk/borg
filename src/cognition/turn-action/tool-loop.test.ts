@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
+import Anthropic from "@anthropic-ai/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -25,6 +26,7 @@ import {
   LLMRefusalError,
   type LLMContentBlockMessage,
   type LLMConverseOptions,
+  type LLMToolUseBlock,
 } from "../../llm/index.js";
 import { attachLlmErrorUsage } from "../../llm/usage.js";
 import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
@@ -34,6 +36,12 @@ import {
   AUTONOMOUS_TOOL_LOOP_WALL_CLOCK_BUDGET_MS,
   executeToolLoop,
 } from "./tool-loop.js";
+
+const TERMINAL_ONLY_NOTICE =
+  "The tool rounds for this step are used up. Only a terminal emission call is accepted in the next response.";
+const TERMINAL_DEFERRED_REASON = "terminal_deferred_for_unavailable_sibling";
+const TERMINAL_DEFERRED_MESSAGE =
+  "Terminal emission was not accepted because a sibling tool call was unavailable. Handle the tool error, then call exactly one enabled terminal emission tool again.";
 
 function createDispatcher(tempDir: string, clock = new ManualClock(1_000)): ToolDispatcher {
   return new ToolDispatcher({
@@ -631,67 +639,277 @@ describe("executeToolLoop", () => {
     });
   });
 
-  it("forces a final text-only call after hitting the iteration cap", async () => {
+  it.each([false, true])(
+    "forces a final text-only call with no callable terminal tool (advertised=%s)",
+    async (advertised) => {
+      const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
+      tempDirs.push(tempDir);
+      const dispatcher = createDispatcher(tempDir);
+      const toolName = "tool.test.loop";
+      const finalText = "forced final answer";
+      dispatcher.register({
+        name: toolName,
+        description: "Loop helper.",
+        allowedOrigins: ["autonomous", "deliberator"],
+        writeScope: "read",
+        inputSchema: z.object({
+          value: z.string().min(1),
+        }),
+        outputSchema: z.object({
+          echoed: z.string().min(1),
+        }),
+        async invoke(input: { value: string }) {
+          return { echoed: input.value };
+        },
+      });
+      const llm = new FakeLLMClient({
+        responses: [
+          [
+            {
+              type: "tool_use",
+              id: "toolu_1",
+              name: toolName,
+              input: { value: "one" },
+            },
+          ],
+          [
+            {
+              type: "tool_use",
+              id: "toolu_2",
+              name: toolName,
+              input: { value: "two" },
+            },
+          ],
+          finalText,
+        ],
+      });
+
+      const result = await executeToolLoop({
+        llmClient: llm,
+        dispatcher,
+        sessionId: DEFAULT_SESSION_ID,
+        model: "fake",
+        systemPrompt: "be concise",
+        initialMessages: baseMessages(),
+        tools: dispatcher.listTools("deliberator"),
+        origin: "deliberator",
+        budget: "test",
+        maxIterations: 2,
+        ...(advertised ? { terminalToolNames: [toolName], unavailableToolNames: [toolName] } : {}),
+      });
+
+      expect(result).toMatchObject({
+        text: finalText,
+        iterations: 2,
+        stopReason: "max_iterations",
+      });
+      expect(llm.converseRequests[2]?.tools).toEqual(llm.converseRequests[0]?.tools);
+      expect(llm.converseRequests[2]?.tool_choice).toEqual({ type: "none" });
+      expect(llm.converseRequests[2]?.messages.at(-1)?.content).not.toContainEqual({
+        type: "text",
+        text: TERMINAL_ONLY_NOTICE,
+      });
+    },
+  );
+
+  it.each([
+    "terminal with a nonterminal sibling",
+    "nonterminal only",
+    "text only",
+    "terminal with an unavailable sibling",
+  ])("handles %s in the one terminal-only request", async (responseKind) => {
     const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
     tempDirs.push(tempDir);
     const dispatcher = createDispatcher(tempDir);
-    dispatcher.register({
-      name: "tool.test.loop",
-      description: "Loop helper.",
-      allowedOrigins: ["autonomous", "deliberator"],
+    const invoke = vi.fn(async () => ({}));
+    const readTool: ToolDefinition = {
+      name: "inspect",
+      description: "Inspect test state.",
+      allowedOrigins: ["deliberator"],
       writeScope: "read",
-      inputSchema: z.object({
-        value: z.string().min(1),
-      }),
-      outputSchema: z.object({
-        echoed: z.string().min(1),
-      }),
-      async invoke(input: { value: string }) {
-        return { echoed: input.value };
-      },
+      inputSchema: z.object({}),
+      outputSchema: z.object({}),
+      invoke,
+    };
+    dispatcher.register(readTool);
+    const terminalTool = { ...readTool, name: "emit" };
+    const thinking = { type: "thinking", thinking: "", signature: "sig-before-exhaustion" };
+    const read: LLMToolUseBlock = {
+      type: "tool_use",
+      id: "toolu_read",
+      name: readTool.name,
+      input: {},
+    };
+    const lateRead = { ...read, id: "toolu_late_read" };
+    const emission = { ...read, id: "toolu_emission", name: terminalTool.name };
+    const unavailable = { ...read, id: "toolu_unavailable", name: "unavailable" };
+    const textOnly = responseKind === "text only";
+    const accepted = responseKind === "terminal with a nonterminal sibling" ? [emission] : [];
+    const skippedCalls =
+      responseKind === "terminal with an unavailable sibling"
+        ? [unavailable, emission]
+        : textOnly
+          ? []
+          : [lateRead];
+    const skipped = skippedCalls.map((call) => {
+      const deferred = call === emission;
+      const reason = deferred ? TERMINAL_DEFERRED_REASON : "tool_rounds_exhausted";
+      const message = deferred
+        ? TERMINAL_DEFERRED_MESSAGE
+        : "Skipped because the tool rounds for this step are used up.";
+      return {
+        call,
+        reason,
+        message,
+        error: deferred ? message : reason,
+        disposition: deferred ? "skipped_unavailable" : "skipped_tool_rounds",
+      };
     });
-    const llm = new FakeLLMClient({
-      responses: [
-        [
-          {
-            type: "tool_use",
-            id: "toolu_1",
-            name: "tool.test.loop",
-            input: { value: "one" },
-          },
-        ],
-        [
-          {
-            type: "tool_use",
-            id: "toolu_2",
-            name: "tool.test.loop",
-            input: { value: "two" },
-          },
-        ],
-        "forced final answer",
-      ],
+    const lastText = "End of step.";
+    const usage = { input_tokens: 1, output_tokens: 1 };
+    const retriesTransport = accepted.length > 0;
+    const needsReminder = retriesTransport || textOnly;
+    const transientStatus = 529;
+    const prose = [
+      { ...thinking, signature: "sig-before-reminder" },
+      { type: "text", text: "I am ready to close." },
+    ];
+    const create = vi
+      .fn()
+      .mockResolvedValueOnce({ content: [thinking, read], stop_reason: "tool_use", usage });
+    if (retriesTransport) {
+      create.mockRejectedValueOnce(
+        new Anthropic.APIError(transientStatus, undefined, undefined, new Headers()),
+      );
+    }
+    if (needsReminder) {
+      create.mockResolvedValueOnce({ content: prose, stop_reason: "end_turn", usage });
+    }
+    create.mockResolvedValueOnce({
+      content: [{ type: "text", text: lastText }, ...accepted, ...skippedCalls],
+      stop_reason: textOnly ? "end_turn" : "tool_use",
+      usage,
     });
+    const emit = vi.fn();
+    const onRequestPrepared = vi.fn();
+    const collector = new FinalizerToolTranscriptCollector();
 
     const result = await executeToolLoop({
-      llmClient: llm,
+      llmClient: new AnthropicLLMClient({ client: { messages: { create } } }),
       dispatcher,
       sessionId: DEFAULT_SESSION_ID,
-      model: "fake",
-      systemPrompt: "be concise",
+      model: "claude-opus-5-6",
+      systemPrompt: "Inspect, then close.",
       initialMessages: baseMessages(),
-      tools: dispatcher.listTools("deliberator"),
+      tools: [readTool, terminalTool],
+      toolChoice: { type: "any" },
+      terminalToolNames: [terminalTool.name],
       origin: "deliberator",
       budget: "test",
-      maxIterations: 2,
+      maxIterations: 1,
+      maxToolCallsPerIteration: 1,
+      turnId: "turn-exhausted",
+      tracer: { enabled: true, includePayloads: false, emit },
+      toolResultObserver: collector,
+      onRequestPrepared,
     });
 
-    expect(result).toMatchObject({
-      text: "forced final answer",
-      iterations: 2,
-      stopReason: "max_iterations",
+    expect(onRequestPrepared).toHaveBeenCalledTimes(2);
+    expect(onRequestPrepared).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tool_choice: { type: "any" } }),
+      2,
+    );
+    const [first, closing, ...followups] = create.mock.calls.map(([request]) => request);
+    const completedRound = [
+      { role: "assistant", content: [thinking, read] },
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: read.id, content: "{}" },
+          { type: "text", text: TERMINAL_ONLY_NOTICE },
+        ],
+      },
+    ];
+    expect(closing).toEqual({
+      ...first,
+      messages: [...first.messages, ...completedRound],
     });
-    expect(llm.converseRequests[2]?.tools).toEqual(llm.converseRequests[0]?.tools);
-    expect(llm.converseRequests[2]?.tool_choice).toEqual({ type: "none" });
+    expect(followups).toEqual([
+      ...(retriesTransport ? [closing] : []),
+      ...(needsReminder
+        ? [
+            {
+              ...closing,
+              messages: [
+                ...closing.messages,
+                { role: "assistant", content: prose },
+                {
+                  role: "user",
+                  content: [
+                    { type: "text", text: "Answer only by calling one of the provided tools." },
+                  ],
+                },
+              ],
+            },
+          ]
+        : []),
+    ]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      text: lastText,
+      iterations: 1,
+      stopReason: accepted.length > 0 ? "terminal_tool" : "max_iterations",
+      terminalToolCalls: accepted,
+    });
+    expect(result.toolCallsMade.slice(1)).toMatchObject(
+      skipped.map(({ call, error }) => ({ callId: call.id, ok: false, error })),
+    );
+    expect(result.toolExchanges).toEqual([
+      ...completedRound,
+      ...(skipped.length === 0
+        ? []
+        : [
+            { role: "assistant", content: skippedCalls },
+            {
+              role: "user",
+              content: skipped.map(({ call, message }) => ({
+                type: "tool_result",
+                tool_use_id: call.id,
+                content: message,
+                is_error: true,
+              })),
+            },
+          ]),
+    ]);
+    const entries = new StreamReader({ dataDir: tempDir, sessionId: DEFAULT_SESSION_ID }).tail(
+      result.toolCallsMade.length * 2,
+    );
+    expect(entries.filter((entry) => entry.kind === "tool_call").slice(1)).toMatchObject(
+      skipped.map(({ call, reason }) => ({
+        content: { call_id: call.id, skipped: true, skip_reason: reason },
+      })),
+    );
+    const transcript = collector.finish({
+      requestBinding: null,
+      expectedEventCount: result.toolCallsMade.length,
+      sourceCompleted: true,
+    }).transcript;
+    expect(transcript.complete).toBe(true);
+    expect(transcript.events.slice(1).map((event) => event.disposition)).toEqual(
+      skipped.map(({ disposition }) => disposition),
+    );
+    expect(emit).toHaveBeenCalledWith(
+      "llm_call.started",
+      expect.objectContaining({ iteration: 2, terminalOnly: true }),
+    );
+    expect(emit).toHaveBeenCalledWith(
+      "llm_call.completed",
+      expect.objectContaining({
+        iteration: 2,
+        terminalOnly: true,
+        acceptedTerminalToolCalls: accepted.length,
+      }),
+    );
   });
 
   it("replays the tool reminder before continuing a signed tool exchange", async () => {
@@ -1122,8 +1340,7 @@ describe("executeToolLoop", () => {
         {
           type: "tool_result",
           tool_use_id: "toolu_enabled_too_early",
-          content:
-            "Terminal emission was not accepted because a sibling tool call was unavailable. Handle the tool error, then call exactly one enabled terminal emission tool again.",
+          content: TERMINAL_DEFERRED_MESSAGE,
           is_error: true,
         },
         {
@@ -1151,7 +1368,7 @@ describe("executeToolLoop", () => {
       {
         call_id: "toolu_enabled_too_early",
         skipped: true,
-        skip_reason: "terminal_deferred_for_unavailable_sibling",
+        skip_reason: TERMINAL_DEFERRED_REASON,
       },
       {
         call_id: "toolu_unavailable_terminal",
@@ -1611,85 +1828,107 @@ describe("executeToolLoop", () => {
     expect(llm.converseRequests[1]?.tool_choice).toEqual({ type: "none" });
   });
 
-  it("cuts off tool rounds at the autonomous wall-clock boundary and still finalizes", async () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
-    tempDirs.push(tempDir);
-    const clock = new ManualClock(5_000);
-    const dispatcher = createDispatcher(tempDir, clock);
-    const tool: ToolDefinition = {
-      name: "tool.test.autonomous-wall-clock",
-      description: "Record one near-deadline autonomous action.",
-      allowedOrigins: ["autonomous"],
-      writeScope: "write",
-      inputSchema: z.object({ round: z.number().int().positive() }).strict(),
-      outputSchema: z.object({ round: z.number().int().positive() }).strict(),
-      async invoke(input: { round: number }) {
-        return input;
-      },
-    };
-    dispatcher.register(tool);
-    const toolCall = (round: number) => [
-      { type: "thinking" as const, thinking: "", signature: `sig_deadline_${round}` },
-      {
+  it.each(["between requests", "on request timeout"])(
+    "finalizes with a terminal call when the autonomous tool deadline expires %s",
+    async (expiry) => {
+      const tempDir = mkdtempSync(join(tmpdir(), "borg-"));
+      tempDirs.push(tempDir);
+      const clock = new ManualClock(5_000);
+      const dispatcher = createDispatcher(tempDir, clock);
+      const tool: ToolDefinition = {
+        name: "tool.test.autonomous-wall-clock",
+        description: "Record one near-deadline autonomous action.",
+        allowedOrigins: ["autonomous"],
+        writeScope: "write",
+        inputSchema: z.object({ round: z.number().int().positive() }).strict(),
+        outputSchema: z.object({ round: z.number().int().positive() }).strict(),
+        async invoke(input: { round: number }) {
+          return input;
+        },
+      };
+      dispatcher.register(tool);
+      const terminalTool = { ...tool, name: "emit", invoke: vi.fn(tool.invoke) };
+      const emission = {
         type: "tool_use" as const,
-        id: `toolu_deadline_${round}`,
-        name: tool.name,
-        input: { round },
-      },
-    ];
-    const llm = new FakeLLMClient({
-      responses: [
-        () => {
-          clock.advance(AUTONOMOUS_TOOL_LOOP_TOOL_ROUND_BUDGET_MS - 1);
-          return toolCall(1);
+        id: "toolu_emit",
+        name: terminalTool.name,
+        input: {},
+      };
+      const toolCall = (round: number) => [
+        { type: "thinking" as const, thinking: "", signature: `sig_deadline_${round}` },
+        {
+          type: "tool_use" as const,
+          id: `toolu_deadline_${round}`,
+          name: tool.name,
+          input: { round },
         },
-        () => {
-          clock.advance(1);
-          return toolCall(2);
+      ];
+      const llm = new FakeLLMClient({
+        responses: [
+          () => {
+            clock.advance(AUTONOMOUS_TOOL_LOOP_TOOL_ROUND_BUDGET_MS - 1);
+            return toolCall(1);
+          },
+          () => {
+            clock.advance(1);
+            if (expiry === "on request timeout") {
+              throw new LLMError("Tool round expired", { code: "LLM_CALL_TIMED_OUT" });
+            }
+            return toolCall(2);
+          },
+          [emission],
+        ],
+      });
+      const preparedMessages: LLMConverseOptions["messages"][] = [];
+
+      const result = await executeToolLoop({
+        llmClient: llm,
+        dispatcher,
+        sessionId: DEFAULT_SESSION_ID,
+        model: "fake",
+        initialMessages: baseMessages(),
+        tools: [tool, terminalTool],
+        terminalToolNames: [terminalTool.name],
+        origin: "autonomous",
+        budget: "test",
+        clock,
+        onRequestPrepared: (request) => preparedMessages.push([...request.messages]),
+      });
+
+      const completedRounds = expiry === "on request timeout" ? 1 : 2;
+      expect(result).toMatchObject({
+        iterations: completedRounds,
+        stopReason: "terminal_tool",
+        terminalToolCalls: [emission],
+      });
+      expect(terminalTool.invoke).not.toHaveBeenCalled();
+      expect(result.toolCallsMade).toHaveLength(completedRounds);
+      expect(llm.converseRequests.map((request) => request.timeoutMs)).toEqual([
+        12 * 60_000,
+        1,
+        12 * 60_000,
+      ]);
+      expect(llm.converseRequests[0]?.tools).toBeDefined();
+      expect(llm.converseRequests[1]?.tools).toBeDefined();
+      expect(llm.converseRequests[2]?.tools).toEqual(llm.converseRequests[0]?.tools);
+      expect(llm.converseRequests[2]?.tool_choice).toBeUndefined();
+      expect(preparedMessages[2]).toEqual([
+        ...(preparedMessages[completedRounds - 1] ?? []),
+        { role: "assistant", content: toolCall(completedRounds) },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: `toolu_deadline_${completedRounds}`,
+              content: JSON.stringify({ round: completedRounds }),
+            },
+            { type: "text", text: TERMINAL_ONLY_NOTICE },
+          ],
         },
-        "finalized after the wall-clock cutoff",
-      ],
-    });
-    const preparedMessages: LLMConverseOptions["messages"][] = [];
-
-    const result = await executeToolLoop({
-      llmClient: llm,
-      dispatcher,
-      sessionId: DEFAULT_SESSION_ID,
-      model: "fake",
-      initialMessages: baseMessages(),
-      tools: [tool],
-      origin: "autonomous",
-      budget: "test",
-      clock,
-      onRequestPrepared: (request) => preparedMessages.push([...request.messages]),
-    });
-
-    expect(AUTONOMOUS_TOOL_LOOP_WALL_CLOCK_BUDGET_MS).toBe(24 * 60_000);
-    expect(result).toMatchObject({
-      text: "finalized after the wall-clock cutoff",
-      iterations: 2,
-      stopReason: "max_iterations",
-    });
-    expect(result.toolCallsMade).toHaveLength(2);
-    expect(llm.converseRequests.map((request) => request.timeoutMs)).toEqual([
-      12 * 60_000,
-      1,
-      12 * 60_000,
-    ]);
-    expect(llm.converseRequests[0]?.tools).toBeDefined();
-    expect(llm.converseRequests[1]?.tools).toBeDefined();
-    expect(llm.converseRequests[2]?.tools).toEqual(llm.converseRequests[0]?.tools);
-    expect(llm.converseRequests[2]?.tool_choice).toEqual({ type: "none" });
-    expect(preparedMessages[2]).toEqual([
-      ...(preparedMessages[1] ?? []),
-      { role: "assistant", content: toolCall(2) },
-      {
-        role: "user",
-        content: [{ type: "tool_result", tool_use_id: "toolu_deadline_2", content: '{"round":2}' }],
-      },
-    ]);
-  });
+      ]);
+    },
+  );
 
   it("returns completed work instead of throwing when the final wall-clock allowance expires", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "borg-"));

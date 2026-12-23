@@ -36,7 +36,12 @@ const transcriptEventSchema = z
     tool_name: z.string().min(1),
     raw_arguments: jsonValueSchema,
     arguments_fingerprint: canonicalFingerprintSchema,
-    disposition: z.enum(["dispatched", "skipped_unavailable", "skipped_iteration_cap"]),
+    disposition: z.enum([
+      "dispatched",
+      "skipped_unavailable",
+      "skipped_iteration_cap",
+      "skipped_tool_rounds",
+    ]),
     result: transcriptResultSchema,
     duration_ms: z.number().finite().nonnegative(),
   })

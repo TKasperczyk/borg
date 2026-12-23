@@ -282,11 +282,10 @@ function withoutThinkingBlocks(message: LLMContentBlockMessage): LLMContentBlock
 // A second finalizer attempt continues from what the turn's earlier attempts already did:
 // their completed tool exchanges sit between the original messages and the trailing anchor,
 // so the attempt sees every read and write instead of starting blind and redoing them. An
-// earlier attempt's final response is not replayed (it can hold an unanswered tool_use, or
-// nothing but thinking); its prose travels as before, as the invalid-tool retry's undelivered
-// draft or the guard instruction's previous draft. The anchor is built here, from the same
-// exchanges it describes. With no prior exchanges this is exactly the original messages plus
-// the anchor.
+// earlier attempt's closing response contributes only skipped calls paired with error results.
+// Its prose travels in the invalid-tool retry's undelivered draft or the guard instruction's
+// previous draft. The anchor describes the carried exchanges. With no prior exchanges the
+// retry gets the original messages and the anchor.
 export function buildRegenerateFinalizerMessages(input: {
   initialMessages: readonly LLMContentBlockMessage[];
   priorToolExchanges: readonly LLMContentBlockMessage[];

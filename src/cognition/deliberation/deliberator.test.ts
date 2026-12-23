@@ -2079,6 +2079,79 @@ describe("deliberator", () => {
     );
   });
 
+  it("closes after exhausting tool rounds and carries the last exchange into guard regeneration", async () => {
+    const { sent, respond } = recordSentMessages();
+    const tracer = new CapturingTracer();
+    const rounds = Array.from({ length: 5 }, (_, index) =>
+      readToolCallResponse(`toolu_read_${index}`, `note-${index}`),
+    );
+    const skippedCall = {
+      id: "toolu_late_read",
+      name: READ_TOOL_NAME,
+      input: { note: "late note" },
+    };
+    const answerText = "Answer after the last round.";
+    const revisedText = "Revised answer.";
+    const answer = emitFinalizerTextAnswerResponse(answerText);
+    const llm = new FakeLLMClient({
+      responses: [
+        ...rounds.map((round) => respond(round)),
+        respond(emitMultipleFinalizerToolResponse([...answer.tool_calls, skippedCall])),
+        respond(emitFinalizerTextAnswerResponse(revisedText)),
+      ],
+    });
+    const deliberator = createDeliberator(llm, tempDirs, {
+      tracer,
+      cognitionThinking: ADAPTIVE_COGNITION_THINKING,
+      toolDispatcher: createDispatcherWithReadTool(tempDirs),
+    });
+    const result = await deliberator.run(
+      simpleDeliberationContext({ turnId: "turn-closes-after-tool-rounds" }),
+    );
+
+    expect(result.response).toBe(answerText);
+    expect(sent).toHaveLength(rounds.length + 1);
+    expect(tracer.events.filter((entry) => entry.event === "finalizer.completed")).toMatchObject([
+      { data: { decision: "answer", attempt: "initial" } },
+    ]);
+    const closingRequest = sent.at(-1)!;
+    expect(requestLastMessageText(closingRequest)).toContain(
+      "The tool rounds for this step are used up.",
+    );
+    const regenerated = await result.regenerateFinalResponse!({
+      additionalPromptSections: [
+        {
+          blockId: "borg_commitment_regeneration_instruction",
+          text: "<commitment_revision>Revise the answer.</commitment_revision>",
+        },
+      ],
+    });
+
+    expect(regenerated.response).toBe(revisedText);
+    const regeneratedRequest = sent.at(-1)!;
+    expect(regeneratedRequest.slice(0, -3)).toEqual(
+      closingRequest.map((message) => ({
+        ...message,
+        content: message.content.filter((block) => block.type !== "thinking"),
+      })),
+    );
+    expect(regeneratedRequest.slice(-3, -1)).toEqual([
+      { role: "assistant", content: [{ type: "tool_use", ...skippedCall }] },
+      {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: skippedCall.id,
+            content: "Skipped because the tool rounds for this step are used up.",
+            is_error: true,
+          },
+        ],
+      },
+    ]);
+    expect(requestLastMessageText(regeneratedRequest)).toContain(CARRIED_CALLS_LINE);
+  });
+
   it("seeds the invalid-tool retry with the tool exchanges the first attempt completed", async () => {
     const { sent, respond } = recordSentMessages();
     const llm = new FakeLLMClient({
