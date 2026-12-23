@@ -1989,7 +1989,7 @@ export class RuminatorProcess implements OfflineProcess<RuminatorPlan> {
 
     for (const attempt of plan.attempts) {
       const current = ctx.openQuestionsRepository.get(attempt.question_id);
-      if (current === null) continue;
+      if (current?.status !== "open") continue;
       const { question, recorded } = ctx.openQuestionsRepository.recordRuminationAttemptForRun(
         {
           open_question_id: current.id,
@@ -2017,6 +2017,17 @@ export class RuminatorProcess implements OfflineProcess<RuminatorPlan> {
     }
 
     for (const item of plan.items) {
+      const questionId =
+        item.action === "merge_duplicate" ? item.primary_question_id : item.question_id;
+      const current = ctx.openQuestionsRepository.get(questionId);
+      if (current === null) {
+        throw new StorageError(`Missing open question for ruminator plan: ${questionId}`, {
+          code: "RUMINATOR_PLAN_INVALID",
+        });
+      }
+      // Closed since planning, for example by the review resolver earlier in the same pass.
+      if (current.status !== "open" && item.action !== "resolve") continue;
+
       if (item.action === "mark_unresolved") {
         const connectedOpenQuestionIds =
           item.rumination_note === null
@@ -2058,14 +2069,6 @@ export class RuminatorProcess implements OfflineProcess<RuminatorPlan> {
       }
 
       if (item.action === "resolve") {
-        const current = ctx.openQuestionsRepository.get(item.question_id);
-
-        if (current === null) {
-          throw new StorageError(`Missing open question for ruminator plan: ${item.question_id}`, {
-            code: "RUMINATOR_PLAN_INVALID",
-          });
-        }
-
         if (
           current.status !== "resolved" ||
           current.resolution_evidence_episode_ids.length !==
@@ -2079,6 +2082,7 @@ export class RuminatorProcess implements OfflineProcess<RuminatorPlan> {
           JSON.stringify(current.resolution_disclosure_label) !==
             JSON.stringify(item.resolution_disclosure_label)
         ) {
+          if (current.status !== "open") continue;
           const result = resolveOpenQuestionThroughIdentityService({
             openQuestionId: item.question_id,
             identityService: ctx.identityService,
@@ -2156,24 +2160,9 @@ export class RuminatorProcess implements OfflineProcess<RuminatorPlan> {
       }
 
       if (item.action === "abandon") {
-        const current = ctx.openQuestionsRepository.get(item.question_id);
-
-        if (current === null) {
-          throw new StorageError(`Missing open question for ruminator plan: ${item.question_id}`, {
-            code: "RUMINATOR_PLAN_INVALID",
-          });
-        }
-
-        if (current.status !== "abandoned" || current.abandoned_reason !== item.reason) {
-          ctx.identityService.abandonOpenQuestion(
-            item.question_id,
-            item.reason,
-            processProvenance,
-            {
-              throughReview: true,
-            },
-          );
-        }
+        ctx.identityService.abandonOpenQuestion(item.question_id, item.reason, processProvenance, {
+          throughReview: true,
+        });
 
         if (item.reason === "stale_no_traction" && ctx.tracer?.enabled === true) {
           ctx.tracer.emit("open_question_resolution.rejected", {
@@ -2203,77 +2192,67 @@ export class RuminatorProcess implements OfflineProcess<RuminatorPlan> {
       }
 
       if (item.action === "merge_duplicate") {
-        const primary = ctx.openQuestionsRepository.get(item.primary_question_id);
+        const primary = current;
         const duplicate = ctx.openQuestionsRepository.get(item.duplicate_question_id);
 
-        if (primary === null) {
-          throw new StorageError(
-            `Missing primary open question for ruminator plan: ${item.primary_question_id}`,
-            {
-              code: "RUMINATOR_PLAN_INVALID",
-            },
-          );
+        if (duplicate?.status !== "open") continue;
+
+        const mergeResult = ctx.identityService.mergeOpenQuestionDuplicate(
+          primary.id,
+          duplicate.id,
+          {
+            urgency: Math.max(primary.urgency, duplicate.urgency),
+            goal_id: primary.goal_id ?? duplicate.goal_id,
+            related_episode_ids: mergeQuestionIds(
+              primary.related_episode_ids,
+              primary.resolution_evidence_episode_ids,
+              duplicate.related_episode_ids,
+              duplicate.resolution_evidence_episode_ids,
+              openQuestionProvenanceEpisodeIds(duplicate),
+            ),
+            related_semantic_node_ids: mergeSemanticNodeIds(
+              primary.related_semantic_node_ids,
+              duplicate.related_semantic_node_ids,
+            ),
+            resolution_evidence_episode_ids: mergeQuestionIds(
+              primary.resolution_evidence_episode_ids,
+              duplicate.resolution_evidence_episode_ids,
+            ),
+            resolution_evidence_stream_entry_ids: mergeQuestionStreamIds(
+              primary.resolution_evidence_stream_entry_ids,
+              duplicate.resolution_evidence_stream_entry_ids,
+              openQuestionProvenanceStreamEntryIds(duplicate),
+            ),
+            disclosure_label: combineMemoryDisclosureLabels([
+              openQuestionMemoryDisclosureLabel(primary),
+              openQuestionMemoryDisclosureLabel(duplicate),
+            ]),
+          },
+          `Merged into open question ${primary.id}.`,
+          processProvenance,
+          {
+            throughReview: true,
+            reason: "open_question_duplicate_merge",
+            preserveRecordProvenance: true,
+          },
+        );
+
+        if (mergeResult.status !== "applied") {
+          throw new StorageError("Open question duplicate merge unexpectedly required review", {
+            code: "RUMINATOR_PLAN_INVALID",
+          });
         }
 
-        if (duplicate !== null && duplicate.status === "open") {
-          const mergeResult = ctx.identityService.mergeOpenQuestionDuplicate(
-            primary.id,
-            duplicate.id,
-            {
-              urgency: Math.max(primary.urgency, duplicate.urgency),
-              goal_id: primary.goal_id ?? duplicate.goal_id,
-              related_episode_ids: mergeQuestionIds(
-                primary.related_episode_ids,
-                primary.resolution_evidence_episode_ids,
-                duplicate.related_episode_ids,
-                duplicate.resolution_evidence_episode_ids,
-                openQuestionProvenanceEpisodeIds(duplicate),
-              ),
-              related_semantic_node_ids: mergeSemanticNodeIds(
-                primary.related_semantic_node_ids,
-                duplicate.related_semantic_node_ids,
-              ),
-              resolution_evidence_episode_ids: mergeQuestionIds(
-                primary.resolution_evidence_episode_ids,
-                duplicate.resolution_evidence_episode_ids,
-              ),
-              resolution_evidence_stream_entry_ids: mergeQuestionStreamIds(
-                primary.resolution_evidence_stream_entry_ids,
-                duplicate.resolution_evidence_stream_entry_ids,
-                openQuestionProvenanceStreamEntryIds(duplicate),
-              ),
-              disclosure_label: combineMemoryDisclosureLabels([
-                openQuestionMemoryDisclosureLabel(primary),
-                openQuestionMemoryDisclosureLabel(duplicate),
-              ]),
-            },
-            `Merged into open question ${primary.id}.`,
-            processProvenance,
-            {
-              throughReview: true,
-              reason: "open_question_duplicate_merge",
-              preserveRecordProvenance: true,
-            },
-          );
-
-          if (mergeResult.status !== "applied") {
-            throw new StorageError("Open question duplicate merge unexpectedly required review", {
-              code: "RUMINATOR_PLAN_INVALID",
-            });
-          }
-
-          if (ctx.tracer?.enabled === true) {
-            ctx.tracer.emit("open_question_resolution.transitioned", {
-              turnId: ctx.runId,
-              kept_oq_id: primary.id,
-              abandoned_oq_id: duplicate.id,
-              similarity_score: item.similarity,
-              evidence_folded_count: countOpenQuestionEvidenceHandles(duplicate),
-              reparented_references: mergeResult.record.reparented,
-            });
-          }
+        if (ctx.tracer?.enabled === true) {
+          ctx.tracer.emit("open_question_resolution.transitioned", {
+            turnId: ctx.runId,
+            kept_oq_id: primary.id,
+            abandoned_oq_id: duplicate.id,
+            similarity_score: item.similarity,
+            evidence_folded_count: countOpenQuestionEvidenceHandles(duplicate),
+            reparented_references: mergeResult.record.reparented,
+          });
         }
-
         ctx.auditLog.record({
           run_id: ctx.runId,
           process: this.name,
@@ -2293,14 +2272,6 @@ export class RuminatorProcess implements OfflineProcess<RuminatorPlan> {
           changes.push(change);
         }
         continue;
-      }
-
-      const current = ctx.openQuestionsRepository.get(item.question_id);
-
-      if (current === null) {
-        throw new StorageError(`Missing open question for ruminator plan: ${item.question_id}`, {
-          code: "RUMINATOR_PLAN_INVALID",
-        });
       }
 
       let markExpectedVersion = expectedRecordVersion(current);

@@ -7,6 +7,7 @@ import type { TurnTraceData, TurnTraceEventName, TurnTracer } from "../../tracin
 import { computeWeights } from "../../cognition/attention/index.js";
 import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
 import { expectedRecordVersion } from "../../memory/common/cas.js";
+import { publicMemoryDisclosureLabel } from "../../memory/common/disclosure-label.js";
 import { FixedClock, ManualClock } from "../../util/clock.js";
 import { SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE } from "../../util/self-memory-voice.js";
 import {
@@ -300,7 +301,9 @@ describe("RuminatorProcess", () => {
       ).toBe(0.6);
 
       await process.apply(harness.createContext(), plan);
-      await process.apply(harness.createContext(), plan);
+      expect((await process.apply(harness.createContext(), plan)).changes).toMatchObject([
+        { action: "resolve", targets: { question_id: question.id } },
+      ]);
 
       expect(harness.openQuestionsRepository.get(question.id)?.status).toBe("resolved");
       expect(harness.openQuestionsRepository.get(question.id)).toMatchObject({
@@ -2454,6 +2457,85 @@ describe("RuminatorProcess", () => {
         status: "resolved",
         unresolved_rumination_ticks: 0,
         last_ruminated_at: null,
+      });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("skips stale attempts and actions after a question closes, including merges into it", async () => {
+    const harness = await createOfflineTestHarness();
+    const process = new RuminatorProcess({
+      openQuestionsRepository: harness.openQuestionsRepository,
+      growthMarkersRepository: harness.growthMarkersRepository,
+      registry: harness.registry,
+    });
+    try {
+      const repository = harness.openQuestionsRepository;
+      const addQuestion = (question: string) =>
+        repository.add({
+          question,
+          urgency: 0.5,
+          source: "reflection",
+          provenance: { kind: "manual" },
+        });
+      const stale = addQuestion("Which part of the rollout was uncertain?");
+      const duplicate = addQuestion("What was unclear about the rollout?");
+      const remaining = addQuestion("What did the next rehearsal show?");
+      const episode = await harness.episodicRepository.createEpisode(createEpisodeFixture());
+      const urgencyBump = {
+        action: "bump_urgency",
+        delta: 0.2,
+        next_urgency: 0.7,
+        next_unresolved_rumination_ticks: 1,
+      };
+      const staleTarget = { question_id: stale.id, previous: stale };
+      const plan = ruminatorPlanSchema.parse({
+        process: "ruminator",
+        tokens_used: 0,
+        attempts: [stale, remaining].map(({ id }) => ({
+          question_id: id,
+          outcome: "completed",
+          attempted_at: harness.clock.now(),
+        })),
+        items: [
+          {
+            ...staleTarget,
+            action: "resolve",
+            resolution_evidence_episode_ids: [episode.id],
+            resolution_disclosure_label: publicMemoryDisclosureLabel(),
+            resolution_note: "The ruminator's earlier planned resolution.",
+            growth_marker: null,
+          },
+          { ...staleTarget, action: "abandon", reason: "stale_no_traction" },
+          {
+            action: "merge_duplicate",
+            primary_question_id: stale.id,
+            previous_primary: stale,
+            duplicate_question_id: duplicate.id,
+            previous_duplicate: duplicate,
+            similarity: 1,
+          },
+          { ...staleTarget, action: "mark_unresolved", next_unresolved_rumination_ticks: 1 },
+          { ...staleTarget, ...urgencyBump },
+          { ...urgencyBump, question_id: remaining.id, previous: remaining },
+        ],
+      });
+      const closed = repository.resolve(stale.id, {
+        resolution_note: "The question settled after planning.",
+        resolution_evidence_episode_ids: [episode.id],
+      });
+
+      const result = await process.apply(harness.createContext(), plan);
+      expect(result.errors).toEqual([]);
+      expect(result.changes).toMatchObject([
+        { action: urgencyBump.action, targets: { question_id: remaining.id } },
+      ]);
+      expect(repository.get(stale.id)).toEqual(closed);
+      expect(repository.get(duplicate.id)).toEqual(duplicate);
+      expect(repository.get(remaining.id)).toMatchObject({
+        urgency: urgencyBump.next_urgency,
+        last_rumination_attempt_outcome: "completed",
       });
     } finally {
       await harness.cleanup();
