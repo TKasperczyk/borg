@@ -7,6 +7,7 @@ import { FakeLLMClient } from "../../llm/test-support/fake-client.js";
 import type { TurnTraceData, TurnTraceEventName, TurnTracer } from "../../tracing/tracer.js";
 import {
   relationshipPrivateMemoryDisclosureLabel,
+  unknownMemoryDisclosureLabel,
   type MemoryDisclosureLabel,
 } from "../../memory/common/disclosure-label.js";
 import type { ReviewQueueItem } from "../../memory/review-queue/index.js";
@@ -18,8 +19,10 @@ import {
   createEpisodeId,
   createSemanticNodeId,
   createStreamEntryId,
+  DEFAULT_SESSION_ID,
   type StreamEntryId,
 } from "../../util/ids.js";
+import { createOpenQuestionsCorrectResolutionTool } from "../../tools/internal/open-questions-correct-resolution.js";
 import {
   createEpisodeFixture,
   createOfflineTestHarness,
@@ -28,9 +31,15 @@ import {
 import { REVIEW_RESOLVER_REASON_SENTINEL, ReviewResolverProcess } from "./index.js";
 import { createRetiredEvidenceFixture, recordTestAnnotation } from "../evidence-test-support.js";
 
+const PROCESS_NAME = "review-resolver";
+const QUESTION_RESOLUTION_TRACE = "open_question_resolution.transitioned";
 const REVIEW_RESOLVER_TOOL_NAME = "EmitReviewResolverDecision";
 const NEW_INSIGHT_REVIEW_RESOLVER_TOOL_NAME = "EmitNewInsightVerdict";
 const SEMANTIC_PAIR_REVIEW_RESOLVER_TOOL_NAME = "EmitSemanticPairVerdict";
+const CONTRADICTION_QUESTION = "Can both claims hold, and what should I investigate next?";
+const CONTRADICTION_SCOPE_NOTE =
+  "Only the contradiction between the two records was settled. This closure does not answer anything else the question asks.";
+const NO_REVIEW_REASON = "No reason was recorded.";
 
 type OfflineHarness = Awaited<ReturnType<typeof createOfflineTestHarness>>;
 type TraceEvent = { event: TurnTraceEventName } & TurnTraceData;
@@ -178,6 +187,16 @@ async function runResolver(harness: OfflineHarness, maxItemsPerPass = 3) {
   });
 
   return process.run(harness.createContext(), {});
+}
+
+function addContradictionQuestion(harness: OfflineHarness, reviewId: number) {
+  return harness.openQuestionsRepository.add({
+    question: CONTRADICTION_QUESTION,
+    urgency: 0.6,
+    source: "contradiction",
+    review_id: reviewId,
+    provenance: { kind: "offline", process: "contradiction" },
+  });
 }
 
 async function insertSource(
@@ -1092,114 +1111,122 @@ describe("review resolver process", () => {
     expect(llm.requests).toHaveLength(1);
   });
 
-  it("resolves contradiction supersede verdicts with a validated semantic-pair winner", async () => {
-    const llm = new FakeLLMClient();
-    const tracer = new ArrayTracer();
-    const harness = await createOfflineTestHarness({
-      llmClient: llm,
-      tracer,
-      reviewOpenQuestionExtractor: null,
-    });
-    cleanup.push(harness.cleanup);
-    const source = await insertSource(
-      harness,
-      "Atlas launch plan replaced the older deployment-platform wording.",
-    );
-    const winner = await harness.semanticNodeRepository.insert(
-      createSemanticNodeFixture({
-        label: "Atlas launch plan",
-        description: "Atlas is the current deployment launch plan.",
-        confidence: 0.9,
-        source_episode_ids: [source.episode.id],
-      }),
-    );
-    const loser = await harness.semanticNodeRepository.insert(
-      createSemanticNodeFixture({
-        label: "Deployment platform launch plan",
-        description: "The deployment platform launch plan is the current Atlas plan.",
-        confidence: 0.5,
-        source_episode_ids: [source.episode.id],
-      }),
-    );
-    recordTestAnnotation(
-      harness.identityEventRepository,
-      winner.id,
-      "Node-only correction. 节点更正。",
-      { recordType: "semantic_node" },
-    );
-    const item = harness.reviewQueueRepository.enqueue({
-      kind: "contradiction",
-      reason: "Direct contradiction edge recorded for review",
-      refs: {
-        node_ids: [loser.id, winner.id],
-        node_labels: [loser.label, winner.label],
-      },
-    });
-    llm.pushResponse(
-      semanticPairResolverResponse({
-        verdict: "supersede",
-        winner_node_id: winner.id,
-        confidence: "high",
-      }),
-    );
+  it.each([
+    { verdict: "supersede", loserStatus: "superseded" },
+    { verdict: "invalidate", loserStatus: "contradicted" },
+  ] as const)(
+    "applies $verdict to the pair and leaves its question open",
+    async ({ verdict, loserStatus }) => {
+      const llm = new FakeLLMClient();
+      const tracer = new ArrayTracer();
+      const harness = await createOfflineTestHarness({
+        llmClient: llm,
+        tracer,
+        reviewOpenQuestionExtractor: null,
+      });
+      cleanup.push(harness.cleanup);
+      const source = await insertSource(
+        harness,
+        "Atlas launch plan replaced the older deployment-platform wording.",
+      );
+      const winner = await harness.semanticNodeRepository.insert(
+        createSemanticNodeFixture({
+          label: "Atlas launch plan",
+          description: "Atlas is the current deployment launch plan.",
+          confidence: 0.9,
+          source_episode_ids: [source.episode.id],
+        }),
+      );
+      const loser = await harness.semanticNodeRepository.insert(
+        createSemanticNodeFixture({
+          label: "Deployment platform launch plan",
+          description: "The deployment platform launch plan is the current Atlas plan.",
+          confidence: 0.5,
+          source_episode_ids: [source.episode.id],
+        }),
+      );
+      recordTestAnnotation(
+        harness.identityEventRepository,
+        winner.id,
+        "Node-only correction. 节点更正。",
+        { recordType: "semantic_node" },
+      );
+      const item = harness.reviewQueueRepository.enqueue({
+        kind: "contradiction",
+        reason: "Direct contradiction edge recorded for review",
+        refs: {
+          node_ids: [loser.id, winner.id],
+          node_labels: [loser.label, winner.label],
+        },
+      });
+      const question = addContradictionQuestion(harness, item.id);
+      llm.pushResponse(
+        semanticPairResolverResponse({
+          verdict,
+          winner_node_id: winner.id,
+          confidence: "high",
+        }),
+      );
 
-    const result = await runResolver(harness);
-    const resolved = harness.reviewQueueRepository.get(item.id);
-    const storedWinner = await harness.semanticNodeRepository.get(winner.id);
-    const storedLoser = await harness.semanticNodeRepository.get(loser.id);
-    const prompt = String(llm.requests[0]?.messages[0]?.content ?? "");
-    const promptPayload = JSON.parse(prompt) as {
-      review?: {
-        disclosure_label?: { disclosure_class?: string };
-        refs?: { overseer_flag?: unknown };
+      const result = await runResolver(harness);
+      const resolved = harness.reviewQueueRepository.get(item.id);
+      const storedWinner = await harness.semanticNodeRepository.get(winner.id);
+      const storedLoser = await harness.semanticNodeRepository.get(loser.id);
+      const prompt = String(llm.requests[0]?.messages[0]?.content ?? "");
+      const promptPayload = JSON.parse(prompt) as {
+        review?: {
+          disclosure_label?: { disclosure_class?: string };
+          refs?: { overseer_flag?: unknown };
+        };
       };
-    };
 
-    expect(result.errors).toEqual([]);
-    const candidate = JSON.parse(prompt).candidates.find(
-      (node: { id: string }) => node.id === winner.id,
-    );
-    expect(candidate).toMatchObject({
-      description: winner.description,
-      annotations: [{ text: "Node-only correction. 节点更正。" }],
-      status: "active",
-    });
-    expect(candidate).not.toHaveProperty("lifecycle");
-    expect(
-      harness.identityEventRepository.listAnnotationsForTargets([
-        { record_type: "episode", record_id: source.episode.id },
-      ])[0]!.annotations,
-    ).toEqual([]);
+      expect(result.errors).toEqual([]);
+      const candidate = JSON.parse(prompt).candidates.find(
+        (node: { id: string }) => node.id === winner.id,
+      );
+      expect(candidate).toMatchObject({
+        description: winner.description,
+        annotations: [{ text: "Node-only correction. 节点更正。" }],
+        status: "active",
+      });
+      expect(candidate).not.toHaveProperty("lifecycle");
+      expect(
+        harness.identityEventRepository.listAnnotationsForTargets([
+          { record_type: "episode", record_id: source.episode.id },
+        ])[0]!.annotations,
+      ).toEqual([]);
 
-    expect(resolved).toMatchObject({
-      resolved_at: expect.any(Number),
-      resolution: "supersede",
-    });
-    expect(storedWinner?.status).toBe("active");
-    expect(storedLoser).toMatchObject({
-      status: "superseded",
-      corrected_by: winner.id,
-    });
-    expect(llm.requests[0]?.max_tokens).toBe(8_000);
-    expect(llm.requests[0]?.tools?.[0]?.name).toBe(SEMANTIC_PAIR_REVIEW_RESOLVER_TOOL_NAME);
-    expect(prompt).toContain("evidence_by_node");
-    expect(prompt).toContain("Atlas launch plan replaced");
-    expect(prompt).toContain('"disclosure_label"');
-    expect(prompt).toContain('"disclosure_class": "public"');
-    expect(promptPayload.review?.disclosure_label).toMatchObject({
-      disclosure_class: "public",
-    });
-    expect(promptPayload.review?.refs?.overseer_flag).toBeUndefined();
-    expect(
-      tracer.events.find((event) => event.event === "review_resolver.decision.completed"),
-    ).toMatchObject({
-      review_id: item.id,
-      reason: REVIEW_RESOLVER_REASON_SENTINEL,
-    });
-    expect(llm.requests[0]?.tools?.[0]?.inputSchema.properties?.reason).toMatchObject({
-      description: expect.stringContaining("audit rationale"),
-    });
-  });
+      expect(resolved).toMatchObject({
+        resolved_at: expect.any(Number),
+        resolution: verdict,
+      });
+      expect(harness.openQuestionsRepository.get(question.id)?.status).toBe("open");
+      expect(storedWinner?.status).toBe("active");
+      expect(storedLoser).toMatchObject({
+        status: loserStatus,
+        corrected_by: winner.id,
+      });
+      expect(llm.requests[0]?.max_tokens).toBe(8_000);
+      expect(llm.requests[0]?.tools?.[0]?.name).toBe(SEMANTIC_PAIR_REVIEW_RESOLVER_TOOL_NAME);
+      expect(prompt).toContain("evidence_by_node");
+      expect(prompt).toContain("Atlas launch plan replaced");
+      expect(prompt).toContain('"disclosure_label"');
+      expect(prompt).toContain('"disclosure_class": "public"');
+      expect(promptPayload.review?.disclosure_label).toMatchObject({
+        disclosure_class: "public",
+      });
+      expect(promptPayload.review?.refs?.overseer_flag).toBeUndefined();
+      expect(
+        tracer.events.find((event) => event.event === "review_resolver.decision.completed"),
+      ).toMatchObject({
+        review_id: item.id,
+        reason: REVIEW_RESOLVER_REASON_SENTINEL,
+      });
+      expect(llm.requests[0]?.tools?.[0]?.inputSchema.properties?.reason).toMatchObject({
+        description: expect.stringContaining("audit rationale"),
+      });
+    },
+  );
 
   it("keeps a retired semantic-pair citation with corrections and visible lineage", async () => {
     const llm = new FakeLLMClient({
@@ -1362,16 +1389,35 @@ describe("review resolver process", () => {
     expect(prompt).not.toContain("Do not populate stream citations");
   });
 
-  it.each(["keep_both", "dismiss"] as const)(
-    "retires a judged %s contradiction edge without mutating either node",
-    async (decision) => {
+  it.each([
+    { decision: "keep_both", reason: "Both records describe different scopes. 範囲が異なる。" },
+    { decision: "dismiss", reason: "The review flag is spurious." },
+    { decision: "dismiss", reason: undefined },
+  ] as const)(
+    "retires a $decision contradiction edge and resolves its question (reason: $reason)",
+    async ({ decision, reason }) => {
       const llm = new FakeLLMClient();
+      const tracer = new ArrayTracer();
+      const audienceId = createEntityId();
       const harness = await createOfflineTestHarness({
         llmClient: llm,
-        reviewOpenQuestionExtractor: null,
+        tracer,
+        reviewOpenQuestionExtractor: {
+          extract: async () => ({
+            question: CONTRADICTION_QUESTION,
+            urgency: 0.6,
+            related_episode_ids: [],
+            related_semantic_node_ids: [],
+            duplicate_of_open_question_id: null,
+          }),
+        },
       });
       cleanup.push(harness.cleanup);
       const source = await insertSource(harness, "Atlas and rollback notes are compatible.");
+      const privateSource = await insertSource(harness, "A private source for the rollback note.", {
+        audience_entity_id: audienceId,
+        shared: false,
+      });
       const first = await harness.semanticNodeRepository.insert(
         createSemanticNodeFixture({
           label: "Atlas note",
@@ -1383,7 +1429,7 @@ describe("review resolver process", () => {
         createSemanticNodeFixture({
           label: "Rollback note",
           description: "Rollback planning supports Atlas deployments.",
-          source_episode_ids: [source.episode.id],
+          source_episode_ids: [privateSource.episode.id],
         }),
       );
       const edge = harness.semanticEdgeRepository.addEdge({
@@ -1399,10 +1445,13 @@ describe("review resolver process", () => {
         kind: "contradiction",
         openOnly: true,
       })[0]!;
+      await harness.reviewQueueRepository.flushEnqueueHooks();
+      const question = harness.openQuestionsRepository.listAllOpen()[0]!;
+      expect(question.review_id).toBe(item.id);
       llm.pushResponse(
         semanticPairResolverResponse({
           verdict: decision,
-          reason: "The review flag is spurious.",
+          ...(reason === undefined ? {} : { reason }),
           confidence: "high",
         }),
       );
@@ -1427,6 +1476,148 @@ describe("review resolver process", () => {
       expect(
         harness.auditLog.list({}).find((a) => a.action === "retire_contradiction_edges")?.targets,
       ).toMatchObject({ review_item_id: item.id, resolution: decision });
+      const resolutionNote = [
+        `Contradiction review ${item.id} settled as ${decision}.`,
+        reason === undefined ? NO_REVIEW_REASON : `Reason: ${reason}`,
+        CONTRADICTION_SCOPE_NOTE,
+      ].join("\n");
+      expect(harness.openQuestionsRepository.get(question.id)).toMatchObject({
+        status: "resolved",
+        resolution_note: resolutionNote,
+        resolution_evidence_episode_ids: [source.episode.id, privateSource.episode.id],
+        resolution_evidence_stream_entry_ids: [],
+        resolution_disclosure_label: relationshipPrivateMemoryDisclosureLabel([audienceId]),
+      });
+      expect(
+        harness.identityEventRepository.list({
+          recordType: "open_question",
+          recordId: question.id,
+        }),
+      ).toContainEqual(
+        expect.objectContaining({
+          action: "correction_apply",
+          provenance: { kind: "offline", process: PROCESS_NAME },
+          review_item_id: item.id,
+        }),
+      );
+      expect(tracer.events).toContainEqual(
+        expect.objectContaining({
+          event: QUESTION_RESOLUTION_TRACE,
+          oq_id: question.id,
+          source_path: "offline_review_resolver",
+          decision: "resolved",
+          evidence_episode_count: 2,
+          evidence_stream_entry_count: 0,
+        }),
+      );
+
+      const tool = createOpenQuestionsCorrectResolutionTool({
+        identityService: harness.identityService,
+        openQuestionsRepository: harness.openQuestionsRepository,
+        episodicRepository: harness.episodicRepository,
+        entryIndex: harness.createContext().entryIndex!,
+      });
+      const correction = await tool.invoke(
+        {
+          open_question_id: question.id,
+          correction_note: "I would still investigate how the two records relate.",
+          corrects_span: CONTRADICTION_SCOPE_NOTE,
+          evidence: [{ id: privateSource.episode.id, basis: "own_read" }],
+        },
+        { sessionId: DEFAULT_SESSION_ID, origin: "autonomous", turnId: "correction-turn" },
+      );
+      expect(tool.name).toBe("tool.openQuestions.correctResolution");
+      expect(correction.openQuestion).toMatchObject({
+        status: "resolved",
+        resolution_note: resolutionNote,
+        resolution_corrections: [{ writer: { author: "borg", path: "tool" } }],
+      });
+    },
+  );
+
+  it.each([
+    { verdict: "keep_both", reason: "The records use different time ranges.", backfilled: false },
+    { verdict: "dismiss", reason: undefined, backfilled: false },
+    { verdict: "dismiss", reason: undefined, backfilled: true },
+  ] as const)(
+    "catches up an earlier $verdict review (reason: $reason, edge backfilled: $backfilled)",
+    async ({ verdict, reason, backfilled }) => {
+      const clock = new ManualClock(1_000_000);
+      const llm = new FakeLLMClient();
+      const tracer = new ArrayTracer();
+      const harness = await createOfflineTestHarness({ clock, llmClient: llm, tracer });
+      cleanup.push(harness.cleanup);
+      const { episode } = await insertSource(harness, "Public episode supporting the first node.");
+      const { episode: edgeEpisode } = await insertSource(
+        harness,
+        "Separate public edge evidence.",
+      );
+      const missingEpisodeId = createEpisodeId();
+      const first = await harness.semanticNodeRepository.insert(
+        createSemanticNodeFixture({ source_episode_ids: [episode.id] }),
+      );
+      const second = await harness.semanticNodeRepository.insert(
+        createSemanticNodeFixture({ source_episode_ids: [missingEpisodeId] }),
+      );
+      const edge = harness.semanticEdgeRepository.addEdge({
+        from_node_id: first.id,
+        to_node_id: second.id,
+        relation: "contradicts",
+        confidence: 0.8,
+        evidence_episode_ids: [edgeEpisode.id],
+        created_at: clock.now(),
+        last_verified_at: clock.now(),
+      });
+      const item = harness.reviewQueueRepository.list({
+        kind: "contradiction",
+        openOnly: true,
+      })[0]!;
+      const question = addContradictionQuestion(harness, item.id);
+      if (backfilled) {
+        // Model the historical row and the edge later retired by the maintenance script.
+        harness.db
+          .prepare("UPDATE review_queue SET resolved_at = ?, resolution = ? WHERE id = ?")
+          .run(clock.now(), verdict, item.id);
+        harness.semanticEdgeRepository.invalidateEdge(edge.id, {
+          at: clock.now(),
+          by_process: "review",
+          by_review_id: item.id,
+          reason: `judged contradiction backfill: review ${item.id}, resolution ${verdict}`,
+        });
+      } else {
+        await harness.reviewQueueRepository.resolve(item.id, { decision: verdict, reason });
+      }
+      expect(harness.openQuestionsRepository.get(question.id)?.status).toBe("open");
+      clock.advance(100);
+
+      const result = await runResolver(harness);
+      const closed = harness.openQuestionsRepository.get(question.id);
+      expect(result.errors).toEqual([]);
+      expect(result.changes).toEqual([
+        {
+          process: PROCESS_NAME,
+          action: "resolve_open_question",
+          targets: { question_id: question.id, review_id: item.id },
+        },
+      ]);
+      expect(closed).toMatchObject({
+        status: "resolved",
+        resolution_note: [
+          `Contradiction review ${item.id} settled as ${verdict}.`,
+          reason === undefined ? NO_REVIEW_REASON : `Reason: ${reason}`,
+          CONTRADICTION_SCOPE_NOTE,
+        ].join("\n"),
+        resolution_evidence_episode_ids: [episode.id, missingEpisodeId, edgeEpisode.id],
+        resolution_disclosure_label: unknownMemoryDisclosureLabel(),
+      });
+
+      clock.advance(100);
+      expect(await runResolver(harness)).toMatchObject({ changes: [], errors: [] });
+      expect(harness.openQuestionsRepository.get(question.id)).toEqual(closed);
+      expect(tracer.events.filter(({ event }) => event === QUESTION_RESOLUTION_TRACE)).toHaveLength(
+        1,
+      );
+      expect(llm.requests).toEqual([]);
     },
   );
 
@@ -1957,7 +2148,7 @@ describe("review resolver process", () => {
     expect(open?.refs.__borg_review_resolver_diagnostic).toMatchObject({
       verdict: "needs_manual",
       reason: "The evidence is too ambiguous to decide automatically.",
-      process: "review-resolver",
+      process: PROCESS_NAME,
     });
     expect(stored).toBeNull();
   });
@@ -2086,7 +2277,7 @@ describe("review resolver process", () => {
     expect(open?.refs.__borg_review_resolver_diagnostic).toMatchObject({
       verdict: "needs_manual",
       reason: "The source needs a human canonicalization decision.",
-      process: "review-resolver",
+      process: PROCESS_NAME,
     });
     expect(node?.status).toBe("active");
   });
@@ -3311,6 +3502,7 @@ describe("review resolver autonomous mode", () => {
       last_verified_at: harness.clock.now(),
     });
     const item = harness.reviewQueueRepository.list({ kind: "contradiction", openOnly: true })[0]!;
+    const question = addContradictionQuestion(harness, item.id);
     for (let i = 0; i < 2; i++) {
       llm.pushResponse(
         semanticPairResolverResponse({
@@ -3320,6 +3512,7 @@ describe("review resolver autonomous mode", () => {
         }),
       );
       await runResolver(harness);
+      expect(harness.openQuestionsRepository.get(question.id)?.status).toBe("open");
     }
     expect(harness.reviewQueueRepository.get(item.id)).toMatchObject({
       resolution: "dismiss",
@@ -3328,6 +3521,8 @@ describe("review resolver autonomous mode", () => {
       },
     });
     expect(harness.semanticEdgeRepository.getEdge(edge.id)).toEqual(edge);
+    expect(await runResolver(harness)).toMatchObject({ changes: [], errors: [] });
+    expect(harness.openQuestionsRepository.get(question.id)?.status).toBe("open");
     expect(
       harness.auditLog.list({}).filter((a) => a.action === "retire_contradiction_edges"),
     ).toEqual([]);

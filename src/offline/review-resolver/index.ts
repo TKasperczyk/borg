@@ -13,6 +13,7 @@ import {
   semanticNodeMemoryDisclosureLabel,
 } from "../../memory/common/disclosure-serializers.js";
 import {
+  combineDisclosureLabelForEpisodeIds,
   combineMemoryDisclosureLabels,
   resolveDisclosureLabelsByEpisodeId,
   unknownMemoryDisclosureLabel,
@@ -41,15 +42,21 @@ import {
   type ReviewQueueItem,
   type ReviewResolution,
 } from "../../memory/review-queue/index.js";
-import { markSemanticSuperseded } from "../../memory/lifecycle-ops/index.js";
+import { semanticPairReviewReasonPrefix } from "../../memory/review-queue/review-handlers/semantic-pair.js";
+import { isContradictionForNodePair } from "../../memory/semantic/contradiction-retirement.js";
+import {
+  markSemanticSuperseded,
+  resolveOpenQuestionThroughIdentityService,
+} from "../../memory/lifecycle-ops/index.js";
 import { episodeIdSchema, type Episode } from "../../memory/episodic/index.js";
 import { streamEntryIdSchema, type StreamEntry } from "../../stream/index.js";
 import type { SqliteDatabase } from "../../storage/sqlite/index.js";
 import { dedupePreservingOrder } from "../../util/collections.js";
 import { BudgetExceededError, IdentityCasMismatchError, SemanticError } from "../../util/errors.js";
+import { isPlainRecord } from "../../util/guards.js";
 import { positiveIntegerValue } from "../../util/parse.js";
 import { serializeJsonValue } from "../../util/json-value.js";
-import type { StreamEntryId } from "../../util/ids.js";
+import type { OpenQuestionId, StreamEntryId } from "../../util/ids.js";
 import { estimatePromptTokens } from "../../util/token-estimate.js";
 import { getBudgetErrorTokens, withBudget } from "../budget.js";
 import {
@@ -79,6 +86,8 @@ import type {
 } from "../types.js";
 import { overseerFlagAuditPayloadSchema } from "../overseer/source-grounding.js";
 
+const PROCESS_NAME = "review-resolver";
+
 export const DEFAULT_REVIEW_RESOLVER_MAX_ITEMS_PER_PASS = 3;
 
 // Thinking shares the output allowance with the structured result.
@@ -89,6 +98,7 @@ const NEW_INSIGHT_REVIEW_RESOLVER_TOOL_NAME = "EmitNewInsightVerdict";
 const SEMANTIC_PAIR_REVIEW_RESOLVER_TOOL_NAME = "EmitSemanticPairVerdict";
 const REVIEW_RESOLVER_DIAGNOSTIC_REF_KEY = "__borg_review_resolver_diagnostic";
 const REVIEW_RESOLVER_REPAIR_REF_KEY = "__borg_review_resolver_repair";
+const FINALIZED_WITHOUT_HANDLER = "resolver_finalized_without_handler";
 const UNCITED_NEW_INSIGHT_EVIDENCE_EPISODE_LIMIT = 6;
 // The chars/4 estimator has undercounted provider input by roughly 2x on other
 // prompt surfaces. Leave headroom for that gap and for the system/tool framing.
@@ -223,7 +233,7 @@ const vectorOnlyDuplicateReviewRefsSchema = z
   .strict();
 
 export const reviewResolverPlanSchema = z.object({
-  process: z.literal("review-resolver"),
+  process: z.literal(PROCESS_NAME),
   items: z.array(reviewResolverCandidateSchema),
   budget: z.number().int().positive().nullable().default(null),
   max_items: z.number().int().positive().default(DEFAULT_REVIEW_RESOLVER_MAX_ITEMS_PER_PASS),
@@ -231,7 +241,7 @@ export const reviewResolverPlanSchema = z.object({
   errors: z
     .array(
       z.object({
-        process: z.literal("review-resolver"),
+        process: z.literal(PROCESS_NAME),
         message: z.string(),
         code: z.string().optional(),
         target_type: z.enum(["episode", "semantic_node", "semantic_edge"]).optional(),
@@ -980,7 +990,7 @@ async function evaluateReviewResolverDecision(input: {
           },
           max_tokens: REVIEW_RESOLVER_MAX_OUTPUT_TOKENS,
           temperature: 0,
-          budget: "review-resolver",
+          budget: PROCESS_NAME,
         },
         toolName: REVIEW_RESOLVER_TOOL_NAME,
         parse: parseDecision,
@@ -1018,7 +1028,7 @@ async function evaluateVectorDuplicateDecision(input: {
           },
           max_tokens: REVIEW_RESOLVER_MAX_OUTPUT_TOKENS,
           temperature: 0,
-          budget: "review-resolver",
+          budget: PROCESS_NAME,
         },
         toolName: REVIEW_RESOLVER_TOOL_NAME,
         parse: parseVectorDuplicateDecision,
@@ -1055,7 +1065,7 @@ async function evaluateNewInsightDecision(input: {
           },
           max_tokens: REVIEW_RESOLVER_MAX_OUTPUT_TOKENS,
           temperature: 0,
-          budget: "review-resolver",
+          budget: PROCESS_NAME,
         },
         toolName: NEW_INSIGHT_REVIEW_RESOLVER_TOOL_NAME,
         parse: parseNewInsightDecision,
@@ -1093,7 +1103,7 @@ async function evaluateSemanticPairDecision(input: {
           },
           max_tokens: REVIEW_RESOLVER_MAX_OUTPUT_TOKENS,
           temperature: 0,
-          budget: "review-resolver",
+          budget: PROCESS_NAME,
         },
         toolName: SEMANTIC_PAIR_REVIEW_RESOLVER_TOOL_NAME,
         parse: parseSemanticPairDecision,
@@ -1106,7 +1116,7 @@ async function evaluateSemanticPairDecision(input: {
 
 function candidateChange(item: z.infer<typeof reviewResolverCandidateSchema>): OfflineChange {
   return {
-    process: "review-resolver",
+    process: PROCESS_NAME,
     action: "review_candidate",
     targets: {
       review_id: item.review_id,
@@ -1121,7 +1131,7 @@ function resolvedChange(input: {
   appliedResolution: string;
 }): OfflineChange {
   return {
-    process: "review-resolver",
+    process: PROCESS_NAME,
     action: input.action,
     targets: {
       review_id: input.item.id,
@@ -2137,7 +2147,7 @@ async function evaluateIdentityInconsistencyDecision(input: {
           },
           max_tokens: REVIEW_RESOLVER_MAX_OUTPUT_TOKENS,
           temperature: 0,
-          budget: "review-resolver",
+          budget: PROCESS_NAME,
         },
         toolName: IDENTITY_REVIEW_RESOLVER_TOOL_NAME,
         parse: (value) => identityReviewResolverVerdictSchema.parse(value),
@@ -2394,7 +2404,7 @@ function markNeedsManual(input: {
       [REVIEW_RESOLVER_DIAGNOSTIC_REF_KEY]: {
         verdict: "needs_manual",
         reason: input.diagnosticReason,
-        process: "review-resolver",
+        process: PROCESS_NAME,
         at: input.ctx.clock.now(),
         attempts: input.attempts,
       },
@@ -2446,7 +2456,7 @@ function recordApplyFailure(input: {
         [REVIEW_RESOLVER_DIAGNOSTIC_REF_KEY]: {
           verdict: "apply_failed",
           reason: input.reason,
-          process: "review-resolver",
+          process: PROCESS_NAME,
           at: input.ctx.clock.now(),
           attempts,
         },
@@ -2535,7 +2545,7 @@ function markAcceptedAfterExternalRepair(input: {
       item_kind: input.item.kind,
       decision: "auto_accepted",
       decision_reason: input.reason,
-      source_process: "review-resolver",
+      source_process: PROCESS_NAME,
       resolution: "accept",
     });
   }
@@ -2590,7 +2600,7 @@ function markResolvedWithoutHandler(input: {
           : input.resolution === "reject"
             ? "reject_malformed"
             : "dismiss_false_positive",
-      mode: "resolver_finalized_without_handler",
+      mode: FINALIZED_WITHOUT_HANDLER,
       bypass_handler_reason: input.bypassHandlerReason,
       reason: input.reason,
       at: resolvedAt,
@@ -2626,7 +2636,7 @@ function markResolvedWithoutHandler(input: {
       item_kind: input.item.kind,
       decision: "rejected",
       decision_reason: input.reason,
-      source_process: "review-resolver",
+      source_process: PROCESS_NAME,
       resolution: input.resolution,
       ...input.staleVersion,
     });
@@ -2818,7 +2828,7 @@ async function applyPreparedDecision(input: {
     },
     {
       source: "auto",
-      sourceProcess: "review-resolver",
+      sourceProcess: PROCESS_NAME,
       traceTurnId: input.ctx.runId,
     },
   );
@@ -2828,6 +2838,88 @@ async function applyPreparedDecision(input: {
     action: actionForResolution(input.decision.resolution),
     appliedResolution: input.decision.appliedResolution,
   });
+}
+
+async function closeSettledContradictionQuestion(input: {
+  ctx: OfflineContext;
+  questionId: OpenQuestionId;
+  review: ReviewQueueItem;
+  settlingReason?: string;
+}): Promise<OfflineChange | null> {
+  const { ctx, questionId, review } = input;
+  const verdict = review.resolution;
+  const repair = review.refs[REVIEW_RESOLVER_REPAIR_REF_KEY];
+  if (
+    review.kind !== "contradiction" ||
+    review.resolved_at === null ||
+    (verdict !== "keep_both" && verdict !== "dismiss") ||
+    (isPlainRecord(repair) && repair.mode === FINALIZED_WITHOUT_HANDLER)
+  ) {
+    return null;
+  }
+
+  const parsed = semanticPairReviewRefsSchema.safeParse(stripReviewResolverRefs(review.refs));
+  if (!parsed.success || !("node_ids" in parsed.data)) return null;
+
+  const { node_ids: nodeIds, edge_id: edgeId } = parsed.data;
+  const referencedEdge = edgeId === undefined ? null : ctx.semanticEdgeRepository.getEdge(edgeId);
+  const edge =
+    referencedEdge !== null && isContradictionForNodePair(referencedEdge, nodeIds)
+      ? referencedEdge
+      : null;
+  const nodes = await ctx.semanticNodeRepository.getMany(nodeIds, { includeArchived: true });
+  const episodeIds = dedupePreservingOrder([
+    ...nodes.flatMap((node) => node?.source_episode_ids ?? []),
+    ...(edge?.evidence_episode_ids ?? []),
+  ]);
+  const evidenceDisclosure = await combineDisclosureLabelForEpisodeIds(episodeIds, (ids) =>
+    ctx.episodicRepository.getMany(ids),
+  );
+  const disclosureLabel =
+    nodes.some((node) => node === null) || (edgeId !== undefined && edge === null)
+      ? combineMemoryDisclosureLabels([evidenceDisclosure, unknownMemoryDisclosureLabel()])
+      : evidenceDisclosure;
+
+  // Decode the handler's machine-written envelope. The backfill marker has no rationale.
+  const prefix = semanticPairReviewReasonPrefix(verdict);
+  const storedReason =
+    edge?.valid_to != null &&
+    edge.invalidated_by_review_id === review.id &&
+    edge.invalidated_reason?.startsWith(prefix)
+      ? edge.invalidated_reason.slice(prefix.length)
+      : undefined;
+  const reason = input.settlingReason ?? storedReason;
+  const reasonSentence =
+    !reason || reason === REVIEW_RESOLVER_REASON_SENTINEL
+      ? "No reason was recorded."
+      : `Reason: ${reason}`;
+  const note = `Contradiction review ${review.id} settled as ${verdict}.\n${reasonSentence}\nOnly the contradiction between the two records was settled. This closure does not answer anything else the question asks.`;
+
+  if (ctx.openQuestionsRepository.get(questionId)?.status !== "open") return null;
+
+  const result = resolveOpenQuestionThroughIdentityService({
+    openQuestionId: questionId,
+    identityService: ctx.identityService,
+    resolution: {
+      resolution_evidence_episode_ids: episodeIds,
+      resolution_disclosure_label: disclosureLabel,
+      resolution_note: note,
+    },
+    provenance: { kind: "offline", process: PROCESS_NAME },
+    options: { throughReview: true, reviewItemId: review.id },
+    tracer: ctx.tracer,
+    turnId: ctx.runId,
+    traceSourcePath: "offline_review_resolver",
+    traceDecisionReason: "contradiction_review_settled",
+  });
+  if (result.status === "conflict") throw result.error;
+  if (result.status === "no_op") return null;
+
+  return {
+    process: PROCESS_NAME,
+    action: "resolve_open_question",
+    targets: { question_id: questionId, review_id: review.id },
+  };
 }
 
 function emptyCounters(): ApplyCounters {
@@ -2841,7 +2933,7 @@ function emptyCounters(): ApplyCounters {
 }
 
 export class ReviewResolverProcess implements OfflineProcess<ReviewResolverPlan> {
-  readonly name = "review-resolver" as const;
+  readonly name = PROCESS_NAME;
 
   constructor(private readonly options: ReviewResolverProcessOptions) {}
 
@@ -2886,6 +2978,7 @@ export class ReviewResolverProcess implements OfflineProcess<ReviewResolverPlan>
     const plan = reviewResolverPlanSchema.parse(rawPlan);
     const changes: OfflineChange[] = [];
     const errors: OfflineProcessError[] = [...plan.errors];
+    const settlingReasons = new Map<number, string>();
     const counters = emptyCounters();
     const budget = plan.budget;
     let tokensUsed = plan.tokens_used;
@@ -2966,6 +3059,9 @@ export class ReviewResolverProcess implements OfflineProcess<ReviewResolverPlan>
 
             countDecision(counters, decision);
             changes.push(change);
+            if (current.kind === "contradiction" && decision.action === "resolve") {
+              settlingReasons.set(current.id, decision.reason);
+            }
           } catch (error) {
             if (error instanceof BudgetExceededError) {
               throw error;
@@ -2988,6 +3084,29 @@ export class ReviewResolverProcess implements OfflineProcess<ReviewResolverPlan>
       tokensUsed += getBudgetErrorTokens(error);
       budgetExhausted = error instanceof BudgetExceededError;
       errors.push(offlineProcessError(this.name, error));
+    }
+
+    for (const question of ctx.openQuestionsRepository.listAllOpen()) {
+      if (question.review_id == null) continue;
+      const review = ctx.reviewQueueRepository.get(question.review_id);
+      if (review === null) continue;
+
+      try {
+        const change = await closeSettledContradictionQuestion({
+          ctx,
+          questionId: question.id,
+          review,
+          settlingReason: settlingReasons.get(review.id),
+        });
+        if (change !== null) changes.push(change);
+      } catch (error) {
+        errors.push(
+          offlineProcessError(this.name, error, {
+            target_type: "open_question",
+            target_id: question.id,
+          }),
+        );
+      }
     }
 
     if (ctx.tracer?.enabled === true) {

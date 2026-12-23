@@ -73,6 +73,10 @@ export type SemanticPairReviewKind = Extract<ReviewKind, "contradiction" | "dupl
 export type SemanticPairReviewRefs = z.infer<typeof semanticPairReviewRefsSchema>;
 type SemanticPairApplyingState = z.infer<typeof semanticPairApplyingStateSchema>;
 
+export function semanticPairReviewReasonPrefix(decision: "keep_both" | "dismiss"): string {
+  return `review resolution ${decision}: `;
+}
+
 function isEdgeClosureRefs(
   refs: SemanticPairReviewRefs,
 ): refs is z.infer<typeof semanticPairEdgeClosureRefsSchema> {
@@ -169,7 +173,7 @@ export function createSemanticPairReviewQueueHandler(
           )
             // The judgment still settles the review when its edge cannot be retired.
             return;
-          const reason = `review resolution ${resolution.decision}: ${resolution.reason ?? item.reason}`;
+          const reason = `${semanticPairReviewReasonPrefix(resolution.decision)}${resolution.reason ?? ""}`;
           retireContradictionEdges({
             db: ctx.db,
             clock: ctx.clock,
