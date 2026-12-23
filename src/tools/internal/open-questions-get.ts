@@ -8,6 +8,7 @@ import {
   memoryDisclosurePayloadFields,
   openQuestionMemoryDisclosureLabel,
 } from "../../memory/common/disclosure-serializers.js";
+import type { OfflineProcessName } from "../../contracts/offline-process.js";
 import { provenanceSchema } from "../../memory/common/provenance.js";
 import type { IdentityService } from "../../memory/identity/index.js";
 import {
@@ -110,6 +111,9 @@ const outputSchema = z.object({
 // older rows as they were. The live service ran the fix from this instant on.
 export const OPEN_QUESTION_RESOLVE_WRITER_RECORDED_SINCE = "2026-10-11T18:36Z";
 
+// The offline step that closes the question of a contradiction review it settled.
+const REVIEW_RESOLVER_PROCESS = "review-resolver" satisfies OfflineProcessName;
+
 // The stamp each closed status writes, so the write behind it is found by its own recorded values.
 const CLOSING_STAMP_KEYS = {
   resolved: "resolved_at",
@@ -155,6 +159,7 @@ export function createOpenQuestionsGetTool(options: {
       " The resolution fields hold a value only on a resolved question: resolution_note is the closing note as written; resolution_corrections are the dated corrections appended to it, newest first, each with the span it corrects, its evidence, its writer's path and turn kind, and its own disclosure label, and they and resolution_correction_count are absent when there are none." +
       " closing_event is the logged identity event whose write moved the question into its current resolved or abandoned status, with the writing process in its provenance; it is null on an open question and when that write logged no event." +
       ` A provenance whose process is tool.openQuestions.resolve is my own call to that tool. An online_reflector provenance with no process is my post-turn reflector for writes from ${OPEN_QUESTION_RESOLVE_WRITER_RECORDED_SINCE} on; before that it is either the reflector or my own tool.openQuestions.resolve call, which the store did not then tell apart.` +
+      ` An offline provenance whose process is ${REVIEW_RESOLVER_PROCESS} is my offline review step closing the question that a contradiction review opened, once that review is settled as keep_both or dismiss; review_item_id names the review, and the action reads correction_apply, the name the log gives a write made through a review item.` +
       " merged_into names the question this one was merged into as a duplicate; the merge moved its rumination notes there." +
       " The write that resolves a question zeroes unresolved_rumination_ticks and nulls last_ruminated_at, so on a resolved question they describe that write, not whether my offline pass ever worked the question." +
       ` recorded_rumination_notes counts the rumination notes the store holds for this id, which outlive that write; read them with tool.openQuestions.ruminations by this id. Open related_episode_ids and resolution_evidence_episode_ids with tool.episodic.get, resolution_evidence_stream_entry_ids with tool.stream.get, related_semantic_node_ids with ${SEMANTIC_GET_TOOL_NAME}, and goal_id with ${GOAL_GET_TOOL_NAME}.` +
