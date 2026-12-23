@@ -208,13 +208,15 @@ function completedExchanges(messages: readonly LLMContentBlockMessage[]): LLMCon
     ) {
       continue;
     }
-    const resultIds = results.content.flatMap((block) =>
-      block.type === "tool_result" ? [block.tool_use_id] : [],
-    );
     if (callIds.length === 0) fail(index);
+    const resultBlocks = results.content;
+    const matchesCalls = callIds.every((id, offset) => {
+      const block = resultBlocks[offset];
+      return block?.type === "tool_result" && block.tool_use_id === id;
+    });
     if (
-      resultIds.length !== results.content.length ||
-      resultIds.join("\n") !== callIds.join("\n")
+      !matchesCalls ||
+      resultBlocks.slice(callIds.length).some((block) => block.type !== "text")
     ) {
       fail(index + 1);
     }
