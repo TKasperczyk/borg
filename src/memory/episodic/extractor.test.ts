@@ -3171,11 +3171,56 @@ describe("episodic extractor", () => {
       expect(prompt.match(/"outside_turn_batch":true/g)).toHaveLength(1);
       expect(prompt.split("\n").filter((line) => line.startsWith("An outside_turn_batch"))).toEqual(
         [
-          "An outside_turn_batch mark means this message was outside every recorded turn batch covered by this pass and this pass cannot tell whether or how you answered it, so say nothing about its answer status.",
+          "An outside_turn_batch mark means this message was outside every recorded turn batch covered by this pass and this pass cannot tell whether or how you answered it, so say nothing about its answer status. What the message itself says can still belong in the episode.",
         ],
       );
     },
   );
+
+  it("does not mark a message that an observe without a batch stamp names", async () => {
+    const harness = await createRelationalExtractorHarness();
+    const first = await harness.writer.append({ kind: "user_msg", content: "Odbiór jutro?" });
+    const second = await harness.writer.append({ kind: "user_msg", content: "Mam nowy adres." });
+    await harness.writer.append({
+      kind: "agent_msg",
+      content: "Tak, jutro.",
+      response_to: backlogStamp(first),
+    });
+    await harness.writer.append({
+      kind: "agent_observed",
+      content: { reason: "Recorded.", user_entry_ids: [second.id] },
+    });
+    const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+
+    await extractorFor(harness, llm).extractFromStream();
+
+    const prompt = promptOf(llm);
+    expect(chunkLineFor(prompt, second.id)).not.toHaveProperty("outside_turn_batch");
+    expect(prompt).not.toContain("outside_turn_batch");
+    expect(prompt).not.toContain("Recorded.");
+  });
+
+  it("does not mark a message that precedes a reply without a batch stamp", async () => {
+    const harness = await createRelationalExtractorHarness();
+    const first = await harness.writer.append({ kind: "user_msg", content: "Odbiór jutro?" });
+    const second = await harness.writer.append({ kind: "user_msg", content: "Mam nowy adres." });
+    await harness.writer.append({ kind: "agent_msg", content: "Zapisałem nowy adres." });
+    const third = await harness.writer.append({ kind: "user_msg", content: "A godzina?" });
+    await harness.writer.append({
+      kind: "agent_msg",
+      content: "Tak, jutro o dziesiątej.",
+      response_to: backlogStamp(first),
+    });
+    const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+
+    await extractorFor(harness, llm).extractFromStream();
+
+    const prompt = promptOf(llm);
+    // The unstamped reply may have covered the second message; the third arrived after it and
+    // after the stamped reply's batch edge, so only the third is shown to lie outside a batch.
+    expect(chunkLineFor(prompt, second.id)).not.toHaveProperty("outside_turn_batch");
+    expect(chunkLineFor(prompt, third.id)).toHaveProperty("outside_turn_batch", true);
+  });
 
   it("does not mark an arrival based on a silence that only names its batch", async () => {
     const harness = await createRelationalExtractorHarness();

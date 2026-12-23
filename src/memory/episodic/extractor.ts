@@ -229,8 +229,11 @@ function uniqueStreamEntryIds(entries: readonly StreamEntry[]): Episode["source_
   return [...new Set(entries.map((entry) => entry.id))];
 }
 
-function suppressionSources(entry: StreamEntry): string[] | null {
-  if (entry.kind !== "agent_suppressed" || !isPlainRecord(entry.content)) {
+function contentNamedUserEntryIds(entry: StreamEntry): string[] | null {
+  if (
+    (entry.kind !== "agent_suppressed" && entry.kind !== "agent_observed") ||
+    !isPlainRecord(entry.content)
+  ) {
     return null;
   }
 
@@ -242,6 +245,10 @@ function suppressionSources(entry: StreamEntry): string[] | null {
     ...(typeof legacyId === "string" && legacyId.length > 0 ? [legacyId] : []),
     ...batchIds,
   ]);
+}
+
+function suppressionSources(entry: StreamEntry): string[] | null {
+  return entry.kind === "agent_suppressed" ? contentNamedUserEntryIds(entry) : null;
 }
 
 const CHOSEN_SILENCE_RATIONALE_KEY =
@@ -317,6 +324,10 @@ function userEntriesOutsideTurnBatches(
     const through = throughCursors.get(entry.id);
     if (through !== undefined) {
       earliestThroughPosition = Math.min(earliestThroughPosition, positionOf(through) ?? Infinity);
+    } else if (entry.kind === "agent_msg" || entry.kind === "agent_observed") {
+      // A reply or an observe without a batch stamp may have covered anything before it,
+      // so nothing earlier can be shown to lie outside a batch.
+      earliestThroughPosition = Infinity;
     } else if (
       earliestThroughPosition < Infinity &&
       entry.kind === "user_msg" &&
@@ -661,7 +672,7 @@ function buildExtractorPrompt(
       : []),
     ...(hasOutsideTurnBatch
       ? [
-          "An outside_turn_batch mark means this message was outside every recorded turn batch covered by this pass and this pass cannot tell whether or how you answered it, so say nothing about its answer status.",
+          "An outside_turn_batch mark means this message was outside every recorded turn batch covered by this pass and this pass cannot tell whether or how you answered it, so say nothing about its answer status. What the message itself says can still belong in the episode.",
         ]
       : []),
     "Narrative should be 2-5 concise sentences.",
@@ -1459,9 +1470,9 @@ export class EpisodicExtractor {
         }
       }
 
+      for (const id of contentNamedUserEntryIds(entry) ?? []) namedUserEntryIds.add(id);
       const userEntryIds = suppressionSources(entry);
       if (userEntryIds === null) continue;
-      for (const id of userEntryIds) namedUserEntryIds.add(id);
       const rationale = chosenSilenceRationale(entry);
       if (rationale === null) {
         for (const userEntryId of userEntryIds) {
