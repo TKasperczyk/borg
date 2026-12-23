@@ -6,6 +6,14 @@ export const SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE = [
   "I keep statements about the world, or about what other agents did or said, in their natural third-person form.",
 ].join(" ");
 
+export function renderSelfReferenceNoteLines(note: string | undefined): string[] {
+  return note
+    ? [
+        `Self-reference note in the self entity's own words (applies where the memory's language calls for such a form): ${JSON.stringify(note)}`,
+      ]
+    : [];
+}
+
 // The language rule inside SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE is scoped to
 // self-referential content, so anything a generator writes OUTSIDE that scope --
 // a topic-neutral title, a third-person world fact -- has no language anchor and

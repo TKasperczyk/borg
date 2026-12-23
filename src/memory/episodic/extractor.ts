@@ -46,6 +46,7 @@ import type { EntityId, StreamEntryId } from "../../util/ids.js";
 import {
   GENERIC_SELF_ENTITY_VOICE_ANCHOR,
   MEMORY_SOURCE_LANGUAGE_GUIDANCE,
+  renderSelfReferenceNoteLines,
   SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE,
 } from "../../util/self-memory-voice.js";
 import { valueAppearsIn } from "../../util/text-presence.js";
@@ -154,6 +155,7 @@ export type EpisodicExtractorOptions = {
   relationalSlotRepository?: RelationalSlotRepository;
   workingMemoryStore?: Pick<WorkingMemoryStore, "sanitizePendingActionsForRelationalSlot">;
   defaultUser?: string;
+  selfReferenceNote?: string;
   clock?: Clock;
   chunkTokenLimit?: number;
   maxTokens?: number;
@@ -521,6 +523,7 @@ function buildExtractorPrompt(
   selfEntity: SelfPromptEntity | null,
   audienceLabelsById: ReadonlyMap<string, string>,
   options: {
+    selfReferenceNote?: string;
     salienceGateEnabled: boolean;
     protectedSourceEntryIds: readonly StreamEntryId[];
     taskEventContexts: ReadonlyMap<string, TaskEventExtractionContext>;
@@ -669,6 +672,7 @@ function buildExtractorPrompt(
     "- about 0.8: incident, outage, or major decision with lasting consequences;",
     "- about 0.95: critical incident or foundational commitment.",
     selfEntityGuidance,
+    ...renderSelfReferenceNoteLines(options.selfReferenceNote),
     "First-person references inside another participant's message refer to that participant. When retelling what they said about themselves, name that participant and preserve who did or experienced what.",
     `${SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE} Apply this to the narrative body. Keep the title topic-neutral and scannable rather than first-person narration.`,
     MEMORY_SOURCE_LANGUAGE_GUIDANCE,
@@ -1679,6 +1683,7 @@ export class EpisodicExtractor {
                     selfEntity,
                     audienceLabelsById,
                     {
+                      selfReferenceNote: this.options.selfReferenceNote,
                       salienceGateEnabled,
                       protectedSourceEntryIds,
                       taskEventContexts,

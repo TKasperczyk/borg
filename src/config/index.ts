@@ -428,6 +428,7 @@ const anthropicConfigSchema = z
 const configBaseSchema = z.object({
   dataDir: z.string().min(1).default(DEFAULT_DATA_DIR).transform(expandPath),
   defaultUser: z.string().min(1).optional(),
+  selfReferenceNote: z.string().trim().max(300).optional(),
   host_capabilities: z.string().min(1).default(DEFAULT_HOST_CAPABILITIES_SECTION),
   perception: perceptionConfigSchema,
   frameAnomaly: frameAnomalyConfigSchema,

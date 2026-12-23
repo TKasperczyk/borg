@@ -127,6 +127,7 @@ export function buildStreamIngestionCoordinator(
       relationalSlotRepository: options.relationalSlotRepository,
       workingMemoryStore: options.workingMemoryStore,
       defaultUser: options.config.defaultUser,
+      selfReferenceNote: options.config.selfReferenceNote,
       salienceGateEnabled: options.config.episodic.salienceGateEnabled,
       tracer: options.tracer,
       clock: options.clock,

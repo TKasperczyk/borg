@@ -46,6 +46,32 @@ describe("config", () => {
     }
   });
 
+  it("loads an optional self-reference note and limits its trimmed length", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "borg-"));
+    tempDirs.push(dataDir);
+    const configPath = join(dataDir, "config.json");
+    const options = { dataDir, env: {} };
+    const existingConfig = { defaultUser: "reader" };
+    writeJsonFileAtomic(configPath, existingConfig);
+    const withoutNote = loadConfig(options);
+    expect(withoutNote.defaultUser).toBe(existingConfig.defaultUser);
+    expect(withoutNote.selfReferenceNote).toBeUndefined();
+
+    const selfReferenceNote = "I refer to myself by my given name.";
+    writeJsonFileAtomic(configPath, {
+      ...existingConfig,
+      selfReferenceNote: ` ${selfReferenceNote} `,
+    });
+    expect(loadConfig(options).selfReferenceNote).toBe(selfReferenceNote);
+    expect(configSchema.parse({ selfReferenceNote: " \t " }).selfReferenceNote).toBe("");
+
+    const maxLengthNote = "a".repeat(300);
+    expect(configSchema.parse({ selfReferenceNote: ` ${maxLengthNote} ` }).selfReferenceNote).toBe(
+      maxLengthNote,
+    );
+    expect(configSchema.safeParse({ selfReferenceNote: `${maxLengthNote}!` }).success).toBe(false);
+  });
+
   it("defaults the reflection cadence and validates operator bounds", () => {
     expect(DEFAULT_CONFIG.autonomy.triggers.scheduledReflection).toEqual({
       enabled: false,

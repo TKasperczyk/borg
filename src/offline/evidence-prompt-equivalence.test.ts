@@ -358,9 +358,11 @@ it("preserves the 42bdcacd bytes plus the private-reasoning line for merges with
       evidence_context: { lifecycle: "inactive" },
     })),
   };
-  const hashes = [initial, remerge].map((candidate) =>
-    createHash("sha256").update(buildMergePrompt!(candidate, null)).digest("hex"),
-  );
+  const hashes = [initial, remerge].map((candidate) => {
+    const prompt = buildMergePrompt!(candidate, null);
+    expect(buildMergePrompt!(candidate, null, [], "")).toBe(prompt);
+    return createHash("sha256").update(prompt).digest("hex");
+  });
   expect(hashes).toEqual([
     "278abf7c84c105e8f920c81eec1ca9925fc83c0fb8289eb96431ad3b3539661e",
     "6e8b4c56876d138c904b580dcbbf172d9b8bde63b25a1fb3ca8a4ea9a8ef312e",

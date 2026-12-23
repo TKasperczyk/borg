@@ -2959,6 +2959,7 @@ describe("episodic extractor", () => {
     harness: Awaited<ReturnType<typeof createRelationalExtractorHarness>>,
     llm: FakeLLMClient,
     chunkTokenLimit?: number,
+    selfReferenceNote?: string,
   ) {
     return new EpisodicExtractor({
       dataDir: harness.tempDir,
@@ -2968,6 +2969,7 @@ describe("episodic extractor", () => {
       model: "claude-haiku",
       entityRepository: harness.entityRepository,
       relationalSlotRepository: harness.relationalSlotRepository,
+      selfReferenceNote,
       clock: harness.clock,
       chunkTokenLimit,
     });
@@ -3079,6 +3081,38 @@ describe("episodic extractor", () => {
       `);
     expect(promptOf(stampedLlm).replace(stamped.id, unstamped.id)).toBe(prompt);
     expect(promptOf(observedLlm)).toBe(prompt);
+  });
+
+  it("inserts one quoted self-reference note immediately after the self entity", async () => {
+    const harness = await createRelationalExtractorHarness();
+    const selfName = "Nova";
+    const selfId = harness.entityRepository.resolve(selfName, {
+      kind: "self",
+      provenance: "assistant_seeded",
+    });
+    await harness.writer.append({ kind: "user_msg", content: "The pickup moved to Friday." });
+    const note = 'I call myself "Nova".\nI use my given name.';
+    const notes = [undefined, "", note];
+    const llm = new FakeLLMClient({ responses: notes.map(() => createEpisodeToolResponse([])) });
+    for (const selfReferenceNote of notes) {
+      await extractorFor(harness, llm, undefined, selfReferenceNote).extractFromStream();
+    }
+
+    expect(llm.requests).toHaveLength(notes.length);
+    const [unset, empty, configured] = llm.requests.map((request) =>
+      String(request.messages[0]?.content ?? ""),
+    );
+    expect(empty).toBe(unset);
+    const expectedLines = unset!.split("\n");
+    const selfAnchor = `You are entity ${selfId} (${selfName});`;
+    const selfIndex = expectedLines.findIndex((line) => line.startsWith(selfAnchor));
+    expect(selfIndex).toBeGreaterThanOrEqual(0);
+    expectedLines.splice(
+      selfIndex + 1,
+      0,
+      String.raw`Self-reference note in the self entity's own words (applies where the memory's language calls for such a form): "I call myself \"Nova\".\nI use my given name."`,
+    );
+    expect(configured).toBe(expectedLines.join("\n"));
   });
 
   it.each(["agent_msg", "agent_suppressed"] as const)(

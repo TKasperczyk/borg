@@ -37,6 +37,7 @@ import {
 import { ManualClock } from "../../util/clock.js";
 import {
   MEMORY_SOURCE_LANGUAGE_GUIDANCE,
+  renderSelfReferenceNoteLines,
   SELF_REFERENTIAL_MEMORY_VOICE_GUIDANCE,
 } from "../../util/self-memory-voice.js";
 
@@ -1690,8 +1691,10 @@ describe("consolidator process", () => {
     const llm = new FakeLLMClient({
       responses: [createConsolidationResponse("Merged audit", "Alice audited the pages.")],
     });
+    const selfReferenceNote = "I refer to myself by my given name.";
     const harness = await createOfflineTestHarness({
       llmClient: llm,
+      configOverrides: { selfReferenceNote },
     });
     cleanup.push(harness.cleanup);
     const selfEntityId = harness.entityRepository.resolve("Nova", {
@@ -1730,7 +1733,13 @@ describe("consolidator process", () => {
 
     expect(result.changes).toHaveLength(1);
     expect(harness.entityRepository.getSelf()?.canonical_name).toBe("Nova");
-    expect(prompt).toContain(`I am Nova (${selfEntityId});`);
+    const lines = prompt.split("\n");
+    const selfAnchor = `I am Nova (${selfEntityId});`;
+    const selfIndex = lines.findIndex((line) => line.startsWith(selfAnchor));
+    expect(selfIndex).toBeGreaterThanOrEqual(0);
+    const [noteLine] = renderSelfReferenceNoteLines(selfReferenceNote);
+    expect(lines[selfIndex + 1]).toBe(noteLine);
+    expect(lines.filter((line) => line === noteLine)).toHaveLength(1);
     expect(prompt).toContain(
       "I treat first-person references inside another participant's message as referring to that participant. When I retell what they said about themselves, I name that participant and preserve who did or experienced what. I preserve the subject of every source statement when merging episodes.",
     );

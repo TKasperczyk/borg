@@ -807,6 +807,7 @@ export function createBorgFacades(deps: BorgDependencies): BorgFacades {
           relationalSlotRepository: deps.relationalSlotRepository,
           workingMemoryStore: deps.workingMemoryStore,
           defaultUser: deps.config.defaultUser,
+          selfReferenceNote: deps.config.selfReferenceNote,
           salienceGateEnabled: deps.config.episodic.salienceGateEnabled,
           tracer: deps.tracer,
           clock: deps.clock,
