@@ -18,10 +18,11 @@ import {
 import type { EntityRepository } from "../commitments/index.js";
 import {
   StreamReader,
+  activeSessionTranscriptEntries,
   filterActiveStreamEntries,
   isEpisodicSourceEntry,
   isNarrativeStreamEntry,
-  loadActiveSessionTranscriptEntries,
+  loadSessionStreamEntries,
   readStreamEntryAtOffset,
   streamEntryObservedAt,
   taskEventSchema,
@@ -226,10 +227,7 @@ function uniqueStreamEntryIds(entries: readonly StreamEntry[]): Episode["source_
   return [...new Set(entries.map((entry) => entry.id))];
 }
 
-function suppressionSources(entry: StreamEntry): {
-  userEntryIds: string[];
-  hasBatchStamp: boolean;
-} | null {
+function suppressionSources(entry: StreamEntry): string[] | null {
   if (entry.kind !== "agent_suppressed" || !isPlainRecord(entry.content)) {
     return null;
   }
@@ -238,13 +236,10 @@ function suppressionSources(entry: StreamEntry): {
   const batchIds = Array.isArray(batch)
     ? batch.filter((id): id is string => typeof id === "string" && id.length > 0)
     : [];
-  return {
-    userEntryIds: uniqueStrings([
-      ...(typeof legacyId === "string" && legacyId.length > 0 ? [legacyId] : []),
-      ...batchIds,
-    ]),
-    hasBatchStamp: batchIds.length > 0,
-  };
+  return uniqueStrings([
+    ...(typeof legacyId === "string" && legacyId.length > 0 ? [legacyId] : []),
+    ...batchIds,
+  ]);
 }
 
 const CHOSEN_SILENCE_RATIONALE_KEY =
@@ -304,6 +299,33 @@ function streamOrderComparator(
 
     return left.timestamp - right.timestamp;
   };
+}
+
+function userEntriesOutsideTurnBatches(
+  entries: readonly StreamEntry[],
+  throughCursors: ReadonlyMap<StreamEntryId, StreamCursor>,
+  namedUserEntryIds: ReadonlySet<string>,
+  positionOf: (cursor: StreamCursor) => number | undefined,
+): Set<StreamEntryId> {
+  const outside = new Set<StreamEntryId>();
+  // Walking backwards keeps the earliest batch edge of any terminal after this entry.
+  let earliestThroughPosition = Infinity;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    const through = throughCursors.get(entry.id);
+    if (through !== undefined) {
+      earliestThroughPosition = Math.min(earliestThroughPosition, positionOf(through) ?? Infinity);
+    } else if (
+      earliestThroughPosition < Infinity &&
+      entry.kind === "user_msg" &&
+      !namedUserEntryIds.has(entry.id) &&
+      (positionOf({ ts: entry.timestamp, entryId: entry.id }) ?? -Infinity) >
+        earliestThroughPosition
+    ) {
+      outside.add(entry.id);
+    }
+  }
+  return outside;
 }
 
 function perceptionSignalFromEntry(entry: StreamEntry): AffectiveSignal | null {
@@ -503,25 +525,26 @@ function buildExtractorPrompt(
     protectedSourceEntryIds: readonly StreamEntryId[];
     taskEventContexts: ReadonlyMap<string, TaskEventExtractionContext>;
     chosenSilences: ReadonlyMap<string, ChosenSilenceExtractionContext>;
-    batchUserEntryIds: ReadonlySet<string> | null;
-    carriedBacklogSources: ReadonlyMap<StreamEntryId, readonly StreamEntry[]>;
+    outsideTurnBatchUserEntryIds: ReadonlySet<StreamEntryId>;
+    carriedReplySources: ReadonlyMap<StreamEntryId, readonly StreamEntry[]>;
+    observeClosedBatchAt: ReadonlyMap<StreamEntryId, number>;
   },
 ): string {
   const sendersById = new Map(
     senderParticipants.map((participant) => [participant.entity_id, participant]),
   );
   let hasOutsideTurnBatch = false;
-  let hasCarriedBacklogSources = false;
+  let hasCarriedReplySources = false;
+  let hasObserveAnnotation = false;
   const lines = chunk.map((entry) => {
     const taskContext = options.taskEventContexts.get(entry.id);
     const chosenSilence = options.chosenSilences.get(entry.id);
-    const carried = options.carriedBacklogSources.get(entry.id);
-    const outsideTurnBatch =
-      entry.kind === "user_msg" &&
-      options.batchUserEntryIds !== null &&
-      !options.batchUserEntryIds.has(entry.id);
+    const carried = options.carriedReplySources.get(entry.id);
+    const observeClosedAt = options.observeClosedBatchAt.get(entry.id);
+    const outsideTurnBatch = options.outsideTurnBatchUserEntryIds.has(entry.id);
     hasOutsideTurnBatch ||= outsideTurnBatch;
-    hasCarriedBacklogSources ||= carried !== undefined;
+    hasCarriedReplySources ||= carried !== undefined;
+    hasObserveAnnotation ||= observeClosedAt !== undefined;
     const sender =
       entry.sender_entity_id === null || entry.sender_entity_id === undefined
         ? undefined
@@ -534,9 +557,7 @@ function buildExtractorPrompt(
       kind: entry.kind,
       sender_entity_id: entry.sender_entity_id ?? undefined,
       sender_display_name: sender?.display_name,
-      // An observe's stored reason is private reasoning with no framing in this prompt,
-      // so its line carries structure only.
-      content: entry.kind === "agent_observed" ? undefined : entry.content,
+      content: entry.content,
       ...frameAnomalyAnnotationFields(entry.frame_anomalies),
       conversation: entry.conversation,
       audience:
@@ -560,6 +581,7 @@ function buildExtractorPrompt(
               your_private_reasoning_never_sent: chosenSilence.rationale,
             },
       carried_user_entry_ids: carried?.map((source) => source.id),
+      observe_closed_batch_at: observeClosedAt,
       outside_turn_batch: outsideTurnBatch ? true : undefined,
     });
   });
@@ -624,9 +646,14 @@ function buildExtractorPrompt(
           'Keep that reasoning out of the sender\'s facts: it is your judgment about whether to reply, not something the sender said, did, or is. A reason such as "no new material in it" must not become a judgment about the sender, and it is never evidence for relational_slot_updates.',
           "Choosing not to reply is your own action. Whether the message and that choice warrant an episode stays your judgment.",
         ]),
-    ...(hasCarriedBacklogSources
+    ...(hasCarriedReplySources
       ? [
-          "A closing record's carried_user_entry_ids link to incoming messages in its batch recovered from outside this window. Cite the messages you use in source_stream_ids and read agent_observed as an observation without a reply.",
+          "A reply's carried_user_entry_ids link to incoming messages in its batch recovered from outside this window. Cite the messages you use in source_stream_ids.",
+        ]
+      : []),
+    ...(hasObserveAnnotation
+      ? [
+          "An observe_closed_batch_at timestamp records when an observation closed this message's batch without sending a reply, so you may describe that closure without saying whether the message was answered at any other time.",
         ]
       : []),
     ...(hasOutsideTurnBatch
@@ -1289,6 +1316,7 @@ export class EpisodicExtractor {
     chunkById: Map<string, StreamEntry>,
     contextEntries: readonly StreamEntry[],
     relationalSlotSubjects: readonly RelationalSlotSubject[],
+    windowUserEntryIds: ReadonlySet<string>,
     sessionId: SessionId,
   ): void {
     const relationalSlotRepository = this.options.relationalSlotRepository;
@@ -1298,6 +1326,7 @@ export class EpisodicExtractor {
     }
 
     const sourceEntries = sourceEntriesFromRelationalSlotUpdate(candidate, chunkById);
+    if (!sourceEntries.some((entry) => windowUserEntryIds.has(entry.id))) return;
 
     if (candidate.subject_entity_id === RELATIONAL_SLOT_CURRENT_SENDER_SUBJECT_REF) {
       const senderEntityIds = senderEntityIdsForRelationalSlot(sourceEntries);
@@ -1405,38 +1434,30 @@ export class EpisodicExtractor {
     // to the model with it.
     const suppressedUserEntryIds = new Set<string>();
     const chosenSilenceByUserEntryId = new Map<string, ChosenSilence>();
-    const carriedUserEntryIds = new Set<string>();
-    const missingBacklogSources = new Map<StreamEntryId, StreamEntryId[]>();
+    const carryRequests = new Map<StreamEntry, { ids: readonly string[]; rationale?: string }>();
     const repliedOrObservedUserEntryIds = new Set<string>();
-    const batchUserEntryIds = new Set<string>();
-    let hasBatchStamp = false;
+    const namedUserEntryIds = new Set<string>();
+    const throughCursors = new Map<StreamEntryId, StreamCursor>();
 
     for (const entry of activeWindowEntries) {
       const stamp = entry.response_to;
+      const isReplyOrObserve = entry.kind === "agent_msg" || entry.kind === "agent_observed";
       if (
-        (entry.kind === "agent_msg" || entry.kind === "agent_observed") &&
         stamp?.kind === "stream_backlog" &&
-        stamp.source_entry_ids.length > 0
+        (isReplyOrObserve || entry.kind === "agent_suppressed")
       ) {
-        hasBatchStamp = true;
-        const missingIds: StreamEntryId[] = [];
-        for (const id of stamp.source_entry_ids) {
-          batchUserEntryIds.add(id);
-          repliedOrObservedUserEntryIds.add(id);
-          if (!windowUserEntryIds.has(id)) {
-            carriedUserEntryIds.add(id);
-            missingIds.push(id);
-          }
+        throughCursors.set(entry.id, stamp.through_cursor_inclusive);
+        for (const id of stamp.source_entry_ids) namedUserEntryIds.add(id);
+        if (isReplyOrObserve) {
+          for (const id of stamp.source_entry_ids) repliedOrObservedUserEntryIds.add(id);
+          const ids = stamp.source_entry_ids.filter((id) => !windowUserEntryIds.has(id));
+          if (ids.length > 0) carryRequests.set(entry, { ids });
         }
-        if (missingIds.length > 0) missingBacklogSources.set(entry.id, missingIds);
-        continue;
       }
 
-      const suppression = suppressionSources(entry);
-      if (suppression === null) continue;
-      const { userEntryIds } = suppression;
-      hasBatchStamp ||= suppression.hasBatchStamp;
-      for (const id of userEntryIds) batchUserEntryIds.add(id);
+      const userEntryIds = suppressionSources(entry);
+      if (userEntryIds === null) continue;
+      for (const id of userEntryIds) namedUserEntryIds.add(id);
       const rationale = chosenSilenceRationale(entry);
       if (rationale === null) {
         for (const userEntryId of userEntryIds) {
@@ -1445,25 +1466,67 @@ export class EpisodicExtractor {
         continue;
       }
 
-      const hasWindowMessage = userEntryIds.some((id) => windowUserEntryIds.has(id));
-      for (const userEntryId of userEntryIds) {
-        if (!hasWindowMessage) {
-          carriedUserEntryIds.add(userEntryId);
-        } else if (!windowUserEntryIds.has(userEntryId)) {
-          continue;
+      const inWindow = userEntryIds.filter((id) => windowUserEntryIds.has(id));
+      if (inWindow.length === 0 && userEntryIds.length > 0) {
+        carryRequests.set(entry, { ids: userEntryIds, rationale });
+      } else {
+        for (const id of inWindow) {
+          chosenSilenceByUserEntryId.set(id, { entry, rationale });
         }
-        chosenSilenceByUserEntryId.set(userEntryId, { entry, rationale });
       }
     }
 
+    const requestedCarryIds = new Set([...carryRequests.values()].flatMap(({ ids }) => ids));
+    const { dataDir, entryIndex, entityRepository } = this.options;
+    const windowIds = new Set(contextEntries.map((entry) => entry.id));
+    const missingCursorIds = [...throughCursors.values()]
+      .map((cursor) => cursor.entryId)
+      .filter((id) => !windowIds.has(id));
+    const useIndexedOrder = entryIndex !== undefined && missingCursorIds.length > 0;
+    const indexedIds = new Set([...requestedCarryIds, ...missingCursorIds]);
+    if (useIndexedOrder) {
+      for (const entry of contextEntries) {
+        if (entry.entry_index === undefined) indexedIds.add(entry.id);
+      }
+    }
+    const indexedRecords =
+      indexedIds.size > 0 ? entryIndex?.lookupMany([...indexedIds]) : undefined;
+    const fallbackStream =
+      entryIndex === undefined && indexedIds.size > 0
+        ? await loadSessionStreamEntries(reader)
+        : null;
+    const positions = new Map(
+      (fallbackStream ?? contextEntries).map((entry, order) => [entry.id, { entry, order }]),
+    );
+    const outsideTurnBatchUserEntryIds = userEntriesOutsideTurnBatches(
+      activeWindowEntries,
+      throughCursors,
+      namedUserEntryIds,
+      (cursor) => {
+        const local = positions.get(cursor.entryId);
+        if (local?.entry.timestamp === cursor.ts && local.entry.session_id === session) {
+          if (!useIndexedOrder) return local.order;
+          if (local.entry.entry_index !== undefined) return local.entry.entry_index;
+        }
+        const indexed = indexedRecords?.get(cursor.entryId);
+        return indexed?.timestamp === cursor.ts && indexed.session_id === session
+          ? (indexed.entry_index ?? undefined)
+          : undefined;
+      },
+    );
+
     // A closing record can name messages already covered by the watermark.
     // Recover their source lines only for this extraction pass.
-    const carriedEntries: StreamEntry[] = [];
-    if (carriedUserEntryIds.size > 0) {
-      const { dataDir, entryIndex, entityRepository } = this.options;
-      if (entryIndex !== undefined) {
-        const records = [...entryIndex.lookupMany([...carriedUserEntryIds]).values()]
-          .filter((record) => record.active && record.session_id === session)
+    const recoveredEntries: StreamEntry[] = [];
+    if (requestedCarryIds.size > 0) {
+      if (indexedRecords !== undefined) {
+        const records = [...indexedRecords.values()]
+          .filter(
+            (record) =>
+              requestedCarryIds.has(record.entry_id) &&
+              record.active &&
+              record.session_id === session,
+          )
           .sort((left, right) => left.byte_offset - right.byte_offset);
         for (const record of records) {
           const entry = readStreamEntryAtOffset({
@@ -1477,40 +1540,62 @@ export class EpisodicExtractor {
             entry.id === record.entry_id &&
             entry.session_id === session
           ) {
-            carriedEntries.push(normalizeAudience(entityRepository.resolveReferences(entry)));
+            recoveredEntries.push(entityRepository.resolveReferences(entry));
           }
         }
-      } else {
-        const transcript = await loadActiveSessionTranscriptEntries(reader);
+      } else if (fallbackStream !== null) {
+        const transcript = activeSessionTranscriptEntries(fallbackStream);
         for (const entry of transcript) {
           if (
             entry.kind === "user_msg" &&
             entry.session_id === session &&
-            carriedUserEntryIds.has(entry.id)
+            requestedCarryIds.has(entry.id)
           ) {
-            carriedEntries.push(normalizeAudience(entry));
+            recoveredEntries.push(entry);
           }
         }
       }
     }
 
-    const carriedById = new Map(carriedEntries.map((entry) => [entry.id, entry]));
-    const carriedBacklogSources = new Map<StreamEntryId, StreamEntry[]>();
-    for (const [terminalId, ids] of missingBacklogSources) {
-      const sources = [...new Set(ids)].flatMap((id) => carriedById.get(id) ?? []);
-      if (sources.length > 0) carriedBacklogSources.set(terminalId, sources);
+    const recoveredById = new Map<string, StreamEntry>(
+      recoveredEntries.map((entry) => [entry.id, entry]),
+    );
+    const carriedById = new Map<StreamEntryId, StreamEntry>();
+    const carriedReplySources = new Map<StreamEntryId, StreamEntry[]>();
+    const observeClosedBatchAt = new Map<StreamEntryId, number>();
+    for (const [terminal, { ids, rationale }] of carryRequests) {
+      const sources = [...new Set(ids)].flatMap((id) => recoveredById.get(id) ?? []);
+      const terminalTokens = terminal.kind === "agent_msg" ? estimateTokens(terminal) : 0;
+      if (
+        sources.length === 0 ||
+        sources.reduce((tokens, source) => tokens + estimateTokens(source), terminalTokens) >
+          this.chunkTokenLimit
+      ) {
+        continue;
+      }
+      const carried = sources.map((source) => {
+        const entry = carriedById.get(source.id) ?? normalizeAudience(source);
+        carriedById.set(entry.id, entry);
+        return entry;
+      });
+      if (terminal.kind === "agent_msg") {
+        carriedReplySources.set(terminal.id, carried);
+      } else if (terminal.kind === "agent_observed") {
+        for (const entry of carried) observeClosedBatchAt.set(entry.id, terminal.timestamp);
+      } else if (rationale !== undefined) {
+        for (const entry of carried)
+          chosenSilenceByUserEntryId.set(entry.id, { entry: terminal, rationale });
+      }
     }
 
-    const extractionWindow = activeWindowEntries.flatMap((entry) =>
-      entry.kind !== "agent_observed"
-        ? [entry]
-        : carriedBacklogSources.has(entry.id)
-          ? [normalizeAudience(entry)]
-          : [],
-    );
+    const carriedEntries = recoveredEntries.flatMap((entry) => carriedById.get(entry.id) ?? []);
+    const extractionWindow = activeWindowEntries.filter((entry) => entry.kind !== "agent_observed");
     const activeContextEntries = [...carriedEntries, ...extractionWindow];
+    const standaloneCarry = carriedEntries.filter(
+      (entry) => chosenSilenceByUserEntryId.has(entry.id) || observeClosedBatchAt.has(entry.id),
+    );
     if (
-      carriedBacklogSources.size > 0 &&
+      carriedReplySources.size > 0 &&
       activeContextEntries.every((entry) => entry.entry_index !== undefined)
     ) {
       activeContextEntries.sort((left, right) => left.entry_index! - right.entry_index!);
@@ -1520,9 +1605,8 @@ export class EpisodicExtractor {
     );
     const activeContextById = new Map(activeContextEntries.map((entry) => [entry.id, entry]));
     const extractableStreamEntries = [
-      ...carriedEntries.filter((entry) => chosenSilenceByUserEntryId.has(entry.id)),
+      ...standaloneCarry,
       ...extractionWindow.filter((entry) => {
-        if (entry.kind === "agent_observed") return true;
         if (!isEpisodicSourceEntry(entry)) return false;
         return (
           entry.kind !== "user_msg" ||
@@ -1547,14 +1631,14 @@ export class EpisodicExtractor {
     const chunks = chunkEntries(
       extractableStreamEntries,
       this.chunkTokenLimit,
-      carriedBacklogSources,
+      carriedReplySources,
     );
     const selfEntity = this.options.entityRepository.getSelf();
 
     for (const entries of chunks) {
       const chunkById = new Map(entries.map((entry) => [entry.id, entry]));
       const chunk =
-        carriedBacklogSources.size === 0 ? entries : [...chunkById.values()].sort(streamOrder);
+        carriedReplySources.size === 0 ? entries : [...chunkById.values()].sort(streamOrder);
       const taskEventContexts = taskEventContextsForChunk(chunk, activeContextById);
       const chosenSilences = chosenSilenceContextsForChunk(chunk, chosenSilenceByUserEntryId);
       const protectedSourceEntryIds = this.salienceGateEnabled
@@ -1599,8 +1683,9 @@ export class EpisodicExtractor {
                       protectedSourceEntryIds,
                       taskEventContexts,
                       chosenSilences,
-                      batchUserEntryIds: hasBatchStamp ? batchUserEntryIds : null,
-                      carriedBacklogSources,
+                      outsideTurnBatchUserEntryIds,
+                      carriedReplySources,
+                      observeClosedBatchAt,
                     },
                   ),
                 },
@@ -1653,6 +1738,7 @@ export class EpisodicExtractor {
           chunkById,
           activeContextEntries,
           relationalSlotSubjects,
+          windowUserEntryIds,
           session,
         );
       }

@@ -2958,6 +2958,7 @@ describe("episodic extractor", () => {
   function extractorFor(
     harness: Awaited<ReturnType<typeof createRelationalExtractorHarness>>,
     llm: FakeLLMClient,
+    chunkTokenLimit?: number,
   ) {
     return new EpisodicExtractor({
       dataDir: harness.tempDir,
@@ -2968,6 +2969,7 @@ describe("episodic extractor", () => {
       entityRepository: harness.entityRepository,
       relationalSlotRepository: harness.relationalSlotRepository,
       clock: harness.clock,
+      chunkTokenLimit,
     });
   }
 
@@ -3002,11 +3004,20 @@ describe("episodic extractor", () => {
     const reply = { kind: "agent_msg", content: "W piątek." } as const;
     const unstamped = await harness.writer.append(reply);
     const stamped = await harness.writer.append({ ...reply, response_to: backlogStamp(user) });
+    const observed = await harness.writer.append({
+      kind: "agent_observed",
+      content: { reason: "Private observe reason." },
+      response_to: backlogStamp(user),
+    });
     const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
     const stampedLlm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+    const observedLlm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
 
     await extractorFor(harness, llm).extractFromStream({ entryIds: [user.id, unstamped.id] });
     await extractorFor(harness, stampedLlm).extractFromStream({ entryIds: [user.id, stamped.id] });
+    await extractorFor(harness, observedLlm).extractFromStream({
+      entryIds: [user.id, unstamped.id, observed.id],
+    });
 
     const prompt = promptOf(llm);
     const defaultUserId = harness.entityRepository.resolve("user", {
@@ -3067,84 +3078,137 @@ describe("episodic extractor", () => {
         </relational_slot_subjects>"
       `);
     expect(promptOf(stampedLlm).replace(stamped.id, unstamped.id)).toBe(prompt);
+    expect(promptOf(observedLlm)).toBe(prompt);
   });
 
-  it("marks only the incoming message outside every batch in the window", async () => {
+  it.each(["agent_msg", "agent_suppressed"] as const)(
+    "marks only arrivals between the batch cursor and its %s",
+    async (kind) => {
+      const harness = await createRelationalExtractorHarness();
+      const earlier = await harness.writer.append({
+        kind: "user_msg",
+        content: "Czy to jest gotowe?",
+      });
+      await harness.writer.append({ kind: "agent_msg", content: "Tak." });
+      const [replied, observed, silenced, gated, outside] = await harness.writer.appendMany([
+        { kind: "user_msg", content: "Kiedy odbiór?" },
+        { kind: "user_msg", content: "Mam nowy adres." },
+        { kind: "user_msg", content: "Przesyłam ten sam link." },
+        { kind: "user_msg", content: "Wiadomość zatrzymana przez bramkę." },
+        { kind: "user_msg", content: "Czy trzeba zadzwonić?" },
+      ]);
+      const reply = await harness.writer.append({
+        kind,
+        content:
+          kind === "agent_msg"
+            ? "W piątek."
+            : { user_entry_ids: [replied!.id], decision_rationale: "Znam już termin." },
+        response_to: backlogStamp(replied!),
+      });
+      await harness.writer.appendMany([
+        {
+          kind: "agent_observed",
+          content: { reason: "Recorded." },
+          response_to: backlogStamp(observed!),
+        },
+        {
+          kind: "agent_suppressed",
+          content: { user_entry_ids: [silenced!.id], decision_rationale: "Znam już ten link." },
+        },
+        {
+          kind: "agent_suppressed",
+          content: { user_entry_ids: [gated!.id], reason: "generation_gate" },
+        },
+      ]);
+      const late = await harness.writer.append({ kind: "user_msg", content: "Dziękuję." });
+      const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+
+      await extractorFor(harness, llm).extractFromStream();
+
+      const prompt = promptOf(llm);
+      for (const entry of [earlier, replied!, observed!, silenced!, late]) {
+        expect(chunkLineFor(prompt, entry.id)).not.toHaveProperty("outside_turn_batch");
+      }
+      if (kind === "agent_msg") {
+        expect(chunkLineFor(prompt, reply.id)).not.toHaveProperty("outside_turn_batch");
+      }
+      expect(chunkLineFor(prompt, outside!.id)).toHaveProperty("outside_turn_batch", true);
+      expect(prompt).not.toContain(gated!.id);
+      expect(prompt.match(/"outside_turn_batch":true/g)).toHaveLength(1);
+      expect(prompt.split("\n").filter((line) => line.startsWith("An outside_turn_batch"))).toEqual(
+        [
+          "An outside_turn_batch mark means this message was outside every recorded turn batch covered by this pass and this pass cannot tell whether or how you answered it, so say nothing about its answer status.",
+        ],
+      );
+    },
+  );
+
+  it("does not mark an arrival based on a silence that only names its batch", async () => {
     const harness = await createRelationalExtractorHarness();
-    const [replied, observed, silenced, gated, outside] = await harness.writer.appendMany([
-      { kind: "user_msg", content: "Kiedy odbiór?" },
-      { kind: "user_msg", content: "Mam nowy adres." },
-      { kind: "user_msg", content: "Przesyłam ten sam link." },
-      { kind: "user_msg", content: "Wiadomość zatrzymana przez bramkę." },
-      { kind: "user_msg", content: "Czy trzeba zadzwonić?" },
-    ]);
-    const reply = await harness.writer.append({
-      kind: "agent_msg",
-      content: "W piątek.",
-      response_to: backlogStamp(replied!),
+    const user = await harness.writer.append({ kind: "user_msg", content: "Odbiór jutro." });
+    const outside = await harness.writer.append({ kind: "user_msg", content: "Mam nowy adres." });
+    await harness.writer.append({
+      kind: "agent_suppressed",
+      content: { user_entry_ids: [user.id], decision_rationale: "Znam termin." },
     });
-    await harness.writer.appendMany([
-      {
-        kind: "agent_observed",
-        content: { reason: "Recorded." },
-        response_to: backlogStamp(observed!),
-      },
-      {
-        kind: "agent_suppressed",
-        content: { user_entry_ids: [silenced!.id], decision_rationale: "Znam już ten link." },
-      },
-      {
-        kind: "agent_suppressed",
-        content: { user_entry_ids: [gated!.id], reason: "generation_gate" },
-      },
-    ]);
     const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
 
     await extractorFor(harness, llm).extractFromStream();
 
     const prompt = promptOf(llm);
-    for (const entry of [replied!, reply, observed!, silenced!]) {
-      expect(chunkLineFor(prompt, entry.id)).not.toHaveProperty("outside_turn_batch");
-    }
-    expect(chunkLineFor(prompt, outside!.id)).toHaveProperty("outside_turn_batch", true);
-    expect(prompt).not.toContain(gated!.id);
-    expect(prompt.match(/"outside_turn_batch":true/g)).toHaveLength(1);
-    expect(prompt.split("\n").filter((line) => line.startsWith("An outside_turn_batch"))).toEqual([
-      "An outside_turn_batch mark means this message was outside every recorded turn batch covered by this pass and this pass cannot tell whether or how you answered it, so say nothing about its answer status.",
-    ]);
+    expect(chunkLineFor(prompt, outside.id)).not.toHaveProperty("outside_turn_batch");
+    expect(prompt).not.toContain("outside_turn_batch");
   });
 
   it.each(["agent_msg", "agent_observed"] as const)(
-    "keeps carried sources and their %s together across a chunk boundary",
+    "extracts carried sources from a window closed by %s",
     async (kind) => {
-      const llm = new FakeLLMClient({ responses: [createEpisodeToolResponse([])] });
+      const llm = new FakeLLMClient();
       const harness = await createOfflineTestHarness({ llmClient: llm });
       cleanup.push(harness.cleanup);
       const { streamWriter, episodicRepository: repo, db, clock } = harness;
       const { entryIndex } = harness.createContext();
-      const first = await streamWriter.append({ kind: "user_msg", content: "Czy odbiór jutro?" });
-      const second = await streamWriter.append({ kind: "user_msg", content: "W porcie?" });
-      const outside = await streamWriter.append({ kind: "user_msg", content: "Mam nowy adres." });
+      const limit = 3;
+      const first = await streamWriter.append({
+        kind: "user_msg",
+        content: "Czy odbiór jutro?",
+        token_estimate: 1,
+      });
+      const second = await streamWriter.append({
+        kind: "user_msg",
+        content: "W porcie?",
+        token_estimate: 1,
+      });
+      const outside = await streamWriter.append({
+        kind: "user_msg",
+        content: "Mam nowy adres.",
+        token_estimate: limit,
+      });
       const responseTo = backlogStamp(first, second);
+      const reason = "Private observe reason.";
       const terminal = await streamWriter.append({
         kind,
-        content: kind === "agent_msg" ? "Tak, o dziesiątej." : { reason: "Recorded." },
+        content: kind === "agent_msg" ? "Tak, o dziesiątej." : { reason },
         response_to: responseTo,
+        token_estimate: 1,
       });
-      const sourceIds = [first.id, second.id, terminal.id];
-      llm.pushResponse(
-        createEpisodeToolResponse([
-          {
-            title: "Odbiór w porcie",
-            narrative: "Dostałem pytania o termin odbioru w porcie.",
-            source_stream_ids: sourceIds,
-            participants: [],
-            tags: [],
-            confidence: 0.9,
-            significance: 0.4,
-          },
-        ]),
-      );
+      const isReply = kind === "agent_msg";
+      const carriedIds = [first.id, second.id];
+      const sourceIds = isReply ? [...carriedIds, terminal.id] : carriedIds;
+      const episodeResponse = createEpisodeToolResponse([
+        {
+          title: "Odbiór w porcie",
+          narrative: "Dostałem pytania o termin odbioru w porcie.",
+          source_stream_ids: sourceIds,
+          participants: [],
+          tags: [],
+          confidence: 0.9,
+          significance: 0.4,
+        },
+      ]);
+      const emptyResponse = createEpisodeToolResponse([]);
+      llm.pushResponse(isReply ? emptyResponse : episodeResponse);
+      llm.pushResponse(isReply ? episodeResponse : emptyResponse);
       const watermarkRepository = new StreamWatermarkRepository({ db, clock });
       const processName = "episodic-extractor";
       watermarkRepository.set(processName, DEFAULT_SESSION_ID, {
@@ -3160,7 +3224,7 @@ describe("episodic extractor", () => {
           model: "claude-haiku",
           entityRepository: harness.entityRepository,
           entryIndex,
-          chunkTokenLimit: 1,
+          chunkTokenLimit: limit,
         }),
         entryIndex,
         watermarkRepository,
@@ -3179,27 +3243,135 @@ describe("episodic extractor", () => {
       });
 
       expect(llm.requests).toHaveLength(2);
-      expect(chunkLineFor(promptOf(llm), outside.id)).toHaveProperty("outside_turn_batch", true);
-      const answerPrompt = String(llm.requests[1]!.messages[0]!.content);
-      expect(answerPrompt.match(/^\{"id":"[^"]+"/gm)).toEqual(
+      const requests = llm.requests.map((request) => String(request.messages[0]!.content));
+      const [outsidePrompt, carryPrompt] = isReply ? requests : requests.toReversed();
+      expect(chunkLineFor(outsidePrompt!, outside.id)).toHaveProperty("outside_turn_batch", true);
+      expect(carryPrompt!.match(/^\{"id":"[^"]+"/gm)).toEqual(
         sourceIds.map((id) => `{"id":"${id}"`),
       );
-      expect(chunkLineFor(answerPrompt, terminal.id)).toMatchObject({
-        kind,
-        carried_user_entry_ids: [first.id, second.id],
-      });
-      if (kind === "agent_observed") {
-        expect(chunkLineFor(answerPrompt, terminal.id)).not.toHaveProperty("content");
-        expect(answerPrompt).not.toContain("Recorded.");
+      const observeGuidance =
+        "An observe_closed_batch_at timestamp records when an observation closed this message's batch without sending a reply, so you may describe that closure without saying whether the message was answered at any other time.";
+      expect(outsidePrompt).not.toContain("observe_closed_batch_at");
+      if (isReply) {
+        expect(chunkLineFor(carryPrompt!, terminal.id)).toMatchObject({
+          kind,
+          carried_user_entry_ids: carriedIds,
+        });
+        expect(carryPrompt).not.toContain("observe_closed_batch_at");
+      } else {
+        for (const prompt of requests) {
+          expect(prompt).not.toContain(terminal.id);
+          expect(prompt).not.toContain(reason);
+        }
+        for (const id of carriedIds) {
+          expect(chunkLineFor(carryPrompt!, id)).toHaveProperty(
+            "observe_closed_batch_at",
+            terminal.timestamp,
+          );
+        }
+        expect(carryPrompt!.split("\n").filter((line) => line === observeGuidance)).toHaveLength(1);
       }
-      expect(answerPrompt).not.toContain("outside_turn_batch");
-      expect(await repo.findBySourceStreamIds(sourceIds)).toMatchObject({
-        source_stream_ids: sourceIds,
-      });
+      expect(carryPrompt).not.toContain("outside_turn_batch");
+      expect((await repo.listAll()).map((episode) => episode.source_stream_ids)).toEqual([
+        sourceIds,
+      ]);
       expect(watermarkRepository.get(processName, DEFAULT_SESSION_ID)).toMatchObject({
         lastTs: terminalCursor.ts,
         lastEntryId: terminalCursor.entryId,
       });
+    },
+  );
+
+  it.each(["agent_msg", "agent_observed", "agent_suppressed"] as const)(
+    "keeps %s carry as bounded context rather than fresh slot evidence",
+    async (kind) => {
+      const harness = await createRelationalExtractorHarness();
+      const sourceTokens = 2;
+      const first = await harness.writer.append({
+        kind: "user_msg",
+        content: "Mój partner ma na imię Adam.",
+        token_estimate: sourceTokens,
+      });
+      const second = await harness.writer.append({
+        kind: "user_msg",
+        content: "Adam jedzie jutro.",
+        token_estimate: sourceTokens,
+      });
+      const fresh = await harness.writer.append({
+        kind: "user_msg",
+        content: "Mój pies ma na imię Figa.",
+      });
+      const responseTo = backlogStamp(first, second);
+      const terminal = await harness.writer.append({
+        kind,
+        content:
+          kind === "agent_msg"
+            ? "Rozumiem."
+            : {
+                user_entry_ids: responseTo.source_entry_ids,
+                decision_rationale: "Znam już tę informację.",
+              },
+        response_to: responseTo,
+        token_estimate: 1,
+      });
+      const subject = harness.entityRepository.resolve("user", {
+        kind: "person",
+        provenance: "config_default_user",
+      });
+      const oldSlot = "partner.name";
+      const freshSlot = "dog.name";
+      const llm = new FakeLLMClient({
+        responses: [
+          createEpisodeToolResponse(
+            [],
+            [
+              {
+                subject_entity_id: subject,
+                slot_key: oldSlot,
+                asserted_value: "Adam",
+                source_stream_entry_ids: responseTo.source_entry_ids,
+                confirmation_kind: "direct",
+              },
+              {
+                subject_entity_id: subject,
+                slot_key: freshSlot,
+                asserted_value: "Figa",
+                source_stream_entry_ids: [fresh.id],
+                confirmation_kind: "direct",
+              },
+            ],
+          ),
+        ],
+      });
+      const window = { entryIds: [fresh.id, terminal.id] };
+
+      await extractorFor(harness, llm).extractFromStream(window);
+      const prompt = promptOf(llm);
+      for (const id of responseTo.source_entry_ids)
+        expect(chunkLineFor(prompt, id)).toMatchObject({ kind: "user_msg" });
+      expect(harness.relationalSlotRepository.findBySubjectAndKey(subject, oldSlot)).toBeNull();
+      expect(
+        harness.relationalSlotRepository.findBySubjectAndKey(subject, freshSlot),
+      ).toMatchObject({
+        value: "Figa",
+        evidence_stream_entry_ids: [fresh.id],
+      });
+
+      const boundedLlm = new FakeLLMClient({
+        responses: [createEpisodeToolResponse([]), createEpisodeToolResponse([])],
+      });
+      // The reply itself also takes space. Observation and silence records stay outside the chunk.
+      const limit = sourceTokens * 2 - (kind === "agent_msg" ? 0 : 1);
+      await extractorFor(harness, boundedLlm, limit).extractFromStream(window);
+
+      expect(boundedLlm.requests.length).toBeGreaterThan(0);
+      for (const request of boundedLlm.requests) {
+        const boundedPrompt = String(request.messages[0]!.content);
+        for (const id of responseTo.source_entry_ids) expect(boundedPrompt).not.toContain(id);
+        expect(boundedPrompt).not.toContain("carried_user_entry_ids");
+        expect(boundedPrompt).not.toContain("observe_closed_batch_at");
+        expect(boundedPrompt).not.toContain("your_chosen_silence");
+      }
     },
   );
 
