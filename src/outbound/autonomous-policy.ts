@@ -106,7 +106,11 @@ function isAutonomousOutboundToolCall(
   targetSessionId?: SessionId,
   excludeTurnId?: string,
 ): boolean {
-  if (entry.kind !== "tool_call" || !isPlainRecord(entry.content)) {
+  if (
+    entry.kind !== "tool_call" ||
+    !isPlainRecord(entry.content) ||
+    entry.content.skipped === true
+  ) {
     return false;
   }
 

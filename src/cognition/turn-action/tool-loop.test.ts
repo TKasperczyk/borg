@@ -18,6 +18,7 @@ import {
   createOpenQuestionsCreateTool,
   type ToolDefinition,
 } from "../../tools/index.js";
+import { OUTBOUND_POST_TOOL_NAME } from "../../tools/internal/outbound-post-name.js";
 import { ManualClock } from "../../util/clock.js";
 import { LLMError } from "../../util/errors.js";
 import { DEFAULT_SESSION_ID } from "../../util/ids.js";
@@ -713,8 +714,8 @@ describe("executeToolLoop", () => {
   );
 
   it.each([
-    "terminal with a nonterminal sibling",
-    "nonterminal only",
+    "terminal with an outbound sibling",
+    "outbound only",
     "text only",
     "terminal with an unavailable sibling",
   ])("handles %s in the one terminal-only request", async (responseKind) => {
@@ -732,6 +733,8 @@ describe("executeToolLoop", () => {
       invoke,
     };
     dispatcher.register(readTool);
+    const outboundTool = { ...readTool, name: OUTBOUND_POST_TOOL_NAME };
+    dispatcher.register(outboundTool);
     const terminalTool = { ...readTool, name: "emit" };
     const thinking = { type: "thinking", thinking: "", signature: "sig-before-exhaustion" };
     const read: LLMToolUseBlock = {
@@ -740,17 +743,18 @@ describe("executeToolLoop", () => {
       name: readTool.name,
       input: {},
     };
-    const lateRead = { ...read, id: "toolu_late_read" };
+    const outbound = { ...read, id: "toolu_late_post", name: outboundTool.name };
     const emission = { ...read, id: "toolu_emission", name: terminalTool.name };
     const unavailable = { ...read, id: "toolu_unavailable", name: "unavailable" };
     const textOnly = responseKind === "text only";
-    const accepted = responseKind === "terminal with a nonterminal sibling" ? [emission] : [];
-    const skippedCalls =
+    const accepted = responseKind === "terminal with an outbound sibling" ? [emission] : [];
+    const otherCalls =
       responseKind === "terminal with an unavailable sibling"
         ? [unavailable, emission]
         : textOnly
           ? []
-          : [lateRead];
+          : [outbound];
+    const skippedCalls = accepted.length === 0 ? otherCalls : [];
     const skipped = skippedCalls.map((call) => {
       const deferred = call === emission;
       const reason = deferred ? TERMINAL_DEFERRED_REASON : "tool_rounds_exhausted";
@@ -786,7 +790,7 @@ describe("executeToolLoop", () => {
       create.mockResolvedValueOnce({ content: prose, stop_reason: "end_turn", usage });
     }
     create.mockResolvedValueOnce({
-      content: [{ type: "text", text: lastText }, ...accepted, ...skippedCalls],
+      content: [{ type: "text", text: lastText }, ...accepted, ...otherCalls],
       stop_reason: textOnly ? "end_turn" : "tool_use",
       usage,
     });
@@ -801,7 +805,7 @@ describe("executeToolLoop", () => {
       model: "claude-opus-5-6",
       systemPrompt: "Inspect, then close.",
       initialMessages: baseMessages(),
-      tools: [readTool, terminalTool],
+      tools: [readTool, outboundTool, terminalTool],
       toolChoice: { type: "any" },
       terminalToolNames: [terminalTool.name],
       origin: "deliberator",
@@ -861,8 +865,9 @@ describe("executeToolLoop", () => {
       stopReason: accepted.length > 0 ? "terminal_tool" : "max_iterations",
       terminalToolCalls: accepted,
     });
+    expect(result.toolCallsMade[0]).not.toHaveProperty("skipped");
     expect(result.toolCallsMade.slice(1)).toMatchObject(
-      skipped.map(({ call, error }) => ({ callId: call.id, ok: false, error })),
+      skipped.map(({ call, error }) => ({ callId: call.id, ok: false, error, skipped: true })),
     );
     expect(result.toolExchanges).toEqual([
       ...completedRound,
@@ -882,13 +887,14 @@ describe("executeToolLoop", () => {
           ]),
     ]);
     const entries = new StreamReader({ dataDir: tempDir, sessionId: DEFAULT_SESSION_ID }).tail(
-      result.toolCallsMade.length * 2,
+      (1 + otherCalls.length) * 2,
     );
-    expect(entries.filter((entry) => entry.kind === "tool_call").slice(1)).toMatchObject(
-      skipped.map(({ call, reason }) => ({
+    expect(entries.filter((entry) => entry.kind === "tool_call")).toMatchObject([
+      { content: { call_id: read.id } },
+      ...skipped.map(({ call, reason }) => ({
         content: { call_id: call.id, skipped: true, skip_reason: reason },
       })),
-    );
+    ]);
     const transcript = collector.finish({
       requestBinding: null,
       expectedEventCount: result.toolCallsMade.length,
@@ -1141,6 +1147,7 @@ describe("executeToolLoop", () => {
           name: "tool.test.hidden",
           input: { value: "secret" },
           ok: false,
+          skipped: true,
           durationMs: 0,
         },
       ],
@@ -1521,6 +1528,7 @@ describe("executeToolLoop", () => {
         name: "tool.test.capped",
         input: { value: "second" },
         ok: false,
+        skipped: true,
         durationMs: 0,
       },
       {
@@ -1528,6 +1536,7 @@ describe("executeToolLoop", () => {
         name: "tool.test.capped",
         input: { value: "third" },
         ok: false,
+        skipped: true,
         durationMs: 0,
       },
     ]);

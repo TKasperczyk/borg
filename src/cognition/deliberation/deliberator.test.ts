@@ -2085,7 +2085,7 @@ describe("deliberator", () => {
     const rounds = Array.from({ length: 5 }, (_, index) =>
       readToolCallResponse(`toolu_read_${index}`, `note-${index}`),
     );
-    const skippedCall = {
+    const siblingCall = {
       id: "toolu_late_read",
       name: READ_TOOL_NAME,
       input: { note: "late note" },
@@ -2096,7 +2096,7 @@ describe("deliberator", () => {
     const llm = new FakeLLMClient({
       responses: [
         ...rounds.map((round) => respond(round)),
-        respond(emitMultipleFinalizerToolResponse([...answer.tool_calls, skippedCall])),
+        respond(emitMultipleFinalizerToolResponse([...answer.tool_calls, siblingCall])),
         respond(emitFinalizerTextAnswerResponse(revisedText)),
       ],
     });
@@ -2110,6 +2110,7 @@ describe("deliberator", () => {
     );
 
     expect(result.response).toBe(answerText);
+    expect(result.tool_calls).toHaveLength(rounds.length);
     expect(sent).toHaveLength(rounds.length + 1);
     expect(tracer.events.filter((entry) => entry.event === "finalizer.completed")).toMatchObject([
       { data: { decision: "answer", attempt: "initial" } },
@@ -2129,26 +2130,12 @@ describe("deliberator", () => {
 
     expect(regenerated.response).toBe(revisedText);
     const regeneratedRequest = sent.at(-1)!;
-    expect(regeneratedRequest.slice(0, -3)).toEqual(
+    expect(regeneratedRequest.slice(0, -1)).toEqual(
       closingRequest.map((message) => ({
         ...message,
         content: message.content.filter((block) => block.type !== "thinking"),
       })),
     );
-    expect(regeneratedRequest.slice(-3, -1)).toEqual([
-      { role: "assistant", content: [{ type: "tool_use", ...skippedCall }] },
-      {
-        role: "user",
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: skippedCall.id,
-            content: "Skipped because the tool rounds for this step are used up.",
-            is_error: true,
-          },
-        ],
-      },
-    ]);
     expect(requestLastMessageText(regeneratedRequest)).toContain(CARRIED_CALLS_LINE);
   });
 

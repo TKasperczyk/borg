@@ -62,6 +62,7 @@ export type ToolLoopCallRecord = {
   error?: string;
   errorCode?: string;
   ok: boolean;
+  skipped?: true;
   durationMs: number;
 };
 
@@ -222,7 +223,11 @@ function buildToolResultBlock(
   };
 }
 
-function toCallRecord(block: LLMToolUseBlock, result: ToolDispatchResult): ToolLoopCallRecord {
+function toCallRecord(
+  block: LLMToolUseBlock,
+  result: ToolDispatchResult,
+  skipped: boolean,
+): ToolLoopCallRecord {
   return {
     callId: result.callId,
     name: result.toolName,
@@ -234,6 +239,7 @@ function toCallRecord(block: LLMToolUseBlock, result: ToolDispatchResult): ToolL
           ...(result.errorCode === undefined ? {} : { errorCode: result.errorCode }),
         }),
     ok: result.ok,
+    ...(skipped ? { skipped: true } : {}),
     durationMs: result.durationMs,
   };
 }
@@ -532,7 +538,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
       });
     }
 
-    if (canRunTools && acceptedTerminalCalls.length > 0) {
+    if (acceptedTerminalCalls.length > 0) {
       return finish(responseText, "terminal_tool", acceptedTerminalCalls);
     }
 
@@ -540,13 +546,10 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
       return finish(responseText, toolRoundsExhausted ? "max_iterations" : "text");
     }
 
-    const callsToProcess = terminalOnly
-      ? toolUseBlocks.filter((block) => !acceptedTerminalCalls.includes(block))
-      : toolUseBlocks;
     const toolResultBlocks: Array<Extract<LLMContentBlock, { type: "tool_result" }>> = [];
     const callsWithinCap = toolUseBlocks.slice(0, maxToolCallsPerIteration).length;
 
-    for (const [index, block] of callsToProcess.entries()) {
+    for (const [index, block] of toolUseBlocks.entries()) {
       const overCallCap = !terminalOnly && index >= callsWithinCap;
       let skip:
         | {
@@ -615,7 +618,7 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
               skipReason: skip.reason,
               ...(skip.error === undefined ? {} : { error: skip.error }),
             });
-      toolCallsMade.push(toCallRecord(block, result));
+      toolCallsMade.push(toCallRecord(block, result, skip !== undefined));
       toolResultBlocks.push(
         skip === undefined
           ? buildToolResultBlock(result)
@@ -648,25 +651,16 @@ export async function executeToolLoop(options: ExecuteToolLoopOptions): Promise<
       }
     }
 
-    if (callsToProcess.length > 0) {
-      const exchange: LLMContentBlockMessage[] = [
-        { role: "assistant", content: terminalOnly ? callsToProcess : [...response.messageBlocks] },
-        { role: "user", content: toolResultBlocks },
-      ];
-      toolExchanges.push(...exchange);
-      if (!terminalOnly) {
-        messages.push(...(response.toolReminderMessages ?? []), ...exchange);
-      }
-    }
-
+    const exchange: LLMContentBlockMessage[] = [
+      { role: "assistant", content: terminalOnly ? toolUseBlocks : [...response.messageBlocks] },
+      { role: "user", content: toolResultBlocks },
+    ];
+    toolExchanges.push(...exchange);
     if (terminalOnly) {
-      return finish(
-        responseText,
-        acceptedTerminalCalls.length > 0 ? "terminal_tool" : "max_iterations",
-        acceptedTerminalCalls,
-      );
+      return finish(responseText, "max_iterations");
     }
 
+    messages.push(...(response.toolReminderMessages ?? []), ...exchange);
     iterations += 1;
     toolRoundsExhausted = iterations >= maxIterations;
   }

@@ -1106,6 +1106,20 @@ describe("AutonomyScheduler", () => {
       decisionActs: [{ kind: "outbound_attempt", delivery_state: "call_failed", record_ids: [] }],
       silentOutcome: { detail: "outbound-undelivered: call_failed" },
     });
+
+    const skipped = {
+      ...failed,
+      toolCalls: failed.toolCalls.map((call) => ({
+        ...call,
+        output: undefined,
+        skipped: true as const,
+      })),
+    };
+    expect(deriveAutonomousDecision(skipped, EMPTY_TOOL_REGISTRY)).toMatchObject({
+      headwayBases: [],
+      decisionActs: [],
+      silentOutcome: { detail: "deliberate-silence: finalizer_no_output" },
+    });
   });
 
   it("batches due goals into one budgeted wake while firing every per-goal event", async () => {

@@ -528,16 +528,16 @@ function headwayBasisForAct(act: SelfDecisionAct): string | null {
   }
 }
 
-/** A turn's acts from its tool calls: every outbound post, then each successful write call. */
+/** A turn's acts from its dispatched outbound calls and successful write calls. */
 export function deriveDecisionActs(
-  toolCalls: readonly Pick<TurnResult["toolCalls"][number], "name" | "ok" | "output">[],
+  toolCalls: readonly Pick<TurnResult["toolCalls"][number], "name" | "ok" | "output" | "skipped">[],
   tools: Pick<ToolDispatcher, "getDefinition">,
 ): { outboundActs: SelfDecisionOutboundAct[]; decisionActs: SelfDecisionAct[] } {
   const outboundActs: SelfDecisionOutboundAct[] = [];
   const writeActs: SelfDecisionAct[] = [];
   for (const call of toolCalls) {
     if (call.name === OUTBOUND_POST_TOOL_NAME) {
-      outboundActs.push(outboundPostAct(call));
+      if (call.skipped !== true) outboundActs.push(outboundPostAct(call));
       continue;
     }
     if (!call.ok) continue;

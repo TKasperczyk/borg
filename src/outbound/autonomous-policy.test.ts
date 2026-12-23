@@ -21,6 +21,8 @@ import {
   StreamWriter,
   type StreamEntry,
 } from "../stream/index.js";
+import { ToolDispatcher } from "../tools/dispatcher.js";
+import { OUTBOUND_POST_TOOL_NAME } from "../tools/internal/outbound-post-name.js";
 import { ManualClock } from "../util/clock.js";
 import { ToolError } from "../util/errors.js";
 import {
@@ -578,6 +580,50 @@ describe("AutonomousOutboundPolicy", () => {
         targetSession,
       }),
     ).toThrow(/rolling cap/);
+  });
+
+  it("keeps both outbound allowances available after a skipped call", async () => {
+    const harness = setup();
+    cleanups.push(() => {
+      harness.db.close();
+      rmSync(harness.tempDir, { recursive: true, force: true });
+    });
+    const currentSessionId = createSessionId();
+    const targetSession = harness.sessionsRepository.ensure({
+      session_id: createSessionId(),
+      source_type: "demo",
+      label: "alice",
+      audience_label: "Alice",
+      conversation_kind: "demo",
+    });
+    const dispatcher = new ToolDispatcher({
+      clock: harness.clock,
+      createStreamWriter: (sessionId) =>
+        new StreamWriter({ dataDir: harness.tempDir, sessionId, clock: harness.clock }),
+    });
+    await dispatcher.recordSkippedCall({
+      sessionId: currentSessionId,
+      toolName: OUTBOUND_POST_TOOL_NAME,
+      input: { target_session_id: targetSession.session_id, instruction: "Share a note." },
+      origin: "autonomous",
+      skipReason: "max_tool_calls_per_iteration",
+    });
+    const limit = 1;
+    const policy = harness.createPolicy(
+      policyConfig({
+        enabled: true,
+        maxPostsPerWindow: limit,
+        maxPostsPerTargetPerWindow: limit,
+        allowByConfig: { sessionIds: [targetSession.session_id], sourceTypes: [] },
+      }),
+      ["demo"],
+    );
+
+    expect(policy.promptContext(currentSessionId)).toMatchObject({
+      remainingPostsInWindow: limit,
+      targets: [{ session_id: targetSession.session_id }],
+    });
+    expect(() => policy.assertAuthorized({ currentSessionId, targetSession })).not.toThrow();
   });
 
   it("excludes the current tool call turn when checking autonomous caps", async () => {
